@@ -1,4 +1,4 @@
-"""Independent integer implementation of rulebook october-main-text-v6.
+"""Independent integer implementation of rulebook october-main-text-v7.
 
 LPT replay models round-start stake/cuts, bonding, transfers, unbonding,
 claims, minting and holder pots. It rejects overspending as invalid input.
@@ -53,6 +53,7 @@ class Parameters:
     release_wait_rounds: int = 3
     claim_window_rounds: int | None = None
     unbonding_period_rounds: int = 21
+    default_fee_share_millionths: int = MILLION
     default_reward_cut_millionths: int = 0
     validator_set_size: int = 3
     notice_rounds: int = 7
@@ -333,6 +334,27 @@ def reward(parameters: Parameters, cap: int, node: Node,
             // (MILLION * denominator * MILLION))
 
 
+def fee_split(inputs, parameters):
+    """R-03/R-24: split the gross fee, then the node half and holder pot."""
+    if set(inputs) != {"gross_micro_usdc", "kept_millionths", "bonds_wei"}:
+        raise ValueError("fee-split input keys")
+    gross = integer(inputs["gross_micro_usdc"])
+    kept = integer(inputs["kept_millionths"])
+    if kept > MILLION:
+        raise ValueError("CUT_OUT_OF_RANGE")
+    bonds = {h: integer(b) for h, b in inputs["bonds_wei"].items()}
+    node = gross * parameters.node_cut_millionths // MILLION
+    payout = node * kept // MILLION
+    pot = node - payout
+    stake = sum(bonds.values())
+    parts = {h: pot * b // stake if b else 0 for h, b in bonds.items()}
+    released = pot if not stake else 0
+    return dict(network_micro_usdc=gross - node, node_micro_usdc=node,
+                payout_micro_usdc=payout, pot_micro_usdc=pot,
+                parts_micro_usdc=parts, released_micro_usdc=released,
+                left_micro_usdc=pot - sum(parts.values()) - released)
+
+
 def calculate(kind: str, inputs: dict, parameters: Parameters,
               rounds: dict[str, dict]) -> dict:
     """Calculate one case using only inputs; rounds maps IDs to earning inputs.
@@ -341,6 +363,9 @@ def calculate(kind: str, inputs: dict, parameters: Parameters,
     minting only when all scores are full, as specified by the round case format.
     A claim is a stateless calculation against the supplied already-paid flag.
     """
+    if kind == "fee-split":
+        return fee_split(inputs, parameters)
+
     if kind == "validators":
         return validators(inputs, parameters)
 
@@ -516,6 +541,11 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
     used = set()
     observed, refused = [], []
     network = 0
+    fee_enabled = any(s["action"] in ("set_fee_share", "withdraw_fees", "release_fee_pots") for s in steps)
+    fee_shares, fee_snapshots, fee_pots = {}, {}, {}
+    fee_drawn, pot_released = set(), set()
+    withdrawn = {s["holder"]: 0 for s in steps if s["action"] == "withdraw_fees"}
+    releases = {}
 
     def balance(payer, node):
         return deposits[payer] if node is None else earmarks[payer].get(node, 0)
@@ -540,6 +570,8 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
         node, payer = s.get("node"), s.get("payer")
         key = (payer, node)
         code = None
+        for r in range(lpt.round + 1, round_number + 1):
+            fee_snapshots[r] = fee_shares.copy()
         lpt.advance(round_number)
         if action == "register":
             payouts.setdefault(node, node)
@@ -551,6 +583,39 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
                 code = "NOT_REGISTERED"
             else:
                 payouts[node] = s["payout"]
+        elif action == "set_fee_share":
+            if not operators.may_act(s.get("caller", node), node):
+                code = "NOT_AUTHORIZED"
+            elif node not in payouts:
+                code = "NOT_REGISTERED"
+            elif integer(s["kept_millionths"]) > MILLION:
+                code = "CUT_OUT_OF_RANGE"
+            else:
+                fee_shares[node] = integer(s["kept_millionths"])
+        elif action in ("withdraw_fees", "release_fee_pots"):
+            rounds = [integer(r) for r in s["rounds"]]
+            releasing = action == "release_fee_pots"
+            if releasing:
+                releases.setdefault(payouts[node], 0)
+            stakes = {r: sum(b for (h, n), b in lpt.snapshots.get(r, {}).items() if n == node) for r in rounds}
+            eligible = [r for r in rounds if not releasing or stakes[r] == 0]
+            keys = [(r, node) if releasing else (s["holder"], r, node) for r in eligible]
+            drawn = pot_released if releasing else fee_drawn
+            if 0 in rounds:
+                code = "NO_SUCH_ROUND"
+            elif any(r >= round_number for r in rounds):
+                code = "CLAIM_TOO_EARLY"
+            elif len(set(keys)) != len(keys) or any(k in drawn for k in keys):
+                code = "ALREADY_CLAIMED"
+            else:
+                for r, k in zip(eligible, keys):
+                    pot = fee_pots.get(str(r), {}).get(node, 0)
+                    if releasing:
+                        releases[payouts[node]] += pot
+                    else:
+                        bond = lpt.snapshots[r].get((s["holder"], node), 0)
+                        withdrawn[s["holder"]] += pot * bond // stakes[r] if bond else 0
+                    drawn.add(k)
         elif action == "set_operator":
             code = operators.propose(s.get("caller", node), node, s["next"], node in payouts)
         elif action == "accept_operator":
@@ -612,7 +677,11 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
                 debit(payer, node, gross - from_deposit)
                 # R-03: the fee cut in force in the round the redemption runs in.
                 cut = gross * settings.values_at(1, round_number)[0] // MILLION
-                paid[payouts[node]] += cut
+                kept = cut * fee_snapshots[round_number].get(node, parameters.default_fee_share_millionths) // MILLION
+                if fee_enabled:
+                    pots = fee_pots.setdefault(s["round"], {})
+                    pots[node] = pots.get(node, 0) + cut - kept
+                paid[payouts[node]] += kept
                 network += gross - cut
                 fees[s["round"]][node] += gross
                 used.add(s["ticket"])
@@ -620,7 +689,9 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
             code = lpt.act(s, payouts, fees, observed)
         if code:
             refused.append({"step": s["step"], "code": code})
-    return {**lpt.result(), "deposits_micro_usdc": deposits, "earmarks_micro_usdc": earmarks,
+    fee_result = dict(fee_pots_micro_usdc=fee_pots, fees_withdrawn_micro_usdc=withdrawn,
+                      pots_released_micro_usdc=releases) if fee_enabled else {}
+    return {**fee_result, **lpt.result(), "deposits_micro_usdc": deposits, "earmarks_micro_usdc": earmarks,
             "paid_micro_usdc": paid, "released_micro_usdc": released,
             "network_micro_usdc": network, "fees_micro_usdc": fees,
             "total_fees_micro_usdc": {r: sum(nodes.values()) for r, nodes in fees.items()},
@@ -1100,7 +1171,7 @@ def upgrades(inputs: dict) -> dict:
         "RoundClock": ("USDC", "LPT"),
     }
     gated = {
-        "Broker": {"fund", "requestRelease", "release", "redeemWinningTicket", "drawNetwork"},
+        "Broker": {"fund", "requestRelease", "release", "redeemWinningTicket", "drawNetwork", "withdrawFees", "releaseFeePots"},
         "StakeLedger": {"bond", "unbond", "transferBond", "unbondTransfer", "rebond", "withdrawUnbonded"},
         "Claims": {"claim", "withdrawParts", "mintRoundShares", "withdrawValidatorParts"},
         "Buyback": {"buy"},

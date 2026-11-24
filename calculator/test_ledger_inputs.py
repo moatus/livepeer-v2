@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import unittest
 
-from reference import Parameters, ledger
+from reference import Parameters, ledger, calculate
 
 
 class LedgerInputs(unittest.TestCase):
@@ -19,6 +19,14 @@ class LedgerInputs(unittest.TestCase):
     def reject(self, inputs, message):
         with self.assertRaisesRegex(ValueError, 'ledger input error.*' + message):
             ledger(inputs, self.parameters)
+
+    def test_fee_split_extra_key(self):
+        document = json.loads((Path(__file__).resolve().parent.parent /
+                               'vectors/october-main-text-v7.json').read_text())
+        case = next(c for c in document['cases'] if c['kind'] == 'fee-split')
+        inputs = dict(case['inputs'], extra=True)
+        with self.assertRaisesRegex(ValueError, 'fee-split input keys'):
+            calculate('fee-split', inputs, Parameters.from_strings(document['parameters']), {})
 
     def test_round_decreases(self):
         inputs = copy.deepcopy(self.inputs)
