@@ -5,6 +5,7 @@ import {vm} from "./Vm.sol";
 import {RewardLedgerRunner} from "./RewardLedgerRunner.sol";
 import {ScoreStub} from "./RewardsFixture.sol";
 import {TestLPT} from "../src/money/TestLPT.sol";
+import {ITicketBroker} from "../interfaces/ITicketBroker.sol";
 import {Claims} from "../src/money/Claims.sol";
 import {IScores} from "../interfaces/IScores.sol";
 import {IStakeLedger} from "../interfaces/IStakeLedger.sol";
@@ -17,8 +18,10 @@ contract StakeStub {
     mapping(address => mapping(uint256 => uint256)) private stake;
     mapping(address => mapping(uint256 => uint256)) private cut;
     mapping(address => mapping(address => mapping(uint256 => uint256))) private bond;
+    mapping(uint256 => uint256) private total;
 
     function set(address node, uint256 round, uint256 stake_, uint256 cut_) external {
+        total[round] = total[round] - stake[node][round] + stake_;
         stake[node][round] = stake_;
         cut[node][round] = cut_;
     }
@@ -31,6 +34,11 @@ contract StakeStub {
         return stake[node][round];
     }
 
+    /// The sum of the stakes set for `round`, which a claim reads.
+    function totalStakeAt(uint256 round) external view returns (uint256) {
+        return total[round];
+    }
+
     function cutAt(address node, uint256 round) external view returns (uint256) {
         return cut[node][round];
     }
@@ -40,7 +48,7 @@ contract StakeStub {
     }
 }
 
-/// Every `validator-pay` case of vectors/october-main-text-v5.json through
+/// Every `validator-pay` case of vectors/october-main-text-v8.json through
 /// Claims: the round's share mint, then each holder of each split shown
 /// withdrawing its validator part, once. Every input and expected number is
 /// read from that file.
@@ -111,6 +119,70 @@ contract ValidatorPayTest is RewardLedgerRunner {
             }
             require(found, string.concat("validator-pay case not run: ", ids[i]));
         }
+    }
+
+    // --- the `claim` cases (R-12) -------------------------------------------
+
+    /// Every `claim` case: node A's claim of its reward from the round case
+    /// it names, earned at that case's emission index r, on-chain round
+    /// r + 1, where the round case's stakes are stated through the stub (no
+    /// bond counts in round 1 on the real StakeLedger) and its fees are
+    /// redeemed on the real Broker. The claim runs in the case's claim
+    /// round + 1 at the case's score, after an earlier claim when the case
+    /// says it has paid; it pays the case's amount or is refused with its
+    /// code. A case counts once its last figure is checked; the state is put
+    /// back after each.
+    function test_claim_cases() external {
+        string[] memory kinds = abi.decode(vm.parseJson(vectors, ".cases[*].kind"), (string[]));
+        uint256 here = 0;
+        uint256 n = 0;
+        for (uint256 i = 0; i < kinds.length; i++) {
+            if (!eq(kinds[i], "claim")) continue;
+            here++;
+            uint256 fresh = vm.snapshotState();
+            if (claimCase(string.concat(".cases[", vm.toString(i), "]"))) n++;
+            require(vm.revertToState(fresh), "the state put back");
+        }
+        require(here > 0, "no claim case");
+        expectEq(n, here, "claim cases, replayed");
+    }
+
+    function claimCase(string memory c) internal returns (bool) {
+        deployWithStubs();
+        string memory id = str(c, ".id");
+        string memory r = string.concat(".cases[", vm.toString(caseIndex(str(c, ".inputs.earned_in"))), "]");
+        uint256 earned = num(r, ".inputs.round") + 1;
+        toRound(earned);
+        for (uint256 j = 0;; j++) {
+            string memory nd = string.concat(r, ".inputs.nodes[", vm.toString(j), "]");
+            if (!vm.keyExistsJson(vectors, nd)) break;
+            string memory name = str(nd, ".node");
+            register(name);
+            stakes.set(who(name), earned, num(nd, ".stake_wei"), 0);
+            uint256 fee = num(nd, ".fees_micro_usdc");
+            require(fund("P", fee, address(0), 0).length == 0, string.concat(id, ": fund"));
+            (ITicketBroker.Ticket memory t, bytes memory sig, uint256 rand) =
+                ticket(string.concat(id, name), "P", who(name), earned, fee);
+            require(redeem(t, sig, rand).length == 0, string.concat(id, ": the round's fees"));
+        }
+        address a = who(str(c, ".inputs.node"));
+        bytes memory call_ = abi.encodeCall(Claims.claim, (a, earned));
+        if (vm.parseJsonBool(vectors, string.concat(c, ".inputs.already_paid"))) {
+            toRound(earned + param("reward_delay_rounds"));
+            expectDone(as_(a, address(claims), call_), string.concat(id, ": the claim that paid"));
+        }
+        toRound(num(c, ".inputs.claim_round") + 1);
+        scores.set(a, num(c, ".inputs.score"));
+        bytes memory refused = as_(a, address(claims), call_);
+        string memory x = string.concat(c, ".expected");
+        if (vm.keyExistsJson(vectors, string.concat(x, ".code"))) {
+            require(eq(code(refused), str(x, ".code")), string.concat(id, ": refused with ", code(refused)));
+            return true;
+        }
+        expectDone(refused, id);
+        (, uint256 paid,) = claims.entitlementOf(a, earned);
+        expectEq(paid, num(x, ".paid_wei"), string.concat(id, ": paid"));
+        return true;
     }
 
     // --- a change to the validator share (R-25 with R-10 and R-14) ---------

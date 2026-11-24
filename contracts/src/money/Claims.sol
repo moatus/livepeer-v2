@@ -309,15 +309,16 @@ contract Claims is IClaims {
     /// stakes, q_m = floor(V x s_m / S), each split by the member's cut at
     /// the start of the round; the rest of q_m, already held here, is the
     /// member's validator pot, to which the emission's is added. Returns each
-    /// member's cut and what the division leaves, or all of V with no
-    /// members or no stake among them, for _moveBought; nothing moves here.
+    /// member's cut, none when V is 0, and what the division leaves, or all
+    /// of V with no members or no stake among them, for _moveBought;
+    /// nothing moves here.
     function _divideBought(uint256 round, address[] memory members, uint256[] memory stakes, uint256 totalStake)
         private
         returns (uint256[] memory cuts, uint256 left)
     {
-        cuts = new uint256[](members.length);
         left = bought[round].validators;
         if (left == 0) return (cuts, 0);
+        cuts = new uint256[](members.length);
         uint256 amount = left;
         for (uint256 i = 0; i < members.length; i++) {
             address m = members[i];
@@ -333,7 +334,7 @@ contract Claims is IClaims {
     /// Each member's cut of V(round) to its payout, read now, and what the
     /// division left to the treasury, by transfer.
     function _moveBought(address[] memory members, uint256[] memory cuts, uint256 left) private {
-        for (uint256 i = 0; i < members.length; i++) {
+        for (uint256 i = 0; i < cuts.length; i++) {
             if (cuts[i] > 0) require(lpt.transfer(registry.payoutOf(members[i]), cuts[i]), "transfer failed");
         }
         if (left > 0) require(lpt.transfer(treasury, left), "transfer failed");

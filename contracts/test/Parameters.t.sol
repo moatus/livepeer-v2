@@ -17,7 +17,7 @@ import {IParameters} from "../interfaces/IParameters.sol";
 /// Parameters (rulebook v5, R-25): every `parameters` case of the shared
 /// examples, step by step, on a Parameters built for the case beside the
 /// deployment the demo makes, with its pool and tokens. Every input and
-/// expected number is read from vectors/october-main-text-v5.json.
+/// expected number is read from vectors/october-main-text-v8.json.
 ///
 /// After every step, the values of every round that has started are the
 /// values that round started with, for every group: the values of a round,

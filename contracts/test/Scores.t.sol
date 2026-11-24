@@ -11,7 +11,7 @@ import {IParameters} from "../interfaces/IParameters.sol";
 
 /// Scores on a rewards deployment: the real Registry, RoundClock and
 /// StakeLedger, with every stake made by real bonds and unbonds. Runs every
-/// `score` and `validators` case of vectors/october-main-text-v5.json, every
+/// `score` and `validators` case of vectors/october-main-text-v8.json, every
 /// input and expected number read from there.
 ///
 /// test_every_score_and_validators_case_is_run fails on a case left unrun.

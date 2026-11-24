@@ -24,8 +24,8 @@ import os, pathlib, re, shutil, signal, subprocess, sys, tempfile, time
 B, R, C = "src/money/Broker.sol", "src/authority/Registry.sol", "src/clock/RoundClock.sol"
 S = "src/scores/Scores.sol"
 CL, RM, SL = "src/money/Claims.sol", "src/math/RewardMath.sol", "src/money/StakeLedger.sol"
-# The Scores tests read rulebook v5's examples.
-V5 = "../vectors/october-main-text-v5.json"
+# The contract tests read rulebook v8's examples.
+V8 = "../vectors/october-main-text-v8.json"
 P = "src/authority/Parameters.sol"
 TP, PT = "src/money/TestPool.sol", "test/Parameters.t.sol"
 RT = "test/Rotation.t.sol"
@@ -81,6 +81,10 @@ M = [
  ("bought: the closing burn takes N(R), not N(R) less paid(R)", [(CL, "uint256 unpaid = b.nodes - b.paid;", "uint256 unpaid = b.nodes;")], "test_bought_walk"),
  ("bought: what was never received is credited", [(CL, '        require(lpt.transferFrom(msg.sender, address(this), amount), "transfer failed");\n', "")], "test_bought_walk"),
  ("bought: the deployment's executor, not the round's", [(CL, "params.valuesAt(BUYBACK_EXECUTOR, round)", "params.valuesAt(BUYBACK_EXECUTOR, 0)")], "test_only_the_rounds_executor_hands_over"),
+ ("bought: the treasury's and the validators' cuts exchanged", [(CL, "uint256 toTreasury = RewardMath.amountOf(amount, cuts[1]);", "uint256 toTreasury = RewardMath.amountOf(amount, cuts[2]);"), (CL, "uint256 toValidators = RewardMath.amountOf(amount, cuts[2]);", "uint256 toValidators = RewardMath.amountOf(amount, cuts[1]);")], "test_bought_walk"),
+ ("bought: a member's cut of V read when the mint runs", [(CL, "cuts[i] = RewardMath.cutOf(paid, ledger.cutAt(m, round));", "cuts[i] = RewardMath.cutOf(paid, ledger.cutAt(m, clock.currentRound()));")], "test_bought_walk"),
+ ("bought: the closing burn's reward delay fixed at 7", [(CL, "        uint256 now_ = clock.currentRound();\n        uint256 delay = params.valuesAt(REWARD_DELAY, round)[0];", "        uint256 now_ = clock.currentRound();\n        uint256 delay = 7;")], "test_bought_walk"),
+ ("bought: the closing burn's reward delay read for the current round", [(CL, "        uint256 now_ = clock.currentRound();\n        uint256 delay = params.valuesAt(REWARD_DELAY, round)[0];", "        uint256 now_ = clock.currentRound();\n        uint256 delay = params.valuesAt(REWARD_DELAY, now_)[0];")], "test_bought_walk"),
  # --- defects only the heavy runs catch: the fast check stays green -----
  ("partly paid ticket not marked used", [(B, "        usedTickets[ticketHash] = true;", "        usedTickets[ticketHash] = paid == t.faceValue;")], "qualify:MoneyInvariants", True),
  ("used ticket paid again in a later round", [(B, "        if (usedTickets[ticketHash]) revert TICKET_USED();", "        if (usedTickets[ticketHash] && round == creationRound) revert TICKET_USED();")], "qualify:MoneyInvariants", True),
@@ -88,7 +92,7 @@ M = [
  ("top-up cancels a pending deposit release", [(B, "        _set(msg.sender, address(0), d, d.amount + deposit_, d.pending, d.readyRound);", "        _set(msg.sender, address(0), d, d.amount + deposit_, 0, 0);")], "qualify:MoneyInvariants", True),
 
  # Scores: each rule of R-11 and R-13 a case or test pins.
- ("scores: an example's expected score changed", [(V5, '"expected": {"score": "166666"}', '"expected": {"score": "166667"}')], "test_score_even_floor"),
+ ("scores: an example's expected score changed", [(V8, '"expected": {"score": "166666"}', '"expected": {"score": "166667"}')], "test_score_even_floor"),
  ("scores: abi: extra public function", [(S, "    // --- views", "    function size() external pure returns (uint256) {\n        return N;\n    }\n\n    // --- views")], "check"),
  ("scores: no vote counts as 0", [(S, "v.seated == nodes[m[k]].seated ? v.score : MAX_SCORE", "v.seated == nodes[m[k]].seated ? v.score : 0")], "test_score_none"),
  ("scores: even count takes the upper middle", [(S, "        return (s[k / 2 - 1] + s[k / 2]) / 2;", "        return s[k / 2];")], "test_score_even"),
@@ -130,7 +134,7 @@ M = [
  # Validator pay: R-10 and R-14 in Claims.
  ("pay: members read when the mint runs, not as the round started", [(CL, "validators.membersAt(round)", "validators.membersAt(clock.currentRound())")], "test_a_node_seated_after_the_round"),
  ("pay: stake read when the mint runs", [(CL, "stakes[i] = ledger.stakeAt(members[i], round);", "stakes[i] = ledger.stakeAt(members[i], clock.currentRound());")], "test_ledger_mid_round"),
- ("pay: cut read when the mint runs", [(CL, "RewardMath.cutOf(paid, ledger.cutAt(m, round))", "RewardMath.cutOf(paid, ledger.cutAt(m, clock.currentRound()))")], "test_ledger_mid_round"),
+ ("pay: cut read when the mint runs", [(CL, "uint256 cut = RewardMath.cutOf(paid, ledger.cutAt(m, round));", "uint256 cut = RewardMath.cutOf(paid, ledger.cutAt(m, clock.currentRound()));")], "test_ledger_mid_round"),
  ("pay: cut minted to the member, not its payout", [(CL, "        if (cut > 0) lpt.mint(payout, cut);\n    }", "        if (cut > 0) lpt.mint(m, cut);\n    }")], "test_ledger_validator_pot"),
  ("pay: two divisions, from the validator amount", [(RM, "return (c * share * stake) / (ONE * totalStake);", "return (c * share / ONE) * stake / totalStake;")], "test_ledger_mid_round"),
  ("pay: equal shares, not by stake", [(CL, "_payMember(members[i], round, c, shares[1], stakes[i], totalStake)", "_payMember(members[i], round, c, shares[1], totalStake == 0 ? 0 : 1, members.length)")], "test_pay_weighted"),
@@ -183,7 +187,7 @@ M = [
  ("claims: the validator share fixed at 1%", [(CL, "uint256 validatorAmount = RewardMath.amountOf(c, shares[1]);", "uint256 validatorAmount = RewardMath.amountOf(c, 10_000);"), (CL, "_payMember(members[i], round, c, shares[1], stakes[i], totalStake);", "_payMember(members[i], round, c, 10_000, stakes[i], totalStake);")], "test_validator_share_change"),
  ("claims: the treasury share fixed at 5%", [(CL, "uint256 toTreasury = RewardMath.amountOf(c, shares[2]);", "uint256 toTreasury = RewardMath.amountOf(c, 50_000);")], "test_validator_share_change"),
  ("claims: the round's validator and treasury shares now, not the earning round's", [(CL, "uint256[] memory shares = params.valuesAt(EMISSION, round);", "uint256[] memory shares = params.valuesAt(EMISSION, clock.currentRound());")], "test_validator_share_change"),
- ("claims: the reward delay fixed at 7", [(CL, "        uint256 delay = params.valuesAt(REWARD_DELAY, round)[0];", "        uint256 delay = 7;")], "test_ledger_delays"),
+ ("claims: the reward delay fixed at 7", [(CL, "        // The earning round's reward delay (R-12, R-25).\n        uint256 delay = params.valuesAt(REWARD_DELAY, round)[0];", "        // The earning round's reward delay (R-12, R-25).\n        uint256 delay = 7;")], "test_ledger_delays"),
  ("claims: the deployment's score source, always", [(CL, "params.valuesAt(SCORE_SOURCE, now_)[0]", "params.valuesAt(SCORE_SOURCE, 0)[0]")], "test_ledger_score_source"),
  ("ledger: the unbonding wait fixed at 21", [(SL, "        return params.valuesAt(UNBONDING, now_)[0];", "        return 21;")], "test_ledger_delays"),
  ("scores: the set size fixed at 3", [(S, "        if (n >= params.valuesAt(VALIDATOR_SET_SIZE, r)[0]) {", "        if (n >= 3) {")], "test_validators_set_size"),

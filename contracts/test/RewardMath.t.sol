@@ -5,7 +5,7 @@ import {vm} from "./Vm.sol";
 import {RewardMath} from "../src/math/RewardMath.sol";
 
 /// Runs every `ceiling`, `round`, `split` and `validator-pay` case of
-/// vectors/october-main-text-v5.json through RewardMath. Every input and
+/// vectors/october-main-text-v8.json through RewardMath. Every input and
 /// every expected number is read from that file, the shares too: they are
 /// the deployment's emission values (R-25), arguments to RewardMath.
 ///

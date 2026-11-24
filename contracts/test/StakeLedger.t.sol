@@ -8,7 +8,7 @@ import {TestLPT} from "../src/money/TestLPT.sol";
 import {Registry} from "../src/authority/Registry.sol";
 
 /// Runs the `ledger` cases with no claims, from
-/// vectors/october-main-text-v5.json, with the holding checks after every
+/// vectors/october-main-text-v8.json, with the holding checks after every
 /// step; then the refusals no case reaches, the mint
 /// refusals, and R-23's gas check. Claims.t.sol runs the cases with claims.
 contract StakeLedgerTest is RewardLedgerRunner {
