@@ -1,4 +1,5 @@
 """Malformed demo ledgers must fail before they can be reproduced."""
+from dataclasses import replace
 import copy
 import json
 from pathlib import Path
@@ -19,6 +20,35 @@ class LedgerInputs(unittest.TestCase):
     def reject(self, inputs, message):
         with self.assertRaisesRegex(ValueError, 'ledger input error.*' + message):
             ledger(inputs, self.parameters)
+
+    def bought_case(self):
+        document = json.loads((Path(__file__).resolve().parent.parent /
+                               'vectors/october-main-text-v8.json').read_text())
+        case = next(c for c in document['cases'] if c['id'] == 'ledger-bought-edges')
+        return copy.deepcopy(case['inputs']), replace(
+            Parameters.from_strings(document['parameters']), bought_rewards=True)
+
+    def test_burn_without_buy_is_not_listed_and_only_runs_once(self):
+        inputs, parameters = self.bought_case()
+        before = ledger(inputs, parameters)
+        # The registration round has no buy; the last burn's round is late enough.
+        earned = inputs['steps'][0]['round']
+        last = inputs['steps'][-1]
+        first = dict(last, step=str(int(last['step']) + 1), earned_round=earned)
+        second = dict(first, step=str(int(first['step']) + 1))
+        inputs['steps'].extend([first, second])
+        after = ledger(inputs, parameters)
+        self.assertEqual(after['bought_wei'], before['bought_wei'])
+        self.assertEqual(after['lpt_supply_wei'], before['lpt_supply_wei'])
+        self.assertEqual(after['lpt_wei'], before['lpt_wei'])
+        self.assertEqual(after['refused'], before['refused'] + [
+            dict(step=second['step'], code='ALREADY_CLAIMED')])
+
+    def test_buy_requires_supply(self):
+        inputs, parameters = self.bought_case()
+        del inputs['lpt_supply_wei']
+        with self.assertRaisesRegex(ValueError, 'ledger input error.*buy requires lpt_supply_wei'):
+            ledger(inputs, parameters)
 
     def test_fee_split_extra_key(self):
         document = json.loads((Path(__file__).resolve().parent.parent /

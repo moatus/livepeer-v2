@@ -1,6 +1,6 @@
 # Independent calculator
 
-Implements `rulebook/october-main-text-v7.md` using Python 3.12 and its
+Implements `rulebook/october-main-text-v8.md` using Python 3.12 and its
 standard library. It was built from the rulebook and shared examples,
 without reading contract implementations. Python's arbitrary-size integers
 allow exact products and powers without dependencies or floating point.
@@ -36,7 +36,7 @@ divided once, as R-08 and R-19 require. Claims recompute from the earning
 round's inputs with the claim's score.
 
 Ledger cases replay registration, funding, redemption, payout, observation and
-release in fresh in-memory state. The default check covers 114 v7, 97 v4, 93 v3, 74 v2, 35 v1 and 26 v0 cases. No state survives a calculation. The check also runs ledger input regressions.
+release in fresh in-memory state. The default check covers 118 v8, 114 v7, 97 v4, 93 v3, 74 v2, 35 v1 and 26 v0 cases. No state survives a calculation. The check also runs ledger input regressions.
 Decreasing rounds, conflicting details for one ticket ID (including refused
 attempts), and observations without a node raise `ValueError` with a
 `ledger input error` message, rather than returning a rule refusal code.
@@ -92,3 +92,12 @@ other contracts check only their own stop gate, ignoring `meets` as the
 format requires. Steps sort by their numeric labels; duplicate labels,
 round zero and decreasing rounds are invalid inputs. No code or token
 execution is simulated by an application.
+
+From v8, ledger `buy` steps divide bought LPT by the round's group 8 cuts;
+`burn_unpaid` burns the unclaimed node amount after the claim window.
+Emission and bought rewards have separate cuts and one combined holder pot.
+Closing burns of rounds without buys are recorded without adding output buy
+rounds. A buy requires `lpt_supply_wei` and cannot spend more than the network
+USDC held; either violation is a ledger input error. `check_vectors.py`
+enables the wider group 8 range only for v8; earlier profiles retain the
+full-burn restriction.
