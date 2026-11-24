@@ -250,6 +250,10 @@ def open_state(deployment: str = "rewards", treasury: str | None = None) -> int:
     if deployer.returncode != 0:
         raise NotRun("the deployer's keystore could not be opened with its password file")
     deployer = deployer.stdout.strip()
+    if treasury and treasury.lower() == deployer.lower():
+        # Refused before the state is read or saved, so a retry with
+        # another treasury starts as if this run had not been made.
+        raise NotRun("the treasury is the deployer's key. Nothing was sent")
 
     path = STATE_DIR / "state.json"
     pw = private(STATE_DIR / "pw")

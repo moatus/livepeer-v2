@@ -672,6 +672,64 @@ class PublicFull(unittest.TestCase):
         self.assertIn("LP2_TREASURY_KEYSTORE is not set", str(e.exception))
         self.assertFalse(state.exists(), "nothing is made before the treasury's keystore is checked")
 
+    def test_a_treasury_refused_as_the_deployers_key_is_not_kept_for_the_retry(self):
+        # A first run given the deployer's key as the treasury is refused;
+        # a retry in the same state directory with another treasury goes on
+        # past every key check (to the template, where this test stops it).
+        import public
+        import rewards
+        key, pw = self.dir / "deployer.json", self.dir / "deployer.pw"
+        key.write_text("{}")
+        pw.write_text("x")
+        state = self.dir / "state"
+        deployer, good = "0x" + "d4" * 20, "0x" + "e5" * 20
+        held = {"UPGRADER": "0x" + "b2" * 20, "PAUSER": "0x" + "c3" * 20}
+        real_run = public.subprocess.run
+
+        def cast(argv, *a, **k):   # the deployer's keystore opens to `deployer`; nothing else runs cast
+            if argv[:3] == ["cast", "wallet", "address"]:
+                return subprocess.CompletedProcess(argv, 0, deployer + "\n", "")
+            return real_run(argv, *a, **k)
+
+        class Reached(Exception):
+            pass
+
+        def reached(*_):
+            raise Reached()
+
+        roles = iter("0x" + f"{i:02x}" * 20 for i in range(16, 64))
+        given = dict(LP2_RPC_URL="http://127.0.0.1:1", LP2_DEPLOYER_KEYSTORE=str(key),
+                     LP2_DEPLOYER_PASSWORD_FILE=str(pw), LP2_STATE_DIR=str(state))
+        patches = [self.env(**given), mock.patch.object(self.full_run, "authority", lambda: "0x" + "a1" * 20),
+                   mock.patch.object(public, "rpc", lambda method, params: "0x7a69"),
+                   mock.patch.object(public.subprocess, "run", cast),
+                   mock.patch.object(public, "new_role_key", lambda who: next(roles)),
+                   mock.patch.object(self.full_run, "sender_url", lambda chain_id: "http://127.0.0.1:1"),
+                   mock.patch.object(self.full_run, "use_template", reached),
+                   mock.patch.dict(public.STATE, clear=True), mock.patch.object(public, "STATE_DIR", public.STATE_DIR),
+                   mock.patch.object(public, "LOCK", None), mock.patch.object(public, "ROLES", public.ROLES),
+                   mock.patch.dict(common.ADDR), mock.patch.dict(common.NAMES), mock.patch.dict(rewards.KEYS)]
+        patches += [mock.patch.object(common, n, getattr(common, n))
+                    for n in ("RUN", "RPC", "RPC_FILE", "BATCH", "LOG", "DEPLOYER_SIGNER", "SENT", "KEEP_FDS")]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        for treasury, want in ((deployer, "the treasury is the deployer's key"), (good, None)):
+            keys = {**held, "TREASURY": treasury}
+            with self.subTest(treasury=treasury), \
+                    mock.patch.object(public, "keystore_address", lambda var, what: (keys[var], key, pw)):
+                if want:
+                    with self.assertRaises(common.NotRun) as e:
+                        self.full_run.main()
+                    self.assertIn(want, str(e.exception))
+                    self.assertFalse((state / "state.json").exists(), "the refused run saved no state")
+                else:
+                    with self.assertRaises(Reached):
+                        self.full_run.main()
+                    self.assertEqual(json.loads((state / "state.json").read_text())["accounts"]["Treasury"], good)
+                public.LOCK.close()
+                common.LOG.close()
+
     def test_serve_refuses_a_state_directory_no_run_handed_over(self):
         with self.env(LP2_STATE_DIR=str(self.dir)):
             with self.assertRaises(common.NotRun) as e:

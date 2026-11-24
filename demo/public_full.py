@@ -155,8 +155,8 @@ def main() -> int:
     chain_id = public.open_state(deployment="full", treasury=t)
     sender_url(chain_id)   # the handover's deployment.json names it: checked before anything is sent
     state = public.STATE
-    if state["deployer"].lower() in (u.lower(), s.lower(), t.lower()):
-        raise NotRun("the upgrade key, the pause key or the treasury is the deployer's key. Nothing was sent")
+    if state["deployer"].lower() in (u.lower(), s.lower()):
+        raise NotRun("the upgrade key or the pause key is the deployer's key. Nothing was sent")
     if state["accounts"]["Treasury"].lower() != t.lower():
         raise NotRun(f"this state directory's treasury is {state['accounts']['Treasury']}, not {t}. Nothing was sent")
     for field, got in (("authority", g), ("upgrader", u), ("pauser", s)):
