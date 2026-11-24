@@ -1,5 +1,6 @@
 """Run every shared example, reporting each ID and comparing exact outputs."""
 
+from dataclasses import replace
 import argparse
 import json
 import re
@@ -8,7 +9,7 @@ from pathlib import Path
 from reference import Parameters, calculate
 
 
-DEFAULT_VECTORS = Path(__file__).resolve().parent.parent / "vectors/october-main-text-v7.json"
+DEFAULT_VECTORS = Path(__file__).resolve().parent.parent / "vectors/october-main-text-v8.json"
 
 
 def decimal_strings(value):
@@ -54,11 +55,12 @@ def check(path: Path) -> int:
         if document["profile"] not in ("october-main-text-v0", "october-main-text-v1",
                                        "october-main-text-v2", "october-main-text-v3",
                                        "october-main-text-v4", "october-main-text-v5",
-                                       "october-main-text-v6", "october-main-text-v7"):
+                                       "october-main-text-v6", "october-main-text-v7", "october-main-text-v8"):
             raise ValueError("unknown rulebook profile")
         parameters = Parameters.from_strings(
             document["parameters"],
-            parameter_groups=10 if document["profile"] in ("october-main-text-v5", "october-main-text-v6", "october-main-text-v7") else 9)
+            parameter_groups=10 if document["profile"] in ("october-main-text-v5", "october-main-text-v6", "october-main-text-v7", "october-main-text-v8") else 9)
+        parameters = replace(parameters, bought_rewards=document["profile"] == "october-main-text-v8")
         cases = document["cases"]
         if not cases:
             raise ValueError("no cases to check")

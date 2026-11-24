@@ -63,6 +63,7 @@ class Parameters:
     buyback_twap_seconds: int = 3600
     buyback_max_slippage_ppm: int = 10_000
     buyback_every_rounds: int = 1
+    bought_rewards: bool = False
     parameter_groups: int = 10
 
     @classmethod
@@ -225,7 +226,7 @@ class Settings:
             return "VALUE_OUT_OF_RANGE"
         if group in (6, 10) and not self.addresses.get(values[0], {}).get("code", False):
             return "VALUE_OUT_OF_RANGE"
-        if group == 8 and values != (MILLION, 0, 0):
+        if group == 8 and ((not self.p.bought_rewards and values != (MILLION, 0, 0)) or any(v > MILLION for v in values) or sum(values[1:]) > MILLION):
             return "VALUE_OUT_OF_RANGE"
         if group == 9:
             _, twap, slippage, every = values
@@ -692,6 +693,12 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
                 network += gross - cut
                 fees[s["round"]][node] += gross
                 used.add(s["ticket"])
+        elif action == 'buy':
+            spent = integer(s['usdc_micro_usdc'])
+            if spent > network:
+                raise ValueError('ledger input error: buy exceeds network USDC')
+            network -= spent
+            code = lpt.act(s, payouts, fees, observed)
         else:
             code = lpt.act(s, payouts, fees, observed)
         if code:
@@ -843,6 +850,9 @@ class LptReplay:
         self.drawn = set()
         self.round = 0
         self.enabled = False
+        self.bought = {}
+        self.supply = integer(inputs["lpt_supply_wei"]) if "lpt_supply_wei" in inputs else None
+        self.burned = 0
 
     def advance(self, r):
         while self.round < r:
@@ -866,9 +876,15 @@ class LptReplay:
         return {'cut_millionths': str(self.cut_snapshots[r].get(node, self.p.default_reward_cut_millionths)),
                 'bonds_wei': {h: str(b) for (h, n), b in self.snapshots[r].items() if n == node}}
 
-    def pay(self, r, node, amount, category, payouts):
+    def pay(self, r, node, amount, category, payouts, bought=0):
         parts = split(amount, self.details(r, node))
-        self.pots[category, r, node] = parts['parts_wei']
+        extra = split(bought, self.details(r, node))
+        pot = parts['pot_wei'] + extra['pot_wei']
+        bonds = {h: integer(b) for h, b in self.details(r, node)['bonds_wei'].items()}
+        stake = sum(bonds.values())
+        self.pots[category, r, node] = {h: pot * b // stake if b else 0 for h, b in bonds.items()}
+        self.bal[payouts[node]] += extra['cut_wei']
+        self.bal['Claims'] -= extra['cut_wei']
         self.bal[payouts[node]] += parts['cut_wei']
         self.bal['Claims'] += parts['pot_wei']
 
@@ -878,6 +894,30 @@ class LptReplay:
         amount = integer(s.get('amount_wei', '0'))
         if a == 'grant_lpt':
             self.bal[s['to']] += amount
+        elif a == 'buy':
+            b, t, v = self.settings.values_at(8, r)
+            burned = integer(s['lpt_wei']) * b // MILLION
+            pool = integer(s['lpt_wei']) - burned
+            treasury, validators = pool * t // MILLION, pool * v // MILLION
+            record = self.bought.setdefault(str(r), dict(nodes_wei=0, validators_wei=0, paid_wei=0, burned=False))
+            record['nodes_wei'] += pool - treasury - validators
+            record['validators_wei'] += validators
+            self.bal['Treasury'] += treasury
+            self.bal['Claims'] += pool - treasury
+            self.burned += burned
+        elif a == 'burn_unpaid':
+            earned = integer(s['earned_round'])
+            if not earned:
+                return 'NO_SUCH_ROUND'
+            if r < earned + self.settings.for_round(earned).reward_delay_rounds + 22:
+                return 'CLAIM_TOO_EARLY'
+            record = self.bought.setdefault(str(earned), dict(nodes_wei=0, validators_wei=0, paid_wei=0, burned=False))
+            if record['burned']:
+                return 'ALREADY_CLAIMED'
+            unpaid = record['nodes_wei'] - record['paid_wei']
+            self.bal['Claims'] -= unpaid
+            self.burned += unpaid
+            record['burned'] = True
         elif a == 'set_cut':
             # R-24 and Units: who, then registration, then cut.
             if not self.operators.may_act(s.get('caller', n), n):
@@ -955,8 +995,15 @@ class LptReplay:
                 self.shares[str(earned)] = shares
                 value = sum(shares.values())
                 self.bal['Treasury'] += shares['treasury_wei'] + result['to_treasury_wei']
+                bought = self.bought.get(str(earned), {}).get('validators_wei', 0)
+                stakes = {m: sum(integer(b) for b in self.details(earned, m)['bonds_wei'].values()) for m in members}
+                total = sum(stakes.values())
+                portions = {m: bought * stake // total if total else 0 for m, stake in stakes.items()}
+                remainder = bought - sum(portions.values())
+                self.bal['Treasury'] += remainder
+                self.bal['Claims'] -= remainder
                 for m, paid in result['paid_wei'].items():
-                    self.pay(earned, m, paid, 'validator', payouts)
+                    self.pay(earned, m, paid, 'validator', payouts, portions[m])
             else:
                 nodes = set(payouts)
                 earned_input = {'round': str(earned - 1), 'nodes': [{'node': m, 'fees_micro_usdc': str(fees.get(str(earned), {}).get(m, 0)), 'stake_wei': str(sum(integer(b) for b in self.details(earned, m)['bonds_wei'].values())), 'score': str(MILLION)} for m in nodes]} if earned < r else {'round': str(earned - 1)}
@@ -969,7 +1016,14 @@ class LptReplay:
                 if 'code' in result:
                     return result['code']
                 value = result['paid_wei']
-                self.pay(earned, n, value, 'node', payouts)
+                nodes = read_nodes(earned_input)
+                bought = reward(replace(self.p, node_emission_share_millionths=MILLION),
+                                self.bought.get(str(earned), {}).get('nodes_wei', 0),
+                                next(m for m in nodes if m.name == n),
+                                sum(m.fees for m in nodes), sum(m.stake for m in nodes), integer(score))
+                if str(earned) in self.bought:
+                    self.bought[str(earned)]['paid_wei'] += bought
+                self.pay(earned, n, value, 'node', payouts, bought)
             if value > 0:
                 self.minted[str(earned)] = self.minted.get(str(earned), 0) + value
         elif a in ('withdraw_parts', 'withdraw_validator_parts'):
@@ -995,7 +1049,7 @@ class LptReplay:
             raise ValueError(f'unknown ledger action: {a!r}')
 
     def result(self):
-        return ({'lpt_wei': self.bal, 'shares_wei': self.shares,
+        return ({**({'bought_wei': self.bought, 'lpt_supply_wei': self.supply + sum(self.minted.values()) - self.burned} if self.supply is not None else {}), 'lpt_wei': self.bal, 'shares_wei': self.shares,
                  'minted_for_round_wei': self.minted, 'lpt_minted_wei': sum(self.minted.values())} if self.enabled else {})
 
 
@@ -1180,7 +1234,7 @@ def upgrades(inputs: dict) -> dict:
     gated = {
         "Broker": {"fund", "requestRelease", "release", "redeemWinningTicket", "drawNetwork", "withdrawFees", "releaseFeePots"},
         "StakeLedger": {"bond", "unbond", "transferBond", "unbondTransfer", "rebond", "withdrawUnbonded"},
-        "Claims": {"claim", "withdrawParts", "mintRoundShares", "withdrawValidatorParts"},
+        "Claims": {"claim", "withdrawParts", "mintRoundShares", "withdrawValidatorParts", "creditBought", "burnUnpaid"},
         "Buyback": {"buy"},
     }
     result = {key: [] for key in ("announced", "applied", "stops", "lifted", "named", "observed", "refused")}
