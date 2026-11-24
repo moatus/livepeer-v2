@@ -19,8 +19,10 @@ import {IBuybackValues} from "./IBuybackValues.sol";
 ///   5 VALIDATOR_SET_SIZE  (members)
 ///   6 SCORE_SOURCE        (address)
 ///   7 UNBONDING           (rounds)
-///   8 BUYBACK_CUTS        (burn, treasury, validators): exactly
-///                         (10^6, 0, 0), else VALUE_OUT_OF_RANGE
+///   8 BUYBACK_CUTS        (burn, treasury, validators): burn 0 to 10^6 of
+///                         what is bought, each cut 0 to 10^6 of what is
+///                         not burned, the two cuts together at most 10^6,
+///                         else VALUE_OUT_OF_RANGE
 ///   9 BUYBACK_VALUES      (pool, twapSeconds, maxSlippagePpm, buyEveryRounds),
 ///                         R-16's order: twapSeconds 1800 to 7200,
 ///                         maxSlippagePpm 5000 to 50000, buyEveryRounds 1 to
@@ -37,8 +39,10 @@ import {IBuybackValues} from "./IBuybackValues.sol";
 /// Parameters is the Buyback's values source (R-16): buybackValuesAt(round)
 /// returns group 9's pool, twapSeconds, maxSlippagePpm and buyEveryRounds
 /// in force for `round`, and group 8's burn share as burnPpm. Group 8's
-/// treasury and validator cuts are held and checked here and not returned:
-/// they are 0 while burn is 10^6. Both groups are checked when announced,
+/// treasury and validator cuts are not returned there: Claims reads them
+/// with valuesAt when the executor hands over what it did not burn
+/// (R-28); they pay nothing while burn is 10^6. Both groups are checked
+/// when announced,
 /// as above; the pool is checked again by the executor in force at each
 /// use. The Broker reads group 10 for the round a draw runs in.
 ///

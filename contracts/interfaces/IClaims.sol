@@ -6,6 +6,15 @@ pragma solidity 0.8.30;
 /// pot, of claims and of validator pay, until its holders withdraw their
 /// parts. A part is paid only from its own pot, by transfer, never by a
 /// mint; what the floors leave stays here and is never paid.
+///
+/// What the buyback executor buys and does not burn (R-28) is handed over
+/// here and paid by transfer, never minted: the treasury's amount at once,
+/// the validators' amount V(R) at R's share mint, and the nodes' amount
+/// N(R) through R's claims. A claim's pot and a member's validator pot are
+/// each one pot, of emission and of what was bought, and entitlementOf and
+/// validatorPayOf report the whole; Claimed and ValidatorPaid keep the
+/// emission figures, and BoughtClaimed and ValidatorBoughtPaid carry the
+/// bought part.
 interface IClaims {
     /// Only an address the Registry's mayActFor allows for `node`, in rounds
     /// round + 7 to round + 28. Reads the score source's scoreOf(node) and
@@ -59,6 +68,20 @@ interface IClaims {
         returns (uint256 amount, bool withdrawn);
     function sharesMinted(uint256 round) external view returns (bool);
 
+    /// Only the executor in force for the current round (group 10), else
+    /// NOT_AUTHORIZED; STOPPED first under the LPT stop. Pulls `amount` of LPT
+    /// from the caller by transferFrom, splits it by group 8 for the current
+    /// round, transfers the treasury's amount to the treasury and adds the
+    /// rest to V and N of the current round.
+    function creditBought(uint256 amount) external;
+    /// Anyone, once: STOPPED, NO_SUCH_ROUND, CLAIM_TOO_EARLY until the window
+    /// of `round` has closed, ALREADY_CLAIMED the second time.
+    function burnUnpaid(uint256 round) external;
+    function boughtOf(uint256 round)
+        external
+        view
+        returns (uint256 nodes, uint256 validators, uint256 paid, bool burned);
+
     event Claimed(
         address indexed node, uint256 indexed round, address payout, uint256 score, uint256 paid, uint256 cut, uint256 pot
     );
@@ -72,6 +95,11 @@ interface IClaims {
         uint256 indexed round, address indexed node, address payout, uint256 paid, uint256 cut, uint256 pot
     );
     event ValidatorPartsWithdrawn(address indexed holder, address indexed node, uint256[] rounds, uint256 amount);
+
+    event BoughtCredited(uint256 indexed round, uint256 amount, uint256 treasury, uint256 validators, uint256 nodes);
+    event BoughtClaimed(address indexed node, uint256 indexed round, uint256 paid, uint256 cut);
+    event ValidatorBoughtPaid(uint256 indexed round, address indexed node, uint256 paid, uint256 cut);
+    event UnpaidBurned(uint256 indexed round, uint256 amount);
 
     error NOT_AUTHORIZED();
     error CLAIM_TOO_EARLY();

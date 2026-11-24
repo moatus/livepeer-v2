@@ -13,14 +13,19 @@ import {IBuybackExecutor} from "./IBuybackExecutor.sol";
 /// MockUSDC and TestLPT, in either order. It draws only in a round whose
 /// group 10 names it.
 ///
+/// What it buys and does not burn it hands to Claims (R-28): when the pool
+/// of a buy is above 0, it approves Claims for it and calls creditBought in
+/// the same transaction; at a burn of 10^6 it makes neither call.
+///
 /// constructor(IBuybackValues values, INetworkShareTicketBroker broker, IRoundClock clock,
-///             IBurnableTestLPT lpt, IMockUSDC usdc, bytes32 poolCodeHash)
+///             IBurnableTestLPT lpt, IMockUSDC usdc, bytes32 poolCodeHash, IUpgrades upgrades)
 interface IBuyback is IBuybackExecutor {
     // buy() reads the values once for the current round, records an
     // observation if one is due, has the Broker pay usdcIn of the network
-    // share to the pool, swaps it for lptOut and burns burnPpm of the LPT
-    // received. Refused, the first that applies: ALREADY_BOUGHT,
-    // NOTHING_HELD, POOL_INVALID, NO_LIQUIDITY, TWAP_NOT_READY, SLIPPAGE,
+    // share to the pool, swaps it for lptOut, burns burnPpm of the LPT
+    // received and hands the rest to Claims. Refused, the first that
+    // applies: ALREADY_BOUGHT, NOTHING_HELD, POOL_INVALID, NO_LIQUIDITY,
+    // TWAP_NOT_READY, SLIPPAGE,
     // the Broker's NOT_AUTHORIZED when group 10 does not name this executor
     // for the round, LPT_SHORT; a refusal undoes the draw, the swap and the
     // recording.
@@ -50,6 +55,15 @@ interface IBuyback is IBuybackExecutor {
     /// of LPT in micro-USDC per wei (UQ112x112, summed over seconds) and its
     /// time.
     function observations() external view returns (uint256 cum0, uint256 time0, uint256 cum1, uint256 time1);
+
+    function claims() external view returns (address); // 0 until set
+    /// Sets Claims once, only in the transaction that puts this code in
+    /// force. Two paths are authorised: the proxy's creation, whatever its
+    /// caller (this address has no code yet), and the upgrade's apply (the
+    /// caller is the upgrade contract). After construction, from any other
+    /// caller: NOT_AUTHORIZED; by either path once set, or for address 0:
+    /// NOT_AUTHORIZED.
+    function initializeClaims(address claims_) external;
 
     /// held: the network share before the buy. twapX112: the TWAP the bound
     /// was taken from. maxIn: the most the bound allowed.
@@ -85,4 +99,5 @@ interface IBuyback is IBuybackExecutor {
     error LPT_SHORT(uint256 quoted, uint256 received);
     /// Refused before any other refusal while R-27's LPT stop is in force.
     error STOPPED();
+    error NOT_AUTHORIZED();
 }
