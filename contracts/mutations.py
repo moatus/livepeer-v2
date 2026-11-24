@@ -76,6 +76,11 @@ M = [
  ("fundsRemaining ignores pending", [(B, "shownEarmarks[payer] = shownEarmarks[payer] - (b.amount - b.pending) + (amount - pending);", "shownEarmarks[payer] = shownEarmarks[payer] - b.amount + amount;")], "test_signer_is_shown"),
  ("clamp keeps pending below left wrongly lowered", [(B, "            _set(payer, node, b, left, b.pending, b.readyRound);", "            _set(payer, node, b, left, 0, 0);")], "test_redemption_keeps"),
  ("node half in one product (overflows on large amounts; a fast test also catches it)", [(B, "        return amount / ONE * m + amount % ONE * m / ONE;", "        return amount * m / ONE;")], "qualify:AmountsFuzz"),
+ # What is bought and not burned (R-28): Claims owes no more than it holds,
+ # and only the round's executor hands over.
+ ("bought: the closing burn takes N(R), not N(R) less paid(R)", [(CL, "uint256 unpaid = b.nodes - b.paid;", "uint256 unpaid = b.nodes;")], "test_bought_walk"),
+ ("bought: what was never received is credited", [(CL, '        require(lpt.transferFrom(msg.sender, address(this), amount), "transfer failed");\n', "")], "test_bought_walk"),
+ ("bought: the deployment's executor, not the round's", [(CL, "params.valuesAt(BUYBACK_EXECUTOR, round)", "params.valuesAt(BUYBACK_EXECUTOR, 0)")], "test_only_the_rounds_executor_hands_over"),
  # --- defects only the heavy runs catch: the fast check stays green -----
  ("partly paid ticket not marked used", [(B, "        usedTickets[ticketHash] = true;", "        usedTickets[ticketHash] = paid == t.faceValue;")], "qualify:MoneyInvariants", True),
  ("used ticket paid again in a later round", [(B, "        if (usedTickets[ticketHash]) revert TICKET_USED();", "        if (usedTickets[ticketHash] && round == creationRound) revert TICKET_USED();")], "qualify:MoneyInvariants", True),
@@ -174,7 +179,7 @@ M = [
  ("ceiling: one factor 2^-64 low", [(RM, "K9 = 0xa7c92571bd511e01b2", "K9 = 0xa7c92571bd511e00b2")], "check"),
  ("position: the half-life ignored", [(RM, "        return p + (round - s) * (HALF_LIFE / h);", "        return p + (round - s);")], "test_ledger_authority|test_parameters_half_life"),
  ("claims: the schedule now, not the earning round's", [(CL, "        uint256[] memory s = params.valuesAt(SCHEDULE, round);", "        uint256[] memory s = params.valuesAt(SCHEDULE, clock.currentRound());")], "test_ledger_delays"),
- ("claims: the emission shares now, not the earning round's", [(CL, "                params.valuesAt(EMISSION, round)[0],", "                params.valuesAt(EMISSION, clock.currentRound())[0],")], "test_ledger_authority"),
+ ("claims: the emission shares now, not the earning round's", [(CL, "_ceiling(round), params.valuesAt(EMISSION, round)[0], fee,", "_ceiling(round), params.valuesAt(EMISSION, clock.currentRound())[0], fee,")], "test_ledger_authority"),
  ("claims: the validator share fixed at 1%", [(CL, "uint256 validatorAmount = RewardMath.amountOf(c, shares[1]);", "uint256 validatorAmount = RewardMath.amountOf(c, 10_000);"), (CL, "_payMember(members[i], round, c, shares[1], stakes[i], totalStake);", "_payMember(members[i], round, c, 10_000, stakes[i], totalStake);")], "test_validator_share_change"),
  ("claims: the treasury share fixed at 5%", [(CL, "uint256 toTreasury = RewardMath.amountOf(c, shares[2]);", "uint256 toTreasury = RewardMath.amountOf(c, 50_000);")], "test_validator_share_change"),
  ("claims: the round's validator and treasury shares now, not the earning round's", [(CL, "uint256[] memory shares = params.valuesAt(EMISSION, round);", "uint256[] memory shares = params.valuesAt(EMISSION, clock.currentRound());")], "test_validator_share_change"),

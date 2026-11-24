@@ -195,7 +195,11 @@ contract Parameters is IParameters {
         if (group == SCORE_SOURCE || group == BUYBACK_EXECUTOR) {
             return v.length == 1 && v[0] <= type(uint160).max && address(uint160(v[0])).code.length > 0;
         }
-        if (group == BUYBACK_CUTS) return v.length == 3 && v[0] == ONE && v[1] == 0 && v[2] == 0;
+        // R-28: the burn of what is bought, then two cuts of what is not
+        // burned, which together take at most all of it.
+        if (group == BUYBACK_CUTS) {
+            return v.length == 3 && v[0] <= ONE && v[1] <= ONE && v[2] <= ONE && v[1] + v[2] <= ONE;
+        }
         return v.length == 4 && v[0] <= type(uint160).max && v[1] >= 1800 && v[1] <= 7200 && v[2] >= 5000
             && v[2] <= 50_000 && v[3] >= 1 && v[3] <= MOST;
     }

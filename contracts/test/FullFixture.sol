@@ -12,6 +12,8 @@ import {IBuybackValues} from "../interfaces/IBuybackValues.sol";
 import {ITicketBroker, INetworkShareTicketBroker} from "../interfaces/ITicketBroker.sol";
 import {IRoundClock} from "../interfaces/IRoundClock.sol";
 import {IUpgrades} from "../interfaces/IUpgrades.sol";
+import {IBurnableTestLPT} from "../interfaces/ITestLPT.sol";
+import {IClaims} from "../interfaces/IClaims.sol";
 
 /// A values source a test can change, so a test can name another pool or
 /// another interval from one round to the next.
@@ -34,6 +36,8 @@ contract ValuesStub is IBuybackValues {
 /// An executor of another design (R-16 rule 13), test-only: it
 /// accepts the pools it is told to, whatever their code, and its buy draws
 /// all that is held to its round's pool and buys nothing. No exchange.
+/// buyGiven is a `ledger` case's buy, whose LPT the case states: the test
+/// gives it that LPT first.
 contract OtherExecutor is IBuybackExecutor {
     INetworkShareTicketBroker private immutable broker;
     IBuybackValues private immutable source;
@@ -56,6 +60,25 @@ contract OtherExecutor is IBuybackExecutor {
     }
 
     function poke() external {}
+
+    /// Draws `usdcIn` of the network share to `to`, then, as R-16 rule 7
+    /// and R-28 rule 2 say, burns group 8's burn share of all the LPT it
+    /// holds, the LPT the buy got, and hands the rest to `claims`. Returns
+    /// what it burned and what it handed over.
+    function buyGiven(uint256 usdcIn, address to, IBurnableTestLPT lpt, IClaims claims)
+        external
+        returns (uint256 burned, uint256 handed)
+    {
+        broker.drawNetwork(usdcIn, to);
+        uint256 got = lpt.balanceOf(address(this));
+        burned = got * source.buybackValuesAt(clock.currentRound()).burnPpm / 1_000_000;
+        lpt.burn(burned);
+        handed = got - burned;
+        if (handed > 0) {
+            lpt.approve(address(claims), handed);
+            claims.creditBought(handed);
+        }
+    }
 }
 
 /// A pool that reports this deployment's two tokens and whatever reserves

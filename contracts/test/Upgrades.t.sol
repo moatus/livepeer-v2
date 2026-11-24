@@ -81,8 +81,21 @@ contract UpgradesTest is RewardsFixture {
     /// two examples files and read from v7's, each on a fresh deployment.
     /// FeeShare.t.sol runs the other kinds v7 adds.
     function test_upgrades_cases_v7_adds() external {
-        loadVectors("october-main-text-v7");
-        (string[] memory ids, string[] memory kinds) = casesNotIn("october-main-text-v6");
+        upgradesCasesAdded("october-main-text-v7", "october-main-text-v6");
+    }
+
+    /// The same for v8 against v7. Claims.t.sol and Parameters.t.sol run
+    /// the other kinds v8 adds.
+    function test_upgrades_cases_v8_adds() external {
+        upgradesCasesAdded("october-main-text-v8", "october-main-text-v7");
+    }
+
+    /// Each upgrades case in `newer`'s examples and not in `older`'s,
+    /// replayed once; a case counts only once its replay has checked its
+    /// last step.
+    function upgradesCasesAdded(string memory newer, string memory older) internal {
+        loadVectors(newer);
+        (string[] memory ids, string[] memory kinds) = casesNotIn(older);
         uint256 n = 0;
         for (uint256 i = 0; i < ids.length; i++) {
             if (!eq(kinds[i], "upgrades")) continue;
@@ -91,14 +104,14 @@ contract UpgradesTest is RewardsFixture {
             replay(ids[i]);
             n++;
         }
-        require(n > 0, "v7 adds no upgrades case");
+        require(n > 0, string.concat(newer, " adds no upgrades case"));
         for (uint256 i = 0; i < ids.length; i++) {
             if (!eq(kinds[i], "upgrades")) continue;
             uint256 times = 0;
             for (uint256 j = 0; j < replayed.length; j++) {
                 if (eq(replayed[j], ids[i])) times++;
             }
-            require(times == 1, string.concat("upgrades case v7 adds not replayed once: ", ids[i]));
+            require(times == 1, string.concat("upgrades case ", newer, " adds not replayed once: ", ids[i]));
         }
     }
 
@@ -430,6 +443,10 @@ contract UpgradesTest is RewardsFixture {
             data = abi.encodeCall(Claims.withdrawParts, (n, rounds));
         } else if (eq(fn, "Claims.mintRoundShares")) {
             data = abi.encodeCall(Claims.mintRoundShares, (clock.currentRound() - 1));
+        } else if (eq(fn, "Claims.creditBought")) {
+            data = abi.encodeCall(Claims.creditBought, (0));
+        } else if (eq(fn, "Claims.burnUnpaid")) {
+            data = abi.encodeCall(Claims.burnUnpaid, (claimed));
         } else if (eq(fn, "Claims.withdrawValidatorParts")) {
             data = abi.encodeCall(Claims.withdrawValidatorParts, (n, rounds));
         } else if (eq(fn, "Buyback.buy")) {

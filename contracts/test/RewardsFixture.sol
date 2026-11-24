@@ -12,6 +12,7 @@ import {Buyback} from "../src/money/Buyback.sol";
 import {IUpgrades} from "../interfaces/IUpgrades.sol";
 import {IScoreSource} from "../interfaces/IScoreSource.sol";
 import {IScores} from "../interfaces/IScores.sol";
+import {OtherExecutor} from "./FullFixture.sol";
 
 /// The score a claim reads and a round's validator members, set by the
 /// test: the stand-in for Scores where a shared case states them. A
@@ -53,6 +54,8 @@ abstract contract RewardsFixture is PaymentsFixture {
     /// Test LPT's genesis supply, a test value outside every round's
     /// issuance. The test contract deploys the token, so it holds it.
     uint256 internal constant GENESIS = 1_000_000_000e18;
+    /// The genesis supply of the deployment made last.
+    uint256 internal genesisSupply;
 
     TestLPT internal lpt;
     StakeLedger internal ledger;
@@ -68,6 +71,16 @@ abstract contract RewardsFixture is PaymentsFixture {
     /// Set before a deployment to create the Broker's proxy without its
     /// initialisation, as a deployment made before the fee share was.
     bool internal brokerWithoutFeeShares;
+    /// Set before a rewards deployment without the Buyback to make an
+    /// OtherExecutor the deployment's executor (group 10), created by an
+    /// address of its own after Claims: the executor of a `ledger` case's
+    /// buy steps (R-28).
+    bool internal withOtherExecutor;
+    /// Set before deploySystem to create the Buyback's proxy without its
+    /// initialisation, as a deployment made before the Buyback handed
+    /// anything to Claims.
+    bool internal buybackWithoutClaims;
+    OtherExecutor internal executor;
 
     function deployRewards() internal {
         deployRewards(GENESIS);
@@ -112,6 +125,7 @@ abstract contract RewardsFixture is PaymentsFixture {
         address stakeLedger = ahead(10);
         deployBase(parameters, brokerWithoutFeeShares ? address(0) : stakeLedger);
         lpt = new TestLPT(next, genesis);
+        genesisSupply = genesis;
         ledger = StakeLedger(
             behind(address(new StakeLedger(lpt, registry, clock, params, upgradesAt)), "", IUpgrades.Side.LPT)
         );
@@ -128,6 +142,8 @@ abstract contract RewardsFixture is PaymentsFixture {
             source = address(scores);
         }
         pool = withBuyback ? new TestPool(address(usdc), address(lpt)) : TestPool(address(0));
+        address maker = who("Executor deployer");
+        if (withOtherExecutor && !withBuyback) buybackAt = vm.computeCreateAddress(maker, vm.getNonce(maker));
         newParameters(source, address(pool), buybackAt);
         claims = Claims(
             behind(
@@ -142,14 +158,19 @@ abstract contract RewardsFixture is PaymentsFixture {
         );
         require(address(claims) == next, "Claims at the address the token was given");
         if (withBuyback) {
+            // Claims given at the proxy's creation, as the deployment does.
             buyback = Buyback(
                 behind(
                     address(new Buyback(params, broker, clock, lpt, usdc, address(pool).codehash, upgradesAt)),
-                    "",
+                    buybackWithoutClaims ? bytes("") : abi.encodeCall(Buyback.initializeClaims, (address(claims))),
                     IUpgrades.Side.LPT
                 )
             );
             require(address(buyback) == buybackAt, "Buyback at the address Parameters was given");
+        } else if (withOtherExecutor) {
+            vm.prank(maker);
+            executor = new OtherExecutor(broker, params, clock);
+            require(address(executor) == buybackAt, "the executor at the address Parameters was given");
         }
         newUpgrades();
     }

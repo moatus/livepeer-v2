@@ -84,6 +84,47 @@ contract ClaimsTest is RewardLedgerRunner {
         rewardSteps(id);
     }
 
+    /// Each case whose replay checked its last figure.
+    string[] internal replayed;
+
+    /// Every `ledger` case rulebook v8 adds to v7's, found by comparing the
+    /// two examples files and read from v8's, each on a fresh deployment of
+    /// its genesis supply whose executor (group 10) is an OtherExecutor, the
+    /// one that hands over its buy steps' LPT (R-28). A case counts once its
+    /// replay has checked its last figure. Parameters.t.sol and
+    /// Upgrades.t.sol run the other kinds v8 adds.
+    function test_ledger_cases_v8_adds() external {
+        loadVectors("october-main-text-v8");
+        (string[] memory ids, string[] memory kinds) = casesNotIn("october-main-text-v7");
+        uint256 here = 0;
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (!eq(kinds[i], "ledger")) continue;
+            here++;
+            try this.replayBought(ids[i]) {}
+            catch Error(string memory why) {
+                revert(string.concat(ids[i], ": ", why));
+            }
+        }
+        require(here > 0, "v8 adds no ledger case");
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (!eq(kinds[i], "ledger")) continue;
+            uint256 n = 0;
+            for (uint256 j = 0; j < replayed.length; j++) {
+                if (eq(replayed[j], ids[i])) n++;
+            }
+            expectEq(n, 1, string.concat("replays of ", ids[i]));
+        }
+    }
+
+    function replayBought(string memory id) external {
+        require(msg.sender == address(this), "the test only");
+        resetRunner();
+        withOtherExecutor = true;
+        deployRewards(num(string.concat(".cases[", vm.toString(caseIndex(id)), "]"), ".inputs.lpt_supply_wei"));
+        rewardSteps(id);
+        replayed.push(id);
+    }
+
     function claimAs(address caller, address node, uint256 round) internal returns (bytes memory) {
         return as_(caller, address(claims), abi.encodeCall(Claims.claim, (node, round)));
     }

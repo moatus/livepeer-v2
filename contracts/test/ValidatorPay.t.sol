@@ -208,6 +208,7 @@ contract ValidatorPayTest is RewardLedgerRunner {
         address next = ahead(14);
         deployBase(ahead(12));
         lpt = new TestLPT(next, GENESIS);
+        genesisSupply = GENESIS;
         stakes = new StakeStub();
         scores = new ScoreStub();
         validatorSet = IScores(address(scores));

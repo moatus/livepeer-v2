@@ -172,11 +172,15 @@ abstract contract LedgerRunner is PaymentsFixture {
         }
 
         // A payer is minted exactly what it funds, so what it holds is
-        // what release paid it.
+        // what release paid it, and, when it is also a node, what its
+        // tickets paid it, checked above.
         names = vm.parseJsonKeys(vectors, string.concat(x, ".released_micro_usdc"));
         for (uint256 i = 0; i < names.length; i++) {
+            string memory asNode = string.concat(".paid_micro_usdc.", names[i]);
+            uint256 paid =
+                vm.keyExistsJson(vectors, string.concat(x, asNode)) ? num(x, asNode) + feesPaidTo(who(names[i])) : 0;
             expectEq(
-                usdc.balanceOf(who(names[i])),
+                usdc.balanceOf(who(names[i])) - paid,
                 num(x, string.concat(".released_micro_usdc.", names[i])),
                 string.concat("released ", names[i])
             );

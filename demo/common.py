@@ -762,15 +762,22 @@ def constructor_args(name: str, at: dict[str, str]) -> list:
 
 def creation_call(name: str, at: dict[str, str]) -> str:
     """The call a proxy runs in its code at its creation: the clock's
-    initialize, and the Broker's StakeLedger, where the deployment has one
-    and the Broker's code takes it, whose bonds divide the holders' pots
-    (R-24); none for the others."""
+    initialize; the Broker's StakeLedger, where the deployment has one and
+    the Broker's code takes it, whose bonds divide the holders' pots (R-24);
+    and the Buyback's Claims, where its code takes it, which receives what a
+    buy does not burn (R-28); none for the others."""
     if name == "RoundClock":
         return calldata("initialize()")
-    if name == "Broker" and "StakeLedger" in at and \
-            any(f.get("name") == "initializeFeeShares" for f in inspect(SOURCES["Broker"], "abi")):
+    if name == "Broker" and "StakeLedger" in at and takes(name, "initializeFeeShares"):
         return calldata("initializeFeeShares(address)", at["StakeLedger"])
+    if name == "Buyback" and takes(name, "initializeClaims"):
+        return calldata("initializeClaims(address)", at["Claims"])
     return "0x"
+
+
+def takes(name: str, function: str) -> bool:
+    """Whether the code deploy_system builds for `name` has `function`."""
+    return any(f.get("name") == function for f in inspect(SOURCES[name], "abi"))
 
 
 def deploy_system(parts: list[str]) -> None:
@@ -885,6 +892,9 @@ def check_deployment(proxies: list[str], upgrader: str, pauser: str) -> None:
     got = [call(C["Upgrades"], f) for f in ("clock()", "upgrader()", "pauser()")]
     if got != [int(C["RoundClock"], 16), int(upgrader, 16), int(pauser, 16)]:
         raise Failed("Upgrades does not read the clock's proxy, or does not hold the deployment's two keys")
+    if "Buyback" in proxies and takes("Buyback", "initializeClaims") and \
+            call(C["Buyback"], "claims()") != int(C["Claims"], 16):
+        raise Failed("the Buyback does not hand what it does not burn to the deployment's Claims")
 
 
 def deploy_payments() -> None:

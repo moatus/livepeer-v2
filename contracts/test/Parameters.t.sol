@@ -89,7 +89,7 @@ contract ParametersTest is FullFixture {
     mapping(uint256 => mapping(uint256 => bytes32)) internal started;
 
     function setUp() external {
-        loadVectors("october-main-text-v5");
+        loadVectors("october-main-text-v8");
     }
 
     // --- the shared examples ----------------------------------------------
@@ -138,7 +138,27 @@ contract ParametersTest is FullFixture {
         parametersCase("parameters-executor");
     }
 
-    /// Each case of kind `parameters` in the examples has a test above.
+    /// Every `parameters` case rulebook v8 adds to v7's, found by comparing
+    /// the two examples files, each on a fresh deployment: the state is put
+    /// back after each, and a case counts once its replay has checked its
+    /// last figure.
+    function test_parameters_cases_v8_adds() external {
+        (string[] memory ids, string[] memory kinds) = casesNotIn("october-main-text-v7");
+        uint256 n = 0;
+        uint256 here = 0;
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (!eq(kinds[i], "parameters")) continue;
+            here++;
+            uint256 fresh = vm.snapshotState();
+            if (parametersCase(ids[i])) n++;
+            require(vm.revertToState(fresh), "the state put back");
+        }
+        require(here > 0, "v8 adds no parameters case");
+        expectEq(n, here, "parameters cases v8 adds, replayed");
+    }
+
+    /// Each case of kind `parameters` in the examples has a test above, or
+    /// is one v8 adds, which test_parameters_cases_v8_adds replays.
     function test_every_parameters_case_is_run() external view {
         string[11] memory run = [
             "parameters-emission",
@@ -155,10 +175,15 @@ contract ParametersTest is FullFixture {
         ];
         string[] memory ids = abi.decode(vm.parseJson(vectors, ".cases[*].id"), (string[]));
         string[] memory kinds = abi.decode(vm.parseJson(vectors, ".cases[*].kind"), (string[]));
+        (string[] memory added,) = casesNotIn("october-main-text-v7");
         uint256 seen;
         for (uint256 i = 0; i < ids.length; i++) {
             if (!eq(kinds[i], "parameters")) continue;
             bool found;
+            for (uint256 j = 0; j < added.length; j++) {
+                found = found || eq(added[j], ids[i]);
+            }
+            if (found) continue;
             for (uint256 j = 0; j < run.length; j++) {
                 found = found || eq(run[j], ids[i]);
             }
@@ -233,7 +258,8 @@ contract ParametersTest is FullFixture {
         }
     }
 
-    function parametersCase(string memory id) internal {
+    /// True once the case's last figure is checked.
+    function parametersCase(string memory id) internal returns (bool checked) {
         at = string.concat(".cases[", vm.toString(caseIndex(id)), "]");
         world();
         for (uint256 i = 0;; i++) {
@@ -242,6 +268,7 @@ contract ParametersTest is FullFixture {
             this.runStep(s, string.concat(id, " step ", str(s, ".step")));
         }
         checkExpected(id);
+        return true;
     }
 
     /// One step, then the holding check, in a call frame of its own.

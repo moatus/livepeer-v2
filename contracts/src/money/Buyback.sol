@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IBuyback} from "../../interfaces/IBuyback.sol";
+import {IClaims} from "../../interfaces/IClaims.sol";
 import {IBuybackValues} from "../../interfaces/IBuybackValues.sol";
 import {INetworkShareTicketBroker} from "../../interfaces/ITicketBroker.sol";
 import {IRoundClock} from "../../interfaces/IRoundClock.sol";
@@ -18,7 +19,9 @@ import {IUpgrades} from "../../interfaces/IUpgrades.sol";
 /// It is the executor for TestPool (R-16 rule 13): it draws only in a round
 /// whose group 10 names it, which the Broker checks. It has no owner and no
 /// setting: every value comes from the values source fixed at deployment,
-/// read once per buy or poke for the current round.
+/// read once per buy or poke for the current round. What a buy does not
+/// burn it hands to Claims, set once when this code is put in force
+/// (R-28).
 contract Buyback is IBuyback {
     uint256 private constant ONE = 1_000_000;
 
@@ -40,6 +43,11 @@ contract Buyback is IBuyback {
     uint256 private time0;
     uint256 private cum1;
     uint256 private time1;
+
+    /// Claims, which takes what a buy does not burn (R-28). Appended after
+    /// every entry above, so this code replaces the earlier code in place
+    /// (R-27); set once, by initializeClaims.
+    address public claims;
 
     /// The round's pool as one buy or poke reads it: USDC's and LPT's
     /// reserves and the cumulative price of LPT in µUSDC per wei now.
@@ -81,6 +89,16 @@ contract Buyback is IBuyback {
         return (cum0, time0, cum1, time1);
     }
 
+    /// Only in the transaction that puts this code in force: the proxy's
+    /// creation, when this address has no code yet, or the upgrade's apply,
+    /// whose caller is the upgrade contract. Once, and never address 0.
+    function initializeClaims(address claims_) external {
+        bool creating = address(this).code.length == 0;
+        if (!creating && msg.sender != address(upgrades)) revert NOT_AUTHORIZED();
+        if (claims != address(0) || claims_ == address(0)) revert NOT_AUTHORIZED();
+        claims = claims_;
+    }
+
     /// One buy's figures, before anything moves.
     struct Quote {
         uint256 twapX112;
@@ -115,6 +133,12 @@ contract Buyback is IBuyback {
         burned = lptBought * v.burnPpm / ONE;
         lpt.burn(burned);
         emit Bought(round, held, usdcIn, lptBought, burned, q.twapX112, q.maxIn);
+        // R-28 rule 2: the rest to Claims, which splits it for the round.
+        uint256 rest = lptBought - burned;
+        if (rest > 0) {
+            require(lpt.approve(claims, rest), "approve failed");
+            IClaims(claims).creditBought(rest);
+        }
     }
 
     /// Rules 3 to 5: the TWAP, the bound and the amount.

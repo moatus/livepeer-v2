@@ -9,6 +9,7 @@ import {Claims} from "../src/money/Claims.sol";
 import {IClaims} from "../interfaces/IClaims.sol";
 import {RewardMath} from "../src/math/RewardMath.sol";
 import {IParameters} from "../interfaces/IParameters.sol";
+import {OtherExecutor} from "./FullFixture.sol";
 
 /// Runs a v2 `ledger` case on a rewards deployment: v1's steps, the LPT
 /// steps of rulebook v2 and the claim, withdrawal and share steps. After
@@ -24,11 +25,19 @@ import {IParameters} from "../interfaces/IParameters.sol";
 /// - the LPT minted for each earning round R is at most R's ceiling, C at
 ///   R's schedule position (R - 1 until a schedule change), read from the
 ///   examples' ceiling cases;
-/// - the supply is the genesis supply plus what was minted for each round.
+/// - the supply is the genesis supply plus what was minted for each round,
+///   less what buys and closing burns burned.
 ///
-/// Only a claim or a share mint may change the supply, and a withdrawal of
-/// either kind of part moves LPT out of Claims to the holder by transfer,
-/// never by a mint.
+/// Only a claim or a share mint may raise the supply, and only a buy or a
+/// closing burn lower it; a withdrawal of either kind of part moves LPT out
+/// of Claims to the holder by transfer, never by a mint.
+///
+/// What is bought and not burned (rulebook R-28): a `buy` step gives the
+/// deployment's executor, an OtherExecutor (RewardsFixture), the LPT the
+/// case states, from the genesis supply, and the executor burns its share
+/// and hands the rest to Claims. Claims' LPT then also holds each round's
+/// V(R) until R's shares are minted and N(R) less what R's claims paid
+/// until R's closing burn, and any LPT sent to it outside every door.
 ///
 /// Each step also has an address form (doClaim, doWithdraw,
 /// doWithdrawValidator, doMintShares), so a test can take steps no case
@@ -68,6 +77,12 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
     uint256[] internal ceilingAt;
     uint256[] internal ceilingWei;
     ScoreStub[] internal sources;
+    /// Each round a buy step ran in, once.
+    uint256[] internal buyRounds;
+    /// What buys and closing burns burned, as the supply fell.
+    uint256 internal burnedTotal;
+    /// LPT sent to Claims by plain transfer, which no pot owns.
+    uint256 internal strayed;
 
     // --- the steps ------------------------------------------------------
 
@@ -77,6 +92,8 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         if (eq(action, "mint_shares")) return mintSharesStep(s);
         if (eq(action, "withdraw_validator_parts")) return withdrawValidatorStep(s);
         if (eq(action, "announce")) return announceStep(s);
+        if (eq(action, "buy")) return doBuy(num(s, ".usdc_micro_usdc"), num(s, ".lpt_wei"));
+        if (eq(action, "burn_unpaid")) return doBurnUnpaid(who(str(s, ".caller")), num(s, ".earned_round"));
         if (eq(action, "withdraw")) {
             return
                 as_(who(str(s, ".caller")), address(params), abi.encodeCall(IParameters.withdraw, (num(s, ".group"))));
@@ -168,6 +185,7 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         uint256 supply = lpt.totalSupply();
         uint256 held = lpt.balanceOf(address(claims));
         uint256 paidBefore = lpt.balanceOf(payout);
+        (,, uint256 boughtBefore,) = claims.boughtOf(r);
         refused = as_(caller, address(claims), abi.encodeCall(Claims.claim, (n, r)));
         stepGas.push(vm.lastFrameGas().gasTotalUsed);
         if (refused.length > 0) {
@@ -176,12 +194,16 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         }
         (bool claimed, uint256 paid, uint256 pot) = claims.entitlementOf(n, r);
         require(claimed, "a claim that took effect is not recorded");
-        expectEq(lpt.totalSupply() - supply, paid, "claim: minted, against what Claims recorded as paid");
-        expectEq(lpt.balanceOf(address(claims)) - held, pot, "claim: pot to Claims");
+        // P_b, what the claim paid of N(r) (R-28), is transferred, never
+        // minted: the pot's share of it was already in Claims.
+        (,, uint256 boughtAfter,) = claims.boughtOf(r);
+        uint256 pb = boughtAfter - boughtBefore;
+        expectEq(lpt.totalSupply() - supply, paid - pb, "claim: minted, against what Claims recorded as paid");
+        expectEq(lpt.balanceOf(address(claims)) + pb - held, pot, "claim: pot to Claims");
         expectEq(lpt.balanceOf(payout) - paidBefore, paid - pot, "claim: cut to the payout");
         claimedNode.push(n);
         claimedRound.push(r);
-        addMinted(r, paid);
+        addMinted(r, paid - pb);
     }
 
     /// `holder` withdraws its parts of `node`'s claims for `rounds`. Claims
@@ -258,11 +280,23 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
             return refused;
         }
         require(claims.sharesMinted(r), "shares minted but not recorded");
-        (uint256 v, uint256 t, uint256 paid, uint256 pots) = sharesFromLogs(logs, r, members);
+        Shares memory sh = sharesFromLogs(logs, r, members);
+        (uint256 v, uint256 t) = (sh.validators, sh.treasury);
         expectEq(lpt.totalSupply() - supply, v + t, "shares: minted");
-        require(paid <= v, "shares: members paid above the validator amount");
-        expectEq(lpt.balanceOf(treasuryAddress()) - kept, t + v - paid, "shares: to the treasury");
-        expectEq(lpt.balanceOf(address(claims)) - held, pots, "shares: pots to Claims");
+        require(sh.paid <= v, "shares: members paid above the validator amount");
+        // V(r), what was bought for the validators (R-28), is divided by
+        // transfer: what its division leaves goes to the treasury, and the
+        // members' parts less their cuts stay in Claims as pots.
+        (, uint256 bv,,) = claims.boughtOf(r);
+        require(sh.boughtPaid <= bv, "shares: members paid above V");
+        expectEq(
+            lpt.balanceOf(treasuryAddress()) - kept, t + v - sh.paid + bv - sh.boughtPaid, "shares: to the treasury"
+        );
+        expectEq(
+            lpt.balanceOf(address(claims)) + bv + sh.boughtCuts - held,
+            sh.pots + sh.boughtPaid,
+            "shares: pots to Claims"
+        );
         holdsCuts(members, before, r);
         sharesRound.push(r);
         sharesValidators.push(v);
@@ -284,48 +318,135 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         }
     }
 
+    /// One share mint as its events give it: R-10's two amounts, and the
+    /// members' emission pay and pots, and their pay and cuts of V (R-28).
+    struct Shares {
+        uint256 validators;
+        uint256 treasury;
+        uint256 paid;
+        uint256 pots;
+        uint256 boughtPaid;
+        uint256 boughtCuts;
+    }
+
     /// R-10's two amounts from the one RoundSharesMinted, and the members'
     /// pay and pots from one ValidatorPaid per member, in the order the
-    /// validator set gives them, each equal to Claims' view and splitting
-    /// its pay into the cut and the pot.
+    /// validator set gives them, each splitting its pay into the cut and the
+    /// pot; when the round has a V, one ValidatorBoughtPaid per member, in
+    /// the same order. Each member's two together equal Claims' view.
     function sharesFromLogs(Vm.Log[] memory logs, uint256 r, address[] memory members)
         internal
-        returns (uint256 v, uint256 t, uint256 paid, uint256 pots)
+        returns (Shares memory sh)
     {
         uint256 seen = 0;
         uint256 k = 0;
+        uint256 b = 0;
+        uint256[3][] memory whole = new uint256[3][](members.length);
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].emitter != address(claims)) continue;
-            if (logs[i].topics[0] == IClaims.RoundSharesMinted.selector) {
+            bytes32 topic = logs[i].topics[0];
+            if (topic == IClaims.RoundSharesMinted.selector) {
                 expectEq(uint256(logs[i].topics[1]), r, "RoundSharesMinted round");
-                (v, t) = abi.decode(logs[i].data, (uint256, uint256));
+                (sh.validators, sh.treasury) = abi.decode(logs[i].data, (uint256, uint256));
                 seen++;
-            } else if (logs[i].topics[0] == IClaims.ValidatorPaid.selector) {
+            } else if (topic == IClaims.ValidatorPaid.selector) {
                 require(k < members.length, "ValidatorPaid for more than the members");
-                (uint256 p, uint256 pot) = paidFromLog(logs[i], r, members[k]);
-                paid += p;
-                pots += pot;
+                whole[k] = paidFromLog(logs[i], r, members[k]);
+                sh.paid += whole[k][0];
+                sh.pots += whole[k][2];
                 paidRound.push(r);
                 paidMember.push(members[k]);
                 k++;
+            } else if (topic == IClaims.ValidatorBoughtPaid.selector) {
+                require(b < members.length, "ValidatorBoughtPaid for more than the members");
+                expectEq(uint256(logs[i].topics[1]), r, "ValidatorBoughtPaid round");
+                require(address(uint160(uint256(logs[i].topics[2]))) == members[b], "ValidatorBoughtPaid member");
+                (uint256 q, uint256 cut) = abi.decode(logs[i].data, (uint256, uint256));
+                require(cut <= q, "ValidatorBoughtPaid: cut above the pay");
+                (whole[b][0], whole[b][1], whole[b][2]) = (whole[b][0] + q, whole[b][1] + cut, whole[b][2] + q - cut);
+                sh.boughtPaid += q;
+                sh.boughtCuts += cut;
+                b++;
             }
         }
         expectEq(seen, 1, "RoundSharesMinted events");
         expectEq(k, members.length, "ValidatorPaid events, one per member");
+        (, uint256 bv,,) = claims.boughtOf(r);
+        expectEq(b, bv == 0 ? 0 : members.length, "ValidatorBoughtPaid events, one per member when V is above 0");
+        for (uint256 i = 0; i < members.length; i++) {
+            (uint256 vp, uint256 vc, uint256 vpot) = claims.validatorPayOf(members[i], r);
+            require(
+                vp == whole[i][0] && vc == whole[i][1] && vpot == whole[i][2],
+                "ValidatorPaid and ValidatorBoughtPaid against validatorPayOf"
+            );
+        }
     }
 
     /// One ValidatorPaid, for member `m` of round `r`: its payout, and its
-    /// cut and pot making its pay, each as Claims' view gives them.
-    function paidFromLog(Vm.Log memory log, uint256 r, address m) internal view returns (uint256 p, uint256 pot) {
+    /// pay, cut and pot, the cut and the pot making the pay.
+    function paidFromLog(Vm.Log memory log, uint256 r, address m) internal view returns (uint256[3] memory e) {
         expectEq(uint256(log.topics[1]), r, "ValidatorPaid round");
         require(address(uint160(uint256(log.topics[2]))) == m, "ValidatorPaid member");
         address payout;
-        uint256 cut;
-        (payout, p, cut, pot) = abi.decode(log.data, (address, uint256, uint256, uint256));
+        (payout, e[0], e[1], e[2]) = abi.decode(log.data, (address, uint256, uint256, uint256));
         require(payout == registry.payoutOf(m), "ValidatorPaid payout");
-        expectEq(cut + pot, p, "ValidatorPaid: cut and pot make the pay");
-        (uint256 vp, uint256 vc, uint256 vpot) = claims.validatorPayOf(m, r);
-        require(vp == p && vc == cut && vpot == pot, "ValidatorPaid against validatorPayOf");
+        expectEq(e[1] + e[2], e[0], "ValidatorPaid: cut and pot make the pay");
+    }
+
+    /// A buy of `usdcIn` that got `given` LPT (R-28): the case's LPT is
+    /// given to the executor from the genesis supply, and the executor
+    /// draws the network share, burns its share and hands the rest over.
+    /// The supply falls by what it burned; Claims rises by what it handed
+    /// over less the treasury's amount, which the treasury gains; and N and
+    /// V of the round rise by what Claims kept.
+    function doBuy(uint256 usdcIn, uint256 given) internal returns (bytes memory refused) {
+        uint256 r = clock.currentRound();
+        bool seen = false;
+        for (uint256 i = 0; i < buyRounds.length; i++) {
+            seen = seen || buyRounds[i] == r;
+        }
+        if (!seen) buyRounds.push(r);
+        require(lpt.transfer(address(executor), given), "buy: the LPT the case gives");
+        uint256 supply = lpt.totalSupply();
+        uint256 held = lpt.balanceOf(address(claims));
+        uint256 kept = lpt.balanceOf(treasuryAddress());
+        uint256 credited = creditedIn(r);
+        refused = as_(
+            who("Anyone"), address(executor), abi.encodeCall(OtherExecutor.buyGiven, (usdcIn, who("Pool"), lpt, claims))
+        );
+        stepGas.push(vm.lastFrameGas().gasTotalUsed);
+        require(refused.length == 0, string.concat("buy refused with ", code(refused)));
+        expectEq(lpt.balanceOf(address(executor)), 0, "buy: the executor keeps nothing");
+        uint256 burned = supply - lpt.totalSupply();
+        burnedTotal += burned;
+        uint256 toTreasury = lpt.balanceOf(treasuryAddress()) - kept;
+        expectEq(lpt.balanceOf(address(claims)) - held, given - burned - toTreasury, "buy: to Claims");
+        expectEq(creditedIn(r) - credited, given - burned - toTreasury, "buy: N and V, against what Claims kept");
+    }
+
+    /// N(r) and V(r) together.
+    function creditedIn(uint256 r) internal view returns (uint256) {
+        (uint256 n, uint256 v,,) = claims.boughtOf(r);
+        return n + v;
+    }
+
+    /// `caller` burns what `r`'s claims did not pay of N(r) (R-28): the
+    /// supply and Claims fall by exactly N(r) less paid(r).
+    function doBurnUnpaid(address caller, uint256 r) internal returns (bytes memory refused) {
+        uint256 supply = lpt.totalSupply();
+        uint256 held = lpt.balanceOf(address(claims));
+        (uint256 nodes,, uint256 paid,) = r == 0 ? (0, 0, 0, false) : claims.boughtOf(r);
+        refused = as_(caller, address(claims), abi.encodeCall(Claims.burnUnpaid, (r)));
+        stepGas.push(vm.lastFrameGas().gasTotalUsed);
+        if (refused.length > 0) {
+            expectEq(lpt.totalSupply(), supply, "a refused closing burn burned");
+            return refused;
+        }
+        (,,, bool burned) = claims.boughtOf(r);
+        require(burned, "a closing burn that took effect is not recorded");
+        expectEq(supply - lpt.totalSupply(), nodes - paid, "closing burn: burned");
+        expectEq(held - lpt.balanceOf(address(claims)), nodes - paid, "closing burn: from Claims");
+        burnedTotal += nodes - paid;
     }
 
     /// The members Claims' validator set gives for round `r`.
@@ -480,9 +601,21 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         );
         expectEq(
             lpt.balanceOf(address(claims)),
-            pots + vpots - withdrawnTotal - validatorWithdrawnTotal,
+            pots + vpots - withdrawnTotal - validatorWithdrawnTotal + boughtHeld() + strayed,
             string.concat(where, ": Claims LPT")
         );
+    }
+
+    /// What Claims holds of what was bought and not burned, outside the
+    /// pots (R-28): each V(R) until R's shares are minted, and N(R) less
+    /// what R's claims paid until R's closing burn.
+    function boughtHeld() internal view returns (uint256 sum) {
+        for (uint256 i = 0; i < buyRounds.length; i++) {
+            (uint256 n, uint256 v, uint256 paid, bool burned) = claims.boughtOf(buyRounds[i]);
+            require(paid <= n, "paid above N");
+            if (!claims.sharesMinted(buyRounds[i])) sum += v;
+            if (!burned) sum += n - paid;
+        }
     }
 
     /// Each earning round's issuance is at most its ceiling, and the supply
@@ -497,7 +630,7 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
             );
             all += mintedAmount[i];
         }
-        expectEq(lpt.totalSupply(), GENESIS + all, string.concat(where, ": supply"));
+        expectEq(lpt.totalSupply() + burnedTotal, genesisSupply + all, string.concat(where, ": supply"));
     }
 
     /// The ceiling of earning round R: C at R's position under the schedule
@@ -542,7 +675,11 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
                 string.concat("lpt ", names[i])
             );
         }
-        expectEq(lpt.totalSupply() - GENESIS, num(x, ".lpt_minted_wei"), "lpt minted");
+        expectEq(lpt.totalSupply() + burnedTotal - genesisSupply, num(x, ".lpt_minted_wei"), "lpt minted");
+        if (vm.keyExistsJson(vectors, string.concat(x, ".lpt_supply_wei"))) {
+            expectEq(lpt.totalSupply(), num(x, ".lpt_supply_wei"), "lpt supply");
+        }
+        checkBought(x);
 
         string[] memory rounds = vm.parseJsonKeys(vectors, string.concat(x, ".shares_wei"));
         expectEq(sharesRound.length, rounds.length, "rounds whose shares were minted");
@@ -563,6 +700,28 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
                 num(x, string.concat(".minted_for_round_wei.", rounds[i])),
                 string.concat("minted for round ", rounds[i])
             );
+        }
+    }
+
+    /// Each round `bought_wei` names, as boughtOf gives it; it names every
+    /// round a buy step ran in.
+    function checkBought(string memory x) internal view {
+        string memory at = string.concat(x, ".bought_wei");
+        if (!vm.keyExistsJson(vectors, at)) {
+            expectEq(buyRounds.length, 0, "rounds with a buy");
+            return;
+        }
+        string[] memory rounds = vm.parseJsonKeys(vectors, at);
+        expectEq(buyRounds.length, rounds.length, "rounds with a buy");
+        for (uint256 i = 0; i < rounds.length; i++) {
+            uint256 r = vm.parseUint(rounds[i]);
+            indexOf(buyRounds, r, string.concat("no buy in round ", rounds[i]));
+            string memory p = string.concat(".bought_wei.", rounds[i]);
+            (uint256 n, uint256 v, uint256 paid, bool burned) = claims.boughtOf(r);
+            expectEq(n, num(x, string.concat(p, ".nodes_wei")), string.concat(p, " nodes"));
+            expectEq(v, num(x, string.concat(p, ".validators_wei")), string.concat(p, " validators"));
+            expectEq(paid, num(x, string.concat(p, ".paid_wei")), string.concat(p, " paid"));
+            require(burned == vm.parseJsonBool(vectors, string.concat(x, p, ".burned")), string.concat(p, " burned"));
         }
     }
 
@@ -627,7 +786,10 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         delete paidMember;
         delete sourceNames;
         delete sources;
+        delete buyRounds;
         withdrawnTotal = 0;
         validatorWithdrawnTotal = 0;
+        burnedTotal = 0;
+        strayed = 0;
     }
 }

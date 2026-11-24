@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IClaims} from "../../interfaces/IClaims.sol";
-import {ITestLPT} from "../../interfaces/ITestLPT.sol";
+import {ITestLPT, IBurnableTestLPT} from "../../interfaces/ITestLPT.sol";
 import {IRegistry} from "../../interfaces/IRegistry.sol";
 import {IRoundClock} from "../../interfaces/IRoundClock.sol";
 import {ITicketBroker} from "../../interfaces/ITicketBroker.sol";
@@ -32,6 +32,12 @@ import {RewardMath} from "../math/RewardMath.sol";
 /// deployment: the score source, for scoreOf, which Parameters' group 6
 /// replaces (R-20, R-25), and the validator set, for membersAt, which stays.
 ///
+/// What the buyback executor buys and does not burn (R-28) it hands over
+/// here, and it is paid by transfer, never minted: the treasury's amount at
+/// once, V(R) at R's share mint and N(R) through R's claims, into the same
+/// pots as the emission's. What R's claims did not pay of N(R) is burned
+/// once R's claim window has closed.
+///
 /// There is no round 0 (R-18): every call that names it is refused with
 /// NO_SUCH_ROUND, after who and before anything else.
 contract Claims is IClaims {
@@ -40,11 +46,16 @@ contract Claims is IClaims {
     uint256 private constant SCHEDULE = 3;
     uint256 private constant REWARD_DELAY = 4;
     uint256 private constant SCORE_SOURCE = 6;
+    uint256 private constant BUYBACK_CUTS = 8;
+    uint256 private constant BUYBACK_EXECUTOR = 10;
     /// ClaimWindow (R-12): round R with reward delay d is claimable in
     /// R + d to R + d + 21.
     uint256 private constant CLAIM_WINDOW = 21;
     /// A score is 0 to 10^6 (R-11).
     uint256 private constant MAX_SCORE = 1_000_000;
+    /// A whole, in millionths: a share of 10^6 makes RewardMath's divisions
+    /// divide an amount itself (R-28).
+    uint256 private constant ONE = 1_000_000;
 
     ITestLPT private immutable lpt;
     IRegistry private immutable registry;
@@ -90,6 +101,20 @@ contract Claims is IClaims {
     /// of the node's validator pot for that round: a flag apart from
     /// partWithdrawn, so neither withdrawal takes or blocks the other.
     mapping(address => mapping(address => mapping(uint256 => bool))) private validatorPartWithdrawn;
+
+    /// What was bought and not burned in one round (R-28): the nodes' amount
+    /// N(R) and the validators' V(R) handed over in it, what R's claims paid
+    /// of N(R), and whether the closing burn has run.
+    struct Bought {
+        uint256 nodes;
+        uint256 validators;
+        uint256 paid;
+        bool burned;
+    }
+
+    /// round => what was bought in it. Appended after every entry above, so
+    /// this code replaces the earlier code in place (R-27).
+    mapping(uint256 => Bought) private bought;
 
     constructor(
         ITestLPT lpt_,
@@ -143,29 +168,35 @@ contract Claims is IClaims {
         // ended, and its ceiling and node share. A round with zero total fees
         // or zero total stake pays its nodes 0, and the claim closes at 0.
         // So does a node with no stake at the start of the round (R-24).
+        // R-28: the same ratio divides N(R), the nodes' amount of what was
+        // bought in the round, apart: P_b, with a share of 10^6.
         uint256 paid = 0;
+        uint256 boughtPaid = 0;
         uint256 totalFee = broker.totalFees(round);
         uint256 totalStake = ledger.totalStakeAt(round);
         if (totalFee != 0 && totalStake != 0) {
+            uint256 fee = broker.feesOf(round, node);
+            uint256 stake = ledger.stakeAt(node, round);
             paid = RewardMath.nodeReward(
-                _ceiling(round),
-                params.valuesAt(EMISSION, round)[0],
-                broker.feesOf(round, node),
-                totalFee,
-                ledger.stakeAt(node, round),
-                totalStake,
-                score
+                _ceiling(round), params.valuesAt(EMISSION, round)[0], fee, totalFee, stake, totalStake, score
             );
+            uint256 nodes = bought[round].nodes;
+            if (nodes != 0) boughtPaid = RewardMath.nodeReward(nodes, ONE, fee, totalFee, stake, totalStake, score);
         }
-        // R-24: the cut as at the start of the earning round.
-        uint256 cut = RewardMath.cutOf(paid, ledger.cutAt(node, round));
-        uint256 pot = paid - cut;
-        (e.claimed, e.paid, e.pot) = (true, paid, pot);
+        // R-24: the cut as at the start of the earning round, of each part.
+        uint256 rate = ledger.cutAt(node, round);
+        uint256 cut = RewardMath.cutOf(paid, rate);
+        uint256 boughtCut = RewardMath.cutOf(boughtPaid, rate);
+        // One pot of (round, node), and the whole paid (R-28 rule 3).
+        (e.claimed, e.paid, e.pot) = (true, paid + boughtPaid, paid - cut + boughtPaid - boughtCut);
+        if (boughtPaid > 0) bought[round].paid += boughtPaid;
 
         address payout = registry.payoutOf(node);
-        emit IClaims.Claimed(node, round, payout, score, paid, cut, pot);
+        emit IClaims.Claimed(node, round, payout, score, paid, cut, paid - cut);
+        if (boughtPaid > 0) emit IClaims.BoughtClaimed(node, round, boughtPaid, boughtCut);
         if (cut > 0) lpt.mint(payout, cut);
-        if (pot > 0) lpt.mint(address(this), pot);
+        if (paid - cut > 0) lpt.mint(address(this), paid - cut);
+        if (boughtCut > 0) require(lpt.transfer(payout, boughtCut), "transfer failed");
     }
 
     /// The caller's parts of `node`'s claims for `rounds`, transferred out of
@@ -232,6 +263,7 @@ contract Claims is IClaims {
         // The sum of the floors is at most the validator amount (R-14), so
         // this never underflows: the remainder is what the division left.
         lpt.mint(treasury, toTreasury + (validatorAmount - paidOut));
+        _payBought(round, members, stakes, totalStake);
     }
 
     /// R-14's pay of member `m` of `round`, split as R-24 splits a claim
@@ -250,6 +282,30 @@ contract Claims is IClaims {
         address payout = registry.payoutOf(m);
         emit IClaims.ValidatorPaid(round, m, payout, paid, cut, pot);
         if (cut > 0) lpt.mint(payout, cut);
+    }
+
+    /// R-28 rule 5: V(round), what was bought and not burned for the
+    /// validators in the round, divided among the same members by the same
+    /// stakes, q_m = floor(V x s_m / S), each split by the member's cut at
+    /// the start of the round: the cut transferred to its payout, read now,
+    /// and the rest, already held here, added to its one validator pot. What
+    /// the division leaves, or all of V with no members or no stake among
+    /// them, is transferred to the treasury.
+    function _payBought(uint256 round, address[] memory members, uint256[] memory stakes, uint256 totalStake) private {
+        uint256 amount = bought[round].validators;
+        if (amount == 0) return;
+        uint256 paidOut = 0;
+        for (uint256 i = 0; i < members.length; i++) {
+            address m = members[i];
+            uint256 paid = RewardMath.validatorPayOf(amount, ONE, stakes[i], totalStake);
+            uint256 cut = RewardMath.cutOf(paid, ledger.cutAt(m, round));
+            ValidatorPay storage v = validatorPays[m][round];
+            (v.paid, v.pot) = (v.paid + paid, v.pot + paid - cut);
+            paidOut += paid;
+            emit IClaims.ValidatorBoughtPaid(round, m, paid, cut);
+            if (cut > 0) require(lpt.transfer(registry.payoutOf(m), cut), "transfer failed");
+        }
+        if (amount - paidOut > 0) require(lpt.transfer(treasury, amount - paidOut), "transfer failed");
     }
 
     /// The caller's parts of `node`'s validator pots for `rounds`,
@@ -271,6 +327,49 @@ contract Claims is IClaims {
         }
         emit IClaims.ValidatorPartsWithdrawn(msg.sender, node, rounds, amount);
         if (amount > 0) require(lpt.transfer(msg.sender, amount), "transfer failed");
+    }
+
+    // --- what is bought and not burned (R-28) -------------------------------
+
+    /// Only the executor group 10 names for the current round. It pulls
+    /// `amount` by transferFrom, so it credits only what it received, and
+    /// splits it by group 8 for the current round: the treasury's amount is
+    /// transferred to the treasury now, the validators' added to V(R) and
+    /// the rest to N(R). LPT that reaches Claims any other way is never
+    /// paid.
+    function creditBought(uint256 amount) external {
+        _running();
+        uint256 round = clock.currentRound();
+        address executor = address(uint160(params.valuesAt(BUYBACK_EXECUTOR, round)[0]));
+        if (msg.sender != executor || executor == address(0)) revert IClaims.NOT_AUTHORIZED();
+        uint256[] memory cuts = params.valuesAt(BUYBACK_CUTS, round);
+        uint256 toTreasury = RewardMath.amountOf(amount, cuts[1]);
+        uint256 toValidators = RewardMath.amountOf(amount, cuts[2]);
+        uint256 toNodes = amount - toTreasury - toValidators;
+        Bought storage b = bought[round];
+        b.validators += toValidators;
+        b.nodes += toNodes;
+        emit IClaims.BoughtCredited(round, amount, toTreasury, toValidators, toNodes);
+        require(lpt.transferFrom(msg.sender, address(this), amount), "transfer failed");
+        if (toTreasury > 0) require(lpt.transfer(treasury, toTreasury), "transfer failed");
+    }
+
+    /// Anyone, once for each round, with no expiry, once `round`'s claim
+    /// window has closed (round + d + 22, d its reward delay): burns what
+    /// its claims did not pay of N(round) from Claims' own LPT. The pots and
+    /// their dust are never burned.
+    function burnUnpaid(uint256 round) external {
+        _running();
+        if (round == 0) revert IClaims.NO_SUCH_ROUND();
+        uint256 now_ = clock.currentRound();
+        uint256 delay = params.valuesAt(REWARD_DELAY, round)[0];
+        if (now_ < round || now_ - round <= delay + CLAIM_WINDOW) revert IClaims.CLAIM_TOO_EARLY();
+        Bought storage b = bought[round];
+        if (b.burned) revert IClaims.ALREADY_CLAIMED();
+        b.burned = true;
+        uint256 unpaid = b.nodes - b.paid;
+        emit IClaims.UnpaidBurned(round, unpaid);
+        if (unpaid > 0) IBurnableTestLPT(address(lpt)).burn(unpaid);
     }
 
     // --- views --------------------------------------------------------------
@@ -317,6 +416,12 @@ contract Claims is IClaims {
 
     function sharesMinted(uint256 round) external view returns (bool) {
         return minted[round];
+    }
+
+    /// N(round), V(round), paid(round) and whether the closing burn ran.
+    function boughtOf(uint256 round) external view returns (uint256, uint256, uint256, bool) {
+        Bought storage b = bought[round];
+        return (b.nodes, b.validators, b.paid, b.burned);
     }
 
     /// The ceiling of on-chain round `round` (R-05): its position under the

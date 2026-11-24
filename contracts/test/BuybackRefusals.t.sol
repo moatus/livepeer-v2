@@ -458,8 +458,9 @@ contract BuybackRefusalsTest is FullFixture {
     // --- the values' ranges -------------------------------------------------
 
     /// Parameters takes each of group 9's values at either end of its R-25
-    /// range, and group 8's one value (10^6, 0, 0), and refuses one past
-    /// either end with VALUE_OUT_OF_RANGE.
+    /// range, and refuses one past either end with VALUE_OUT_OF_RANGE.
+    /// Group 8's range is the shared case parameters-buyback-cuts
+    /// (Parameters.t.sol).
     function test_values_ranges() external {
         deployFull(GENESIS, 0);
         uint256 p = uint256(uint160(address(pool)));
@@ -481,12 +482,6 @@ contract BuybackRefusalsTest is FullFixture {
                 announce(9, _four(bad[i])), err("VALUE_OUT_OF_RANGE()"), string.concat("case ", vm.toString(i))
             );
         }
-        uint256[] memory cuts = new uint256[](3);
-        cuts[0] = 1e6;
-        expectRefused(announce(8, cuts), "", "the burn, whole");
-        cuts[0] = 999_999;
-        cuts[1] = 1;
-        expectRefused(announce(8, cuts), err("VALUE_OUT_OF_RANGE()"), "not all burnt");
     }
 
     // --- R-25: a buy reads the values of its round -------------------------
@@ -494,8 +489,9 @@ contract BuybackRefusalsTest is FullFixture {
     /// A buy reads groups 8 and 9 in force for the round it runs in. A
     /// change of group 9 announced in round A counts from A + 7: a buy in
     /// A + 6 still buys from the deployment's pool, and from A + 7 the buy
-    /// follows the new interval, pool and TWAP window. Group 8 can
-    /// hold only (10^6, 0, 0), so its reading shows as the whole buy burnt.
+    /// follows the new interval, pool and TWAP window. Group 8 is
+    /// announced as it is, (10^6, 0, 0), so its reading shows as the whole
+    /// buy burnt.
     function test_a_buy_reads_the_values_of_its_round() external {
         deployFull(GENESIS, 0);
         require(address(source) == address(params), "the values are Parameters'");

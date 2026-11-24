@@ -65,14 +65,14 @@ contract RotationTest is RewardsFixture {
     /// refused once a round has started, and a proxy's fallback runs the
     /// code in force, whose own calls are listed here.
     function permissionless() internal pure returns (string[] memory l) {
-        l = new string[](13);
+        l = new string[](14);
         (l[0], l[1], l[2]) = ("Registry.register()", "Scores.seat(address)", "Scores.unseat(address)");
         (l[3], l[4]) = ("Claims.mintRoundShares(uint256)", "RoundClock.initializeRound()");
         l[5] = "Broker.redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)";
         (l[6], l[7]) = ("Buyback.buy()", "Buyback.poke()");
         (l[8], l[9]) = ("TestPool.mint(address)", "TestPool.swap(uint256,uint256,address,bytes)");
         (l[10], l[11]) = ("RoundClock.initialize()", "Proxy.fallback()");
-        l[12] = "Broker.releaseFeePots(address,uint256[])";
+        (l[12], l[13]) = ("Broker.releaseFeePots(address,uint256[])", "Claims.burnUnpaid(uint256)");
     }
 
     /// The parameter authority's calls, and the upgrade and pause keys'
@@ -87,13 +87,15 @@ contract RotationTest is RewardsFixture {
     }
 
     /// A caller fixed at deployment, or open on a test token: the mints,
-    /// and the Broker's one initialisation, by Upgrades or the proxy's
-    /// creation; and the draw of the network share, by the executor group 10
+    /// and the Broker's and the Buyback's one initialisation, by Upgrades or
+    /// the proxy's creation; and the draw of the network share and the
+    /// hand-over of what is bought and not burned, by the executor group 10
     /// names for the round.
     function restricted() internal pure returns (string[] memory l) {
-        l = new string[](4);
+        l = new string[](6);
         (l[0], l[1]) = ("TestLPT.mint(address,uint256)", "MockUSDC.mint(address,uint256)");
         (l[2], l[3]) = ("Broker.drawNetwork(uint256,address)", "Broker.initializeFeeShares(address)");
+        (l[4], l[5]) = ("Claims.creditBought(uint256)", "Buyback.initializeClaims(address)");
     }
 
     function lists() internal pure returns (string[][6] memory all, string[6] memory names) {
