@@ -41,8 +41,8 @@
 //
 // set-fee-share sets, as NODE's operator key, what NODE keeps of its USDC
 // half from the next round, in millionths; its holders get the rest
-// (R-24). It sends nothing and prints "done already" when that is already
-// the share from the next round. withdraw-fees withdraws the key's fee
+// (R-24). When the Broker would accept it and it is already the share from
+// the next round, it sends nothing and prints "done already". withdraw-fees withdraws the key's fee
 // parts of NODE's pots for the rounds listed; release-fee-pots pays the
 // pots of NODE's rounds with no stake to its payout, as anyone may. The
 // three need the Broker's code that shares a node's USDC half with its
@@ -79,7 +79,10 @@
 // claimable: a reward delay of at most 840 and a window of 21), to the
 // current round; withdraw-due writes to --cursor-file the first round that
 // may still need a claim or a withdrawal. Rounds before it are settled for
-// good. A claimed part never expires (R-24), so a cursor is followed back
+// good. A fee part never expires, so withdraw-due reads the fee pots from
+// the round in a file of their own beside it, --cursor-file with ".fees"
+// added, or without one from round 1, and writes there the first round
+// whose pot may still need a withdrawal or a release. A claimed part never expires (R-24), so a cursor is followed back
 // past any claim window.
 //
 // join signs, with the key, the join lp2-sender's documentation specifies
@@ -91,7 +94,8 @@
 // transaction either has sent is mined: the chain id, the round, whether
 // NODE is registered, its operator key and proposed key, each one's test
 // LPT and ETH, HOLDER's bond staying at NODE and its bond counting for
-// NODE this round, HOLDER's USDC, and whether the Broker shares fees
+// NODE this round, HOLDER's USDC when --usdc-address is given, and
+// whether the Broker shares fees
 // (shares_fees). Where it does, also NODE's fee share in force and the one
 // from the next round with the round it counts from (0 when none is
 // pending), NODE's fee pot of this round and of the last round, whether
@@ -315,7 +319,7 @@ var needs = map[string][]string{
 	"bond":         {"lpt"},
 	"approve":      {"ledger"},
 	"join":         {"registry"},
-	"state":        {"registry", "clock", "lpt", "ledger", "broker", "usdc"},
+	"state":        {"registry", "clock", "lpt", "ledger", "broker"},
 	"claim-due":    {"clock", "broker", "ledger", "claims", "params"},
 	"withdraw-due": {"clock", "broker", "ledger", "claims", "params"},
 }
@@ -335,6 +339,9 @@ func resolve(ctx context.Context, s *chain.Session, a action, c config) (map[str
 		want = append(want, a.target)
 	}
 	out := map[string]common.Address{}
+	if a.name == "state" && common.IsHexAddress(c.usdc) {
+		out["usdc"] = common.HexToAddress(c.usdc) // optional: HOLDER's USDC
+	}
 	for _, k := range want {
 		if v := given[k]; common.IsHexAddress(v) {
 			out[k] = common.HexToAddress(v)
@@ -420,16 +427,6 @@ func run(ctx context.Context, s *chain.Session, a action, addrs map[string]commo
 			return false, err
 		}
 	}
-	if a.name == "set-fee-share" {
-		share, err := s.Call(ctx, target, "feeShareOf", a.args[0])
-		if err != nil {
-			return false, err
-		}
-		if next := share[1].(*big.Int); next.Cmp(a.args[1].(*big.Int)) == 0 {
-			fmt.Printf("done already: %s's fee share is %s from the next round\n", a.args[0].(common.Address), next)
-			return false, nil
-		}
-	}
 	approved := false
 	if a.bond != nil {
 		may, err := s.Uint(ctx, addrs["lpt"], "allowance", s.From, target)
@@ -457,6 +454,18 @@ func run(ctx context.Context, s *chain.Session, a action, addrs map[string]commo
 			}
 		}
 		return true, nil
+	}
+	if a.name == "set-fee-share" {
+		// Asked after the Broker accepted it, so a key that may not set
+		// the share is told so even when it is unchanged.
+		share, err := s.Call(ctx, target, "feeShareOf", a.args[0])
+		if err != nil {
+			return false, err
+		}
+		if next := share[1].(*big.Int); next.Cmp(a.args[1].(*big.Int)) == 0 {
+			fmt.Printf("done already: %s's fee share is %s from the next round\n", a.args[0].(common.Address), next)
+			return false, nil
+		}
 	}
 	r, err := s.Send(ctx, target, a.method, args...)
 	if err != nil {
@@ -520,7 +529,9 @@ func state(ctx context.Context, s *chain.Session, addrs map[string]common.Addres
 		{"bond_now", call(addrs["ledger"], "bondAt", holder, node, r)[0]},
 		{"node_eth", eth(node)},
 		{"holder_eth", eth(holder)},
-		{"holder_usdc", call(addrs["usdc"], "balanceOf", holder)[0]},
+	}
+	if usdc, ok := addrs["usdc"]; ok {
+		lines = append(lines, line{"holder_usdc", call(usdc, "balanceOf", holder)[0]})
 	}
 	shares, err := sharesFees(ctx, s, addrs["broker"], at)
 	if err != nil {

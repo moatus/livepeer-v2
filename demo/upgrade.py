@@ -23,9 +23,10 @@ winning ticket T1 is redeemed
 and another, T2, made and held (a ticket lives its creation round and two
 more, so only one made this late is still good after the notice). In A + 7 the command applies, alone in its block: every view function
 of the Broker, Claims, StakeLedger, Registry, Scores, Parameters, RoundClock,
-Upgrades and the Controller, from the built ABIs, over every account,
-contract, round, group and ticket of the run, and both ERC-1967 slots and
-the code of every address, read the same at the block before the apply and
+Upgrades, the Controller, mock USDC and test LPT (every balance, allowance
+and supply), from the built ABIs, over every account, contract, round,
+group and ticket of the run, and both ERC-1967 slots and the code of every
+address, each proxy's first code too, read the same at the block before the apply and
 at its block (left out: Upgrades' pending for the Broker, the Broker's
 implementation slot). After: T2 is redeemed through the new code; T1 is
 refused as used; ticketCount() is 1,000 plus the FeeSettled events after the
@@ -68,7 +69,8 @@ COUNT_FROM = 1000
 WIN_ALWAYS = 2**256 - 1
 TICKET = "(address,address,uint256,uint256,uint256,bytes32,bytes)"
 REDEEM = f"redeemWinningTicket({TICKET},bytes,uint256)"
-VIEWED = ("Broker", "Claims", "StakeLedger", "Registry", "Scores", "Parameters", "RoundClock", "Upgrades", "Controller")
+VIEWED = ("Broker", "Claims", "StakeLedger", "Registry", "Scores", "Parameters", "RoundClock", "Upgrades", "Controller",
+          "MockUSDC", "TestLPT")
 N_BOND = 1_000 * 10**18
 V_BOND = 2_000 * 10**18
 OUTSIDE = Path()   # the command's state directory and U's and S's keystores, outside the repository
@@ -206,7 +208,7 @@ def view_calls(out_dir: Path | None = None) -> list[tuple[str, str, list]]:
     every argument filled from the run: each account and contract (and
     address 0), each round and parameter group, each ticket and the
     Controller's names; both ERC-1967 slots of each proxy and the code at
-    every address. Left out, as the apply must change them: Upgrades'
+    every address, each proxy's first code (common.IMPL) too. Left out, as the apply must change them: Upgrades'
     pending for the Broker, and the Broker's implementation slot."""
     accounts = sorted({a.lower() for a in (*ADDR.values(), *C.values())} | {c.ZERO})
     numbers = list(range(max(c.current_round() + 2, 12)))
@@ -239,7 +241,26 @@ def view_calls(out_dir: Path | None = None) -> list[tuple[str, str, list]]:
             out.append((f"{name}'s admin slot", "eth_getStorageAt", [address, c.ADMIN_SLOT]))
             if name != "Broker":
                 out.append((f"{name}'s implementation slot", "eth_getStorageAt", [address, c.IMPLEMENTATION_SLOT]))
+    for name, address in c.IMPL.items():
+        out.append((f"code at {name}'s first code", "eth_getCode", [address]))
     return out
+
+
+def missing_reads(items: list[tuple[str, str, list]]) -> list[str]:
+    """What the comparison must read and `items` does not: a view of each
+    contract VIEWED, every balance and the supply of mock USDC and test LPT,
+    the code at every address and at each proxy's first code, and each
+    proxy's slots (the Broker's implementation slot, which the apply
+    changes, left out)."""
+    labels = {label.split("(")[0] for label, _, _ in items} | {label for label, _, _ in items}
+    accounts = sorted({a.lower() for a in (*ADDR.values(), *C.values())} | {c.ZERO})
+    want = [f"{n}." for n in VIEWED]
+    want += [f"{t}.balanceOf({a})" for t in ("MockUSDC", "TestLPT") for a in accounts]
+    want += [f"{t}.totalSupply" for t in ("MockUSDC", "TestLPT")]
+    want += [f"code at {n}" for n in C] + [f"code at {n}'s first code" for n in c.IMPL]
+    want += [f"{n}'s admin slot" for n in C if n in c.UPGRADEABLE]
+    want += [f"{n}'s implementation slot" for n in C if n in c.UPGRADEABLE and n != "Broker"]
+    return [w for w in want if not (w in labels or (w.endswith(".") and any(x.startswith(w) for x in labels)))]
 
 
 def read_all(items: list[tuple[str, str, list]], block: int) -> list:
@@ -249,12 +270,15 @@ def read_all(items: list[tuple[str, str, list]], block: int) -> list:
 
 def compare_at_apply(block: int, out_dir: Path | None = None) -> None:
     items = view_calls(out_dir)
+    c.check("the reads cover every view, balance and supply, every address's code and each proxy's slots",
+            missing_reads(items), [])
     before, after = read_all(items, block - 1), read_all(items, block)
     differ = [label for (label, _, _), a, b in zip(items, before, after) if a != b]
     refused = sum(1 for a in before if isinstance(a, tuple))
     functions = len({label.split("(")[0] for label, m, _ in items if m == "eth_call"})
     c.say(f"  {len(items):,} reads: {functions} view functions of {len(VIEWED)} contracts over every account, round, "
-          f"group and ticket, both slots of each proxy and the code at every address ({refused:,} of them refusals, "
+          f"group and ticket, both slots of each proxy and the code at every address and each proxy's first code "
+          f"({refused:,} of them refusals, "
           "compared as their bytes)")
     for label in differ[:5]:
         c.say(f"    differs: {label}")

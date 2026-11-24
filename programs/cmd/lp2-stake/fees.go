@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -94,17 +96,23 @@ func chooseFees(now uint64, rounds []feeFacts) feePlan {
 }
 
 // readFees reads the fee pots of rounds from to now, for node and holder,
-// each at the newest block; stakes are the rounds' stakes readRounds read.
-func readFees(ctx context.Context, s *chain.Session, broker, node, holder common.Address, rounds []roundFacts) ([]feeFacts, error) {
+// each at the newest block; a round's stake only where its pot is not
+// empty.
+func readFees(ctx context.Context, s *chain.Session, broker, ledger, node, holder common.Address, from, now uint64) ([]feeFacts, error) {
 	var out []feeFacts
-	for _, r := range rounds {
-		f := feeFacts{n: r.n, stake: r.stake, part: new(big.Int)}
-		round := new(big.Int).SetUint64(r.n)
+	for n := from; n <= now; n++ {
+		f := feeFacts{n: n, stake: new(big.Int), part: new(big.Int)}
+		round := new(big.Int).SetUint64(n)
 		pot, err := s.Call(ctx, broker, "feePotOf", round, node)
 		if err != nil {
 			return nil, err
 		}
 		f.pot, f.released = pot[0].(*big.Int), pot[1].(bool)
+		if f.pot.Sign() > 0 {
+			if f.stake, err = s.Uint(ctx, ledger, "stakeAt", node, round); err != nil {
+				return nil, err
+			}
+		}
 		if f.pot.Sign() > 0 && f.stake.Sign() > 0 {
 			part, err := s.Call(ctx, broker, "feePartOf", holder, node, round)
 			if err != nil {
@@ -118,24 +126,36 @@ func readFees(ctx context.Context, s *chain.Session, broker, node, holder common
 }
 
 // dueFees withdraws the holder's fee parts and releases the stakeless pots
-// that are due, as the session's key, and returns the first round that may
-// still need either; with a Broker that does not share fees, it sends
-// nothing and returns now.
-func dueFees(ctx context.Context, s *chain.Session, broker, node common.Address, now uint64, rounds []roundFacts) (uint64, error) {
+// that are due, as the session's key, reading the rounds from the one in
+// cursorFile, or from round 1, since a fee part never expires (R-24), and
+// writes there the first round that may still need either. With a Broker
+// that does not share fees, it sends nothing and writes nothing.
+func dueFees(ctx context.Context, s *chain.Session, a map[string]common.Address, node common.Address, now uint64, cursorFile string) error {
+	broker := a["broker"]
 	ok, err := sharesFees(ctx, s, broker, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if !ok {
 		fmt.Printf("fees: the Broker at %s does not share fees with holders; nothing to withdraw or release\n", broker)
-		return now, nil
+		return nil
 	}
-	facts, err := readFees(ctx, s, broker, node, s.From, rounds)
+	from := uint64(1)
+	if cursorFile != "" {
+		if raw, err := os.ReadFile(cursorFile); err == nil {
+			if n, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64); err == nil && n >= 1 && n <= now {
+				from = n
+			}
+		}
+	}
+	facts, err := readFees(ctx, s, broker, a["ledger"], node, s.From, from, now)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	p := chooseFees(now, facts)
-	fmt.Printf("fees: parts to withdraw %v, stakeless pots to release %v; rounds before %d settled\n", p.withdraw, p.release, p.next)
+	fmt.Printf("fees: rounds %d to %d read; parts to withdraw %v, stakeless pots to release %v; rounds before %d settled\n",
+		from, now, p.withdraw, p.release, p.next)
+	refused := false
 	for _, step := range []struct {
 		name, method string
 		rounds       []uint64
@@ -149,18 +169,21 @@ func dueFees(ctx context.Context, s *chain.Session, broker, node common.Address,
 		}
 		code, block, err := s.TryAt(ctx, broker, step.method, node, list)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if code != "" {
 			fmt.Printf("refused: %s at block %d (%s of rounds %v by %s)\n", code, block, step.name, step.rounds, s.From)
-			p.next = min(p.next, step.rounds[0])
+			refused = true
 			continue
 		}
 		r, err := s.Send(ctx, broker, step.method, node, list)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		fmt.Printf("sent: %s of rounds %v by %s (block %d, tx %s)\n", step.name, step.rounds, s.From, r.BlockNumber, r.TxHash)
 	}
-	return p.next, nil
+	if cursorFile != "" && !refused {
+		return writeCursor(cursorFile, p.next)
+	}
+	return nil
 }

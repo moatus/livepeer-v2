@@ -80,6 +80,9 @@ type fakeChain struct {
 	refuse map[string]string // selector of a fee action, as hex, to its code
 	sent   int
 	asked  []string
+	// round is currentRound (3 when 0); potRound, when not 0, is the one
+	// round whose fee pot is not empty.
+	round, potRound int64
 }
 
 type reverted struct{ data string }
@@ -101,6 +104,9 @@ func (e fakeEth) BlockNumber() hexutil.Uint64                               { re
 func (e fakeEth) GasPrice() *hexutil.Big                                    { return (*hexutil.Big)(big.NewInt(1)) }
 func (e fakeEth) MaxPriorityFeePerGas() *hexutil.Big                        { return (*hexutil.Big)(big.NewInt(1)) }
 func (e fakeEth) GetTransactionCount(common.Address, string) hexutil.Uint64 { return 0 }
+func (e fakeEth) GetBalance(common.Address, json.RawMessage) *hexutil.Big {
+	return (*hexutil.Big)(big.NewInt(5))
+}
 func (e fakeEth) GetBlockByNumber(string, bool) *types.Header {
 	return &types.Header{Number: big.NewInt(100), Difficulty: new(big.Int), BaseFee: big.NewInt(1), Time: 1795000000}
 }
@@ -121,18 +127,31 @@ func (e fakeEth) Call(args map[string]any, _ json.RawMessage) (hexutil.Bytes, er
 	e.f.mu.Lock()
 	e.f.asked = append(e.f.asked, sel)
 	e.f.mu.Unlock()
+	round := e.f.round
+	if round == 0 {
+		round = 3
+	}
 	answer := map[string]string{
-		selector("getContract(bytes32)"):           word(0xb0),
-		selector("currentRound()"):                 word(3),
-		selector("feesOf(uint256,address)"):        word(1_000_000),
-		selector("stakeAt(address,uint256)"):       word(1000),
-		selector("valuesAt(uint256,uint256)"):      word(32) + word(1) + word(7),
-		selector("entitlementOf(address,uint256)"): word(0) + word(0) + word(0),
+		selector("getContract(bytes32)"):            word(0xb0),
+		selector("currentRound()"):                  word(round),
+		selector("isRegistered(address)"):           word(1),
+		selector("operatorOf(address)"):             word(0xa1),
+		selector("proposedOperatorOf(address)"):     word(0),
+		selector("balanceOf(address)"):              word(7),
+		selector("stayingOf(address,address)"):      word(11),
+		selector("bondAt(address,address,uint256)"): word(13),
+		selector("feesOf(uint256,address)"):         word(1_000_000),
+		selector("stakeAt(address,uint256)"):        word(1000),
+		selector("valuesAt(uint256,uint256)"):       word(32) + word(1) + word(7),
+		selector("entitlementOf(address,uint256)"):  word(0) + word(0) + word(0),
 	}
 	if !e.f.base {
 		answer[selector("stakeLedger()")] = word(0xa0)
 		answer[selector("feeShareOf(address)")] = word(1_000_000) + word(1_000_000) + word(0)
 		answer[selector("feePotOf(uint256,address)")] = word(150) + word(0)
+		if e.f.potRound != 0 && sel == selector("feePotOf(uint256,address)") && input[10:74] != word(e.f.potRound) {
+			answer[selector("feePotOf(uint256,address)")] = word(0) + word(0)
+		}
 		answer[selector("feePartOf(address,address,uint256)")] = word(20) + word(0)
 	}
 	if out, ok := answer[sel]; ok {
@@ -140,6 +159,9 @@ func (e fakeEth) Call(args map[string]any, _ json.RawMessage) (hexutil.Bytes, er
 	}
 	if code, ok := e.f.refuse[sel]; ok && !e.f.base {
 		return nil, reverted{selector(code + "()")}
+	}
+	if sel == selector("setFeeShare(address,uint256)") && !e.f.base {
+		return hexutil.Bytes{}, nil // accepted
 	}
 	return nil, reverted{"0x"}
 }
@@ -238,7 +260,7 @@ func TestAgainstTheBaseBrokerTheFeeActionsSendNothing(t *testing.T) {
 func TestWithdrawDueCoversTheFeePots(t *testing.T) {
 	chain := &fakeChain{refuse: map[string]string{selector("withdrawFees(address,uint256[])"): "ALREADY_CLAIMED"}}
 	out, _, err := printed(t, serve(t, chain), "withdraw-due", node)
-	if err != nil || !strings.Contains(out, "fees: parts to withdraw [1 2], stakeless pots to release []") ||
+	if err != nil || !strings.Contains(out, "parts to withdraw [1 2], stakeless pots to release []") ||
 		!strings.Contains(out, "refused: ALREADY_CLAIMED at block 100 (withdraw-fees of rounds [1 2]") || chain.sent != 0 {
 		t.Errorf("printed %q, error %v, %d sent", out, err, chain.sent)
 	}
@@ -256,5 +278,45 @@ func TestSetFeeShareIsDoneAlready(t *testing.T) {
 	out, refused, err := printed(t, serve(t, chain), "set-fee-share", node, "1000000")
 	if err != nil || refused || !strings.HasPrefix(out, "done already: ") || chain.sent != 0 {
 		t.Errorf("printed %q, refused %v, error %v, %d sent", out, refused, err, chain.sent)
+	}
+}
+
+// An unchanged share still meets the Broker's refusal first: a key that
+// may not set it is told so, never "done already".
+func TestAnUnchangedShareStillPrintsTheRefusal(t *testing.T) {
+	for _, code := range []string{"NOT_AUTHORIZED", "NOT_REGISTERED"} {
+		chain := &fakeChain{refuse: map[string]string{selector("setFeeShare(address,uint256)"): code}}
+		out, refused, err := printed(t, serve(t, chain), "set-fee-share", node, "1000000")
+		if err != nil || !refused || !strings.HasPrefix(out, "refused: "+code+" at block 100 (") || chain.sent != 0 {
+			t.Errorf("%s: printed %q, refused %v, error %v, %d sent", code, out, refused, err, chain.sent)
+		}
+	}
+}
+
+// A fee part never expires: with no cursor, withdraw-due finds a pot far
+// older than the reward claim horizon (round 10 in round 900).
+func TestWithdrawDueFindsAnOldPotWithNoCursor(t *testing.T) {
+	chain := &fakeChain{round: 900, potRound: 10,
+		refuse: map[string]string{selector("withdrawFees(address,uint256[])"): "ALREADY_CLAIMED"}}
+	out, _, err := printed(t, serve(t, chain), "withdraw-due", node)
+	if err != nil || !strings.Contains(out, "parts to withdraw [10], stakeless pots") {
+		t.Errorf("printed %q, error %v", out, err)
+	}
+}
+
+// state run with the flags it took before the fee share still prints
+// every line it printed then, with no --usdc-address.
+func TestStateRunsWithItsEarlierFlags(t *testing.T) {
+	c := serve(t, &fakeChain{base: true})
+	c.claims, c.params, c.registry, c.lpt = "", "", "", other
+	out, _, err := printed(t, c, "state", node, other)
+	if err != nil {
+		t.Fatalf("state with its earlier flags: %v", err)
+	}
+	for _, line := range []string{"chain_id=474747", "round=3", "registered=true", "node_lpt=7", "holder_lpt=7",
+		"staying=11", "bond_now=13", "node_eth=5", "holder_eth=5", "shares_fees=false"} {
+		if !strings.Contains(out, line+"\n") {
+			t.Errorf("no %s in\n%s", line, out)
+		}
 	}
 }

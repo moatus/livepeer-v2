@@ -1528,6 +1528,49 @@ class ContainerFeeShare(unittest.TestCase):
                 self.assertIn("is not what the node keeps of its USDC half", done.stdout + done.stderr)
 
 
+class UpgradeComparison(unittest.TestCase):
+    """demo/upgrade.py's comparison across an apply reads every balance and
+    the supply of mock USDC and test LPT, the code at each proxy's first
+    code and the rest, and a token balance that differs at the apply's
+    block fails it. Its chain and build are stand-ins."""
+
+    def compare(self, differs) -> list[str]:
+        import upgrade
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        view = lambda name, *types: {"type": "function", "name": name, "stateMutability": "view",  # noqa: E731
+                                     "inputs": [{"type": t} for t in types], "outputs": []}
+        for name in upgrade.VIEWED:
+            abi = [view("balanceOf", "address"), view("totalSupply")] if name in ("MockUSDC", "TestLPT") else [view("x")]
+            (out / f"{name}.sol").mkdir()
+            (out / f"{name}.sol" / f"{name}.json").write_text(json.dumps({"abi": abi}))
+        at = {n: "0x" + f"{i + 1:040x}" for i, n in enumerate(common.FULL + ["Upgrades"])}
+        failures = []
+
+        def batch(calls):
+            return [{"result": "0x02" if differs(m, p) and p[-1] == hex(11) else "0x01"} for m, p in calls]
+        with mock.patch.dict(common.C, at, clear=True), mock.patch.dict(common.ADDR, {"N": "0x" + "ab" * 20}, clear=True), \
+                mock.patch.dict(common.IMPL, {"Broker": "0x" + "cd" * 20}, clear=True), \
+                mock.patch.object(common, "current_round", lambda *a: 1), mock.patch.object(common, "settlements", lambda: []), \
+                mock.patch.object(common, "sh", lambda argv, **k: "0x" + "11" * 32), \
+                mock.patch.object(common, "sel", lambda sig: "0x" + sig.split("(")[0].encode().hex()[:8].ljust(8, "0")), \
+                mock.patch.object(common, "rpc_batch", batch), mock.patch.object(common, "FAILURES", failures), \
+                mock.patch.object(common, "say", lambda *a: None):
+            upgrade.compare_at_apply(11, out)
+        return failures
+
+    def test_a_token_balance_changed_by_the_apply_is_found(self):
+        usdc = "0x" + f"{common.FULL.index('MockUSDC') + 1:040x}"
+        self.assertEqual(self.compare(lambda m, p: False), [])
+        for what, differs in (("a balance of mock USDC", lambda m, p: m == "eth_call" and p[0]["to"] == usdc
+                               and len(p[0]["data"]) > 10),
+                              ("the code at the Broker's first code", lambda m, p: m == "eth_getCode" and p[0] == "0x" + "cd" * 20)):
+            with self.subTest(what):
+                failures = self.compare(differs)
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn("every read the same", failures[0])
+
+
 class UpgradeGates(unittest.TestCase):
     """demo/public-run upgrade's two gates, on storage layouts and
     constructors in the shape the compiler gives them, with no chain."""

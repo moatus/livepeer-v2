@@ -227,12 +227,15 @@ func due(ctx context.Context, s *chain.Session, a map[string]common.Address, nod
 			fmt.Printf("sent: withdraw-parts of rounds %v by %s (block %d, tx %s)\n", p.withdraw, s.From, r.BlockNumber, r.TxHash)
 		}
 	}
-	next, err := dueFees(ctx, s, a["broker"], node, now, rounds)
-	if err != nil {
+	feeCursor := ""
+	if cursorFile != "" {
+		feeCursor = cursorFile + ".fees"
+	}
+	if err := dueFees(ctx, s, a, node, now, feeCursor); err != nil {
 		return err
 	}
 	if cursorFile != "" && !refused {
-		return writeCursor(cursorFile, min(p.next, next))
+		return writeCursor(cursorFile, p.next)
 	}
 	return nil
 }

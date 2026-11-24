@@ -57,8 +57,8 @@ local chain with keys it makes itself and never touches a public chain.
 
 | Path | Holds |
 |---|---|
-| `rulebook/` | The rules, each citing the litepaper's page. `october-main-text-v7.md` is current |
-| `vectors/` | The worked cases: 114 of them, with the exact numbers the rules must produce |
+| `rulebook/` | The rules, each citing the litepaper's page. `october-main-text-v8.md` is current |
+| `vectors/` | The worked cases: 118 of them, with the exact numbers the rules must produce |
 | `calculator/` | An independent calculator in plain Python. It computes every worked case from the rulebook alone |
 | `contracts/` | The contracts and their tests (Solidity 0.8.30, Foundry). `interfaces/` is each contract's public shape |
 | `programs/` | What runs beside the node, in Go (table below) |

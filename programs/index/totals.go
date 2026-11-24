@@ -49,11 +49,15 @@ type Buy struct {
 	USDCIn, LPTBought, Burned *big.Int
 }
 
-// FeeShare is one FeeShareSet event: what the node keeps of its USDC half,
-// in millionths, from round From (R-24).
+// FeeShare is a node's fee share as its FeeShareSet events give it (R-24):
+// what it keeps of its USDC half, in millionths, as of the last share that
+// counted before the pending one (nil: never set, 10^6), and the pending
+// one, Next, which counts from round From. Each share counts from the round
+// after it is set, so a later setting from a later round finds the pending
+// one already counting.
 type FeeShare struct {
-	Kept *big.Int
-	From uint64
+	Kept, Next *big.Int
+	From       uint64
 }
 
 // Totals is everything derived from the events: built by folding each
@@ -79,7 +83,7 @@ type Totals struct {
 	// FeeShared's toPot; what each holder withdrew from its pots, the sum
 	// of FeesWithdrawn's amount; and what its stakeless pots paid each
 	// payout address, the sum of FeePotsReleased's amount.
-	FeeShares map[common.Address][]FeeShare
+	FeeShares map[common.Address]*FeeShare
 	FeePots   map[common.Address]map[uint64]*big.Int
 	FeesOut   map[common.Address]map[common.Address]*big.Int
 	Released  map[common.Address]map[common.Address]*big.Int
@@ -88,16 +92,20 @@ type Totals struct {
 // ShareAt is what node keeps of its USDC half in round now, and the share
 // counting from a later round with that round (nil and 0 when none is
 // pending): the last FeeShareSet counting by now, or 10^6, the default.
+// Round now is the index's newest, at or after every event folded.
 func (t *Totals) ShareAt(node common.Address, now uint64) (kept, next *big.Int, from uint64) {
 	kept = big.NewInt(1_000_000)
-	for _, s := range t.FeeShares[node] {
-		if s.From <= now {
-			kept, next, from = s.Kept, nil, 0
-		} else {
-			next, from = s.Kept, s.From
-		}
+	s, ok := t.FeeShares[node]
+	if !ok {
+		return kept, nil, 0
 	}
-	return kept, next, from
+	if s.Kept != nil {
+		kept = s.Kept
+	}
+	if s.From <= now {
+		return s.Next, nil, 0
+	}
+	return kept, s.Next, s.From
 }
 
 func addTo[K comparable](m map[common.Address]map[K]*big.Int, a common.Address, k K, v *big.Int) {
@@ -114,7 +122,7 @@ func newTotals() *Totals {
 	return &Totals{Registered: map[common.Address]uint64{}, PayerOf: map[common.Address]*Payer{},
 		Fees: map[uint64]map[common.Address]*Flow{}, NodeFees: map[common.Address]*Flow{},
 		Claims: map[common.Address]map[uint64]Claim{}, Starts: map[uint64]uint64{}, Executors: map[common.Address]bool{},
-		FeeShares: map[common.Address][]FeeShare{}, FeePots: map[common.Address]map[uint64]*big.Int{},
+		FeeShares: map[common.Address]*FeeShare{}, FeePots: map[common.Address]map[uint64]*big.Int{},
 		FeesOut: map[common.Address]map[common.Address]*big.Int{}, Released: map[common.Address]map[common.Address]*big.Int{}}
 }
 
@@ -174,8 +182,15 @@ func (t *Totals) fold(e *Event) {
 		t.Claims[node][r] = Claim{Round: r, Score: e.Int("score"), Paid: e.Int("paid"), Cut: e.Int("cut"), Pot: e.Int("pot"),
 			Block: e.Block, Tx: e.Tx}
 	case "FeeShareSet":
-		n := e.Addr("node")
-		t.FeeShares[n] = append(t.FeeShares[n], FeeShare{Kept: e.Int("kept"), From: e.Int("fromRound").Uint64()})
+		n, from := e.Addr("node"), e.Int("fromRound").Uint64()
+		s, ok := t.FeeShares[n]
+		if !ok {
+			s = &FeeShare{}
+			t.FeeShares[n] = s
+		} else if s.From < from {
+			s.Kept = s.Next // set in an earlier round: counting by now
+		}
+		s.Next, s.From = e.Int("kept"), from
 	case "FeeShared":
 		addTo(t.FeePots, e.Addr("node"), e.Int("round").Uint64(), e.Int("toPot"))
 	case "FeesWithdrawn":
