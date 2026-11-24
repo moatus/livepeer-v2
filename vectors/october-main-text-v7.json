@@ -2783,10 +2783,11 @@
           {"step": "16", "round": "3", "action": "withdraw_fees", "holder": "D", "node": "N", "rounds": ["2", "2"]},
           {"step": "17", "round": "3", "action": "withdraw_fees", "holder": "D", "node": "N", "rounds": ["2"]},
           {"step": "18", "round": "3", "action": "withdraw_fees", "holder": "D", "node": "N", "rounds": ["2"]},
-          {"step": "19", "round": "3", "action": "withdraw_fees", "holder": "D", "node": "N", "rounds": ["3", "0"]},
-          {"step": "20", "round": "3", "action": "release_fee_pots", "caller": "K", "node": "N", "rounds": ["2"]},
-          {"step": "21", "round": "4", "action": "withdraw_fees", "holder": "D", "node": "N", "rounds": ["3"]},
-          {"step": "22", "round": "4", "action": "release_fee_pots", "caller": "K", "node": "N", "rounds": ["2", "3"]}
+          {"step": "19", "round": "3", "action": "withdraw_fees", "holder": "D", "node": "N", "rounds": ["2", "3"]},
+          {"step": "20", "round": "3", "action": "withdraw_fees", "holder": "D", "node": "N", "rounds": ["3", "0"]},
+          {"step": "21", "round": "3", "action": "release_fee_pots", "caller": "K", "node": "N", "rounds": ["2"]},
+          {"step": "22", "round": "4", "action": "withdraw_fees", "holder": "D", "node": "N", "rounds": ["3"]},
+          {"step": "23", "round": "4", "action": "release_fee_pots", "caller": "K", "node": "N", "rounds": ["2", "3"]}
         ]
       },
       "expected": {
@@ -2809,7 +2810,8 @@
           {"step": "13", "code": "CLAIM_TOO_EARLY"},
           {"step": "16", "code": "ALREADY_CLAIMED"},
           {"step": "18", "code": "ALREADY_CLAIMED"},
-          {"step": "19", "code": "NO_SUCH_ROUND"}
+          {"step": "19", "code": "CLAIM_TOO_EARLY"},
+          {"step": "20", "code": "NO_SUCH_ROUND"}
         ]
       }
     },
@@ -2820,7 +2822,7 @@
         "steps": [
           {"step": "1", "round": "1", "action": "register", "node": "N"},
           {"step": "2", "round": "1", "action": "set_payout", "node": "N", "payout": "W"},
-          {"step": "3", "round": "1", "action": "fund", "payer": "P", "deposit_micro_usdc": "3000000", "earmark_micro_usdc": "0"},
+          {"step": "3", "round": "1", "action": "fund", "payer": "P", "deposit_micro_usdc": "4000000", "earmark_micro_usdc": "0"},
           {"step": "4", "round": "1", "action": "set_fee_share", "caller": "X", "node": "N", "kept_millionths": "500000"},
           {"step": "5", "round": "1", "action": "set_fee_share", "caller": "X", "node": "N", "kept_millionths": "1000001"},
           {"step": "6", "round": "1", "action": "set_fee_share", "node": "Y", "kept_millionths": "500000"},
@@ -2830,21 +2832,21 @@
           {"step": "10", "round": "2", "action": "accept_operator", "caller": "K2", "node": "N"},
           {"step": "11", "round": "2", "action": "set_fee_share", "node": "N", "kept_millionths": "0"},
           {"step": "12", "round": "2", "action": "set_fee_share", "caller": "K2", "node": "N", "kept_millionths": "200000"},
-          {"step": "13", "round": "2", "action": "redeem", "ticket": "t1", "payer": "P", "node": "N", "created_round": "2", "face_micro_usdc": "1000000"},
+          {"step": "13", "round": "2", "action": "redeem", "ticket": "t1", "payer": "P", "node": "N", "created_round": "2", "face_micro_usdc": "1000003"},
           {"step": "14", "round": "3", "action": "redeem", "ticket": "t2", "payer": "P", "node": "N", "created_round": "3", "face_micro_usdc": "1000000"},
           {"step": "15", "round": "3", "action": "set_fee_share", "caller": "K2", "node": "N", "kept_millionths": "1000000"},
           {"step": "16", "round": "4", "action": "redeem", "ticket": "t3", "payer": "P", "node": "N", "created_round": "4", "face_micro_usdc": "1000000"}
         ]
       },
       "expected": {
-        "deposits_micro_usdc": {"P": "0"},
+        "deposits_micro_usdc": {"P": "999997"},
         "earmarks_micro_usdc": {"P": {}},
         "paid_micro_usdc": {"N": "0", "W": "850000", "Y": "0"},
         "released_micro_usdc": {"P": "0"},
-        "network_micro_usdc": "1500000",
-        "fees_micro_usdc": {"2": {"N": "1000000"}, "3": {"N": "1000000"}, "4": {"N": "1000000"}},
-        "total_fees_micro_usdc": {"2": "1000000", "3": "1000000", "4": "1000000"},
-        "fee_pots_micro_usdc": {"2": {"N": "250000"}, "3": {"N": "400000"}, "4": {"N": "0"}},
+        "network_micro_usdc": "1500002",
+        "fees_micro_usdc": {"2": {"N": "1000003"}, "3": {"N": "1000000"}, "4": {"N": "1000000"}},
+        "total_fees_micro_usdc": {"2": "1000003", "3": "1000000", "4": "1000000"},
+        "fee_pots_micro_usdc": {"2": {"N": "250001"}, "3": {"N": "400000"}, "4": {"N": "0"}},
         "fees_withdrawn_micro_usdc": {},
         "pots_released_micro_usdc": {},
         "observed": [],
@@ -2872,11 +2874,14 @@
           {"step": "8", "round": "2", "action": "release_fee_pots", "caller": "C", "node": "Z", "rounds": ["2"]},
           {"step": "9", "round": "3", "action": "withdraw_fees", "holder": "H", "node": "Z", "rounds": ["2"]},
           {"step": "10", "round": "3", "action": "set_payout", "node": "Z", "payout": "W2"},
-          {"step": "11", "round": "3", "action": "release_fee_pots", "caller": "C", "node": "Z", "rounds": ["2"]},
+          {"step": "11", "round": "3", "action": "release_fee_pots", "caller": "C", "node": "Z", "rounds": ["2", "2"]},
           {"step": "12", "round": "3", "action": "release_fee_pots", "caller": "C", "node": "Z", "rounds": ["2"]},
-          {"step": "13", "round": "3", "action": "redeem", "ticket": "t2", "payer": "P", "node": "Z", "created_round": "3", "face_micro_usdc": "250000000"},
-          {"step": "14", "round": "4", "action": "release_fee_pots", "caller": "C", "node": "Z", "rounds": ["3"]},
-          {"step": "15", "round": "4", "action": "withdraw_fees", "holder": "H", "node": "Z", "rounds": ["3"]}
+          {"step": "13", "round": "3", "action": "release_fee_pots", "caller": "C", "node": "Z", "rounds": ["2", "0"]},
+          {"step": "14", "round": "3", "action": "release_fee_pots", "caller": "C", "node": "Z", "rounds": ["2", "3"]},
+          {"step": "15", "round": "3", "action": "release_fee_pots", "caller": "C", "node": "Z", "rounds": ["2"]},
+          {"step": "16", "round": "3", "action": "redeem", "ticket": "t2", "payer": "P", "node": "Z", "created_round": "3", "face_micro_usdc": "250000000"},
+          {"step": "17", "round": "4", "action": "release_fee_pots", "caller": "C", "node": "Z", "rounds": ["3"]},
+          {"step": "18", "round": "4", "action": "withdraw_fees", "holder": "H", "node": "Z", "rounds": ["3"]}
         ]
       },
       "expected": {
@@ -2897,7 +2902,10 @@
         "observed": [],
         "refused": [
           {"step": "8", "code": "CLAIM_TOO_EARLY"},
-          {"step": "12", "code": "ALREADY_CLAIMED"}
+          {"step": "11", "code": "ALREADY_CLAIMED"},
+          {"step": "13", "code": "NO_SUCH_ROUND"},
+          {"step": "14", "code": "CLAIM_TOO_EARLY"},
+          {"step": "15", "code": "ALREADY_CLAIMED"}
         ]
       }
     },

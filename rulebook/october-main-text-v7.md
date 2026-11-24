@@ -204,7 +204,8 @@ general order, `NOT_AUTHORIZED`, `NOT_REGISTERED`, `CUT_OUT_OF_RANGE`, as
 a reward cut does. A holder's withdrawal of fees and a release of fee pots
 have their own: `STOPPED`, `NO_SUCH_ROUND`, `CLAIM_TOO_EARLY`,
 `ALREADY_CLAIMED`, the first that applies to the list (R-24).
-`ledger-fee-refusals` and `ledger-fee-share` combine two.
+`ledger-fee-refusals`, `ledger-fee-share` and `ledger-fee-no-stake`
+combine two.
 
 A call a stop refuses is refused with `STOPPED` before any other refusal
 of its own (R-27). An announcement of an upgrade has its own order:
@@ -1789,6 +1790,8 @@ a cut of 1, a pot of 9 and parts of 3 and 6, with nothing left.
 `fee-split-odd`: of 1,000,001 at a fee share of 200,000, the network
 takes 500,001, the payout 100,000 and the pot 400,000; the parts take
 55,913 and 344,086, and 1 µUSDC stays in the pot, never paid.
+`ledger-fee-refusals`: a half of 500,001 at 500,000 pays the payout
+250,000, and the odd unit falls to the pot, 250,001.
 
 **Would change it.** Paper text giving a rounding rule; a demonstrated
 need to store a fixed-precision share for another consumer. A
@@ -2046,11 +2049,13 @@ refusals in the same order: `NOT_AUTHORIZED` from an address that may
 not act for the node, `NOT_REGISTERED` from an address that is not a
 registered node, acting for itself, and `CUT_OUT_OF_RANGE` above 10^6.
 
-For each ticket redeemed for a node in round R, with half its node
-amount (R-03) and k its fee share as at the start of R: if k = 10^6, the
-whole half goes to its payout, as before. Otherwise kept = floor(half x
-k / 10^6) goes to the payout in the redemption, and half - kept is added
-to the node's pot for R, pot(R, node), held in the Broker. The odd unit
+For each ticket redeemed for a node in round R, let half be the node
+amount R-03 gives it, the whole of it and not half of it again: 300,000,000
+of a ticket of 600,000,000. With k the node's fee share as at the start
+of R: if k = 10^6, the whole half goes to its payout, as before. Otherwise
+kept = floor(half x k / 10^6) goes to the payout in the redemption, and
+half - kept is added to the node's pot for R, pot(R, node), held in the
+Broker. The odd unit
 of the kept floor falls to the pot. The redemption reads no stake and no
 bond.
 
@@ -2160,7 +2165,9 @@ withdrawal of [2] in round 2 is refused with `CLAIM_TOO_EARLY`. In round
 3 a ticket uses 200,000: 60,000,000 to W and 240,000,000 to round 3's
 pot. O withdraws 41,935,483 for [2]. D's [2, 2] is refused with
 `ALREADY_CLAIMED`; D then withdraws 258,064,516, and a second [2] is
-refused with `ALREADY_CLAIMED`; [3, 0] is refused with `NO_SUCH_ROUND`.
+refused with `ALREADY_CLAIMED`. D's [2, 3] in round 3 is refused with
+`CLAIM_TOO_EARLY`, round 3 not being over, and [3, 0] with
+`NO_SUCH_ROUND`.
 A release of N's [2] pays 0 and marks nothing, so a release of [2, 3] in
 round 4 pays 0 too. D's withdrawal of round 3 in round 4 is divided by
 13 and 100 LPT: 212,389,380.
@@ -2170,18 +2177,23 @@ are refused with `NOT_AUTHORIZED`, not `CUT_OUT_OF_RANGE`; Y's share for
 itself, Y never having registered, with `NOT_REGISTERED`; and N's
 1,000,001 with `CUT_OUT_OF_RANGE`. N sets 500,000 in round 1. Once K2 is
 N's operator key, in round 2, N's own share is refused with
-`NOT_AUTHORIZED` and K2's 200,000 counts from round 3: tickets of
-1,000,000 pay W 250,000 in round 2 and 100,000 in round 3. K2 sets 10^6
-again in round 3, and round 4's ticket pays W its whole half, 500,000,
-adding nothing to the pot.
+`NOT_AUTHORIZED` and K2's 200,000 counts from round 3. Round 2's ticket
+of 1,000,003 gives a half of 500,001: kept = floor(500,001 x 500,000 /
+10^6) = 250,000 goes to W, and the odd unit falls to the pot, 250,001.
+Round 3's ticket of 1,000,000 pays W 100,000. K2 sets 10^6 again in
+round 3, and round 4's ticket pays W its whole half, 500,000, adding
+nothing to the pot.
 
 `ledger-fee-no-stake`: Z has set 500,000 and has no stake at the start
 of round 2; H bonds 10 LPT to Z during round 2. Z's ticket of
 250,000,000 in round 2 pays W, Z's payout, 62,500,000 and adds
 62,500,000 to the pot. A release of [2] in round 2 is refused with
 `CLAIM_TOO_EARLY`. In round 3 H's [2] withdraws 0; Z sets its payout to
-W2, and a release of [2] pays W2 62,500,000, the payout when the release
-runs; a second release is refused with `ALREADY_CLAIMED`. Round 3's
+W2. A release of [2, 2] is refused with `ALREADY_CLAIMED`, round 2
+having no stake; a release of [2] pays W2 62,500,000, the payout when the
+release runs. Then [2, 0] is refused with `NO_SUCH_ROUND`, not
+`ALREADY_CLAIMED`; [2, 3] with `CLAIM_TOO_EARLY`, round 3 not being over;
+and a second [2] with `ALREADY_CLAIMED`. Round 3's
 ticket, H's bond now counting, forms a pot of 62,500,000: a release of
 [3] in round 4 pays 0 from it, and H withdraws it whole.
 
