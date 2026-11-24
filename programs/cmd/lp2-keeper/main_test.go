@@ -29,13 +29,25 @@ var (
 // (R-25): buybackAt, or movedTo from the round moveAt when it is set.
 type fakeChain struct {
 	round  uint64
-	over   bool              // the current round has lasted its length
-	minted map[uint64]bool   // rounds whose shares are minted
-	sent   []string          // every transaction, in order
-	refuse map[string]string // the executor's refusal of buy or poke, if any
-	moveAt uint64            // the round movedTo is in force from; 0 never
-	none   bool              // group 10 is address 0
+	over   bool               // the current round has lasted its length
+	minted map[uint64]bool    // rounds whose shares are minted
+	sent   []string           // every transaction, in order
+	refuse map[string]string  // the executor's refusal of buy or poke, if any
+	moveAt uint64             // the round movedTo is in force from; 0 never
+	none   bool               // group 10 is address 0
+	bought map[uint64]*bought // what Claims was handed in each round; nil: a Claims with no boughtOf
 }
+
+// bought is a round's N(R), paid(R) and whether its closing burn has run
+// (R-28).
+type bought struct {
+	nodes, paid int64
+	burned      bool
+}
+
+// closesAfter is d + 21: a round's closing burn may run once the current
+// round is more than this past it (R-28 rule 4, with d = 7).
+const closesAfter = 28
 
 // executorAt is group 10's value in round r.
 func (f *fakeChain) executorAt(r uint64) common.Address {
@@ -64,6 +76,15 @@ func (f *fakeChain) Try(_ context.Context, at common.Address, method string, arg
 			return "ALREADY_CLAIMED", nil
 		}
 		return "", nil
+	case at == claimsAt && method == "burnUnpaid" && f.bought != nil:
+		r := args[0].(*big.Int).Uint64()
+		if f.round-r <= closesAfter {
+			return "CLAIM_TOO_EARLY", nil
+		}
+		if b := f.bought[r]; b != nil && b.burned {
+			return "ALREADY_CLAIMED", nil
+		}
+		return "", nil
 	case (at == buybackAt || at == movedTo) && (method == "buy" || method == "poke"):
 		if at != f.executorAt(f.round) {
 			return "NOT_AUTHORIZED", nil
@@ -86,6 +107,13 @@ func (f *fakeChain) Send(ctx context.Context, at common.Address, method string, 
 		r := args[0].(*big.Int).Uint64()
 		f.minted[r] = true
 		f.sent = append(f.sent, fmt.Sprintf("mint %d", r))
+	case "burnUnpaid":
+		r := args[0].(*big.Int).Uint64()
+		if f.bought[r] == nil {
+			f.bought[r] = &bought{}
+		}
+		f.bought[r].burned = true
+		f.sent = append(f.sent, fmt.Sprintf("burn %d", r))
 	case "buy", "poke":
 		f.sent = append(f.sent, fmt.Sprintf("%s %s", method, strings.ToLower(at.Hex()[40:])))
 	}
@@ -103,6 +131,13 @@ func (f *fakeChain) Call(_ context.Context, at common.Address, method string, ar
 	if at == paramsAt && method == "valuesAt" && args[0].(*big.Int).Cmp(big.NewInt(10)) == 0 {
 		e := f.executorAt(args[1].(*big.Int).Uint64())
 		return []any{[]*big.Int{new(big.Int).SetBytes(e.Bytes())}}, nil
+	}
+	if at == claimsAt && method == "boughtOf" && f.bought != nil {
+		b := f.bought[args[0].(*big.Int).Uint64()]
+		if b == nil {
+			b = &bought{}
+		}
+		return []any{big.NewInt(b.nodes), big.NewInt(0), big.NewInt(b.paid), b.burned}, nil
 	}
 	return nil, fmt.Errorf("unexpected Call %s", method)
 }
@@ -261,5 +296,50 @@ func TestWithNoExecutorItCallsNothing(t *testing.T) {
 	tick(t, newBuybackKeeper(f))
 	if len(f.sent) != 0 {
 		t.Fatalf("sent %v, want nothing", f.sent)
+	}
+}
+
+// The closing burn is sent only for a round whose window has closed, whose
+// burn has not run and which has something left to burn: round 5 and
+// round 11, whose window closes in round 40; not round 8, whose claims
+// paid all its slice, nor round 9, burned already by somebody else, nor
+// round 12, whose window is still open in round 40 and which is burned in
+// round 41. Nothing is sent twice.
+func TestItBurnsOnlyWhatAClosedWindowLeft(t *testing.T) {
+	minted := map[uint64]bool{}
+	for r := uint64(1); r < 40; r++ {
+		minted[r] = true
+	}
+	f := &fakeChain{round: 40, minted: minted, bought: map[uint64]*bought{
+		5: {nodes: 10, paid: 4}, 8: {nodes: 10, paid: 10}, 9: {nodes: 7, burned: true},
+		11: {nodes: 3}, 12: {nodes: 5}}}
+	k := newKeeper(f, claimsAt)
+	tick(t, k)
+	tick(t, k)
+	if want := []string{"burn 5", "burn 11"}; !slices.Equal(f.sent, want) {
+		t.Fatalf("sent %v, want %v", f.sent, want)
+	}
+	f.over = true
+	tick(t, k)
+	if want := []string{"burn 5", "burn 11", "start 41", "mint 40", "burn 12"}; !slices.Equal(f.sent, want) {
+		t.Fatalf("sent %v, want %v", f.sent, want)
+	}
+}
+
+// Against a Claims from before the closing burn, which answers no
+// boughtOf, the keeper still mints, logs once that there is no closing
+// burn, and sends no burn.
+func TestAgainstAClaimsWithNoClosingBurnItOnlyMints(t *testing.T) {
+	f := &fakeChain{round: 40, minted: map[uint64]bool{}}
+	k := newKeeper(f, claimsAt)
+	out := logged(func() {
+		tick(t, k)
+		tick(t, k)
+	})
+	if len(f.sent) != 39 || slices.ContainsFunc(f.sent, func(s string) bool { return strings.HasPrefix(s, "burn") }) {
+		t.Fatalf("sent %v, want the 39 mints and no burn", f.sent)
+	}
+	if n := strings.Count(out, "answers no boughtOf"); n != 1 {
+		t.Fatalf("logged it %d times, want once:\n%s", n, out)
 	}
 }

@@ -75,6 +75,8 @@ const contractsABI = `[
  {"type":"function","name":"withdrawValidatorParts","stateMutability":"nonpayable","inputs":[{"name":"node","type":"address"},{"name":"rounds","type":"uint256[]"}],"outputs":[]},
  {"type":"function","name":"mintRoundShares","stateMutability":"nonpayable","inputs":[{"name":"round","type":"uint256"}],"outputs":[]},
  {"type":"function","name":"sharesMinted","stateMutability":"view","inputs":[{"name":"round","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]},
+ {"type":"function","name":"burnUnpaid","stateMutability":"nonpayable","inputs":[{"name":"round","type":"uint256"}],"outputs":[]},
+ {"type":"function","name":"boughtOf","stateMutability":"view","inputs":[{"name":"round","type":"uint256"}],"outputs":[{"name":"nodes","type":"uint256"},{"name":"validators","type":"uint256"},{"name":"paid","type":"uint256"},{"name":"burned","type":"bool"}]},
  {"type":"function","name":"optIn","stateMutability":"nonpayable","inputs":[{"name":"node","type":"address"}],"outputs":[]},
  {"type":"function","name":"vote","stateMutability":"nonpayable","inputs":[{"name":"node","type":"address"},{"name":"target","type":"address"},{"name":"score","type":"uint256"}],"outputs":[]},
  {"type":"function","name":"buy","stateMutability":"nonpayable","inputs":[],"outputs":[{"name":"usdcIn","type":"uint256"},{"name":"lptBought","type":"uint256"},{"name":"burned","type":"uint256"}]},

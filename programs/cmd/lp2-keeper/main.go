@@ -11,6 +11,16 @@
 // else started, is minted when it runs again. Anyone may mint them, once,
 // and they never expire, so a late mint pays the same amounts.
 //
+// With --claims-address it also makes each round's closing burn (R-28):
+// once a round's claim window has closed, what its claims did not pay of
+// what was bought for its nodes is burned. It sends the burn only for a
+// round with something left to burn whose burn has not run, and only
+// when the call would succeed, so a round whose window is still open
+// (CLAIM_TOO_EARLY) waits, with every later round, for a later tick.
+// Anyone may make the burn, once, and it never expires. Against a Claims
+// that has no closing burn (code from before it) it logs that once and
+// sends nothing.
+//
 // Given --parameters-address, it also tries the buyback each tick (R-16):
 // it reads the executor in force for the current round, group 10 of
 // Parameters (R-25), so a keeper that is running follows a change of
@@ -62,7 +72,7 @@ func main() {
 	keystoreFile := flag.String("keystore-file", "", "the keeper's keystore file")
 	passwordFile := flag.String("keystore-password-file", "", "the file holding the keystore's password")
 	controller := flag.String("controller-address", "", "the Controller the node is given")
-	claimsAddr := flag.String("claims-address", "", "Claims (rewards): also mint each ended round's validator and treasury amounts")
+	claimsAddr := flag.String("claims-address", "", "Claims (rewards): also mint each ended round's validator and treasury amounts, and make each closing burn")
 	paramsAddr := flag.String("parameters-address", "", "Parameters (full system): also buy and poke at the executor in force, when either would succeed")
 	every := flag.Duration("poll", 2*time.Second, "how often to ask the clock")
 	once := flag.Bool("once", false, "try once and exit: 0 started a round, 3 the round is not over")
@@ -131,6 +141,8 @@ type keeper struct {
 	clock  common.Address
 	claims common.Address // zero: payments, no shares to mint
 	next   uint64         // the first round whose shares it has not seen minted
+	burnAt uint64         // the first round whose closing burn it has not seen done or needless
+	noBurn bool           // Claims answers no boughtOf: logged once
 
 	params   common.Address    // zero: no buyback to call
 	executor common.Address    // the executor in force at the last tick
@@ -146,6 +158,9 @@ func (k *keeper) tick(ctx context.Context) (bool, error) {
 	}
 	if k.claims != (common.Address{}) {
 		err = k.mintDue(ctx)
+		if err == nil {
+			err = k.burnDue(ctx)
+		}
 	}
 	if err == nil && k.params != (common.Address{}) {
 		err = k.buyAndPoke(ctx)
@@ -277,6 +292,56 @@ func (k *keeper) mintDue(ctx context.Context) error {
 			return err
 		}
 		log.Printf("minted round %d's validator and treasury amounts at block %d", k.next, receipt.BlockNumber)
+	}
+	return nil
+}
+
+// burnDue makes the closing burn of each ended round from k.burnAt on that
+// has something left to burn and whose burn has not run, stopping at the
+// first whose window is still open: a later round's closes later. A round
+// that has ended holds all it will ever be bought, and its claims only add
+// to what was paid, so one with nothing left to burn never needs it.
+func (k *keeper) burnDue(ctx context.Context) error {
+	current, err := k.ops.Uint(ctx, k.clock, "currentRound")
+	if err != nil {
+		return err
+	}
+	if k.burnAt == 0 {
+		k.burnAt = 1
+	}
+	for ; k.burnAt < current.Uint64(); k.burnAt++ {
+		r := new(big.Int).SetUint64(k.burnAt)
+		out, err := k.ops.Call(ctx, k.claims, "boughtOf", r)
+		if err != nil {
+			if !k.noBurn {
+				log.Printf("Claims %s answers no boughtOf (%v): no closing burns", k.claims, err)
+				k.noBurn = true
+			}
+			return nil
+		}
+		k.noBurn = false
+		nodes, paid := out[0].(*big.Int), out[2].(*big.Int)
+		if nodes.Cmp(paid) <= 0 {
+			continue
+		}
+		code, err := k.ops.Try(ctx, k.claims, "burnUnpaid", r)
+		if err != nil {
+			return err
+		}
+		switch code {
+		case "CLAIM_TOO_EARLY":
+			return nil
+		case "ALREADY_CLAIMED":
+			continue
+		case "":
+		default:
+			return fmt.Errorf("burnUnpaid(%d) refused: %s", k.burnAt, code)
+		}
+		receipt, err := k.ops.Send(ctx, k.claims, "burnUnpaid", r)
+		if err != nil {
+			return err
+		}
+		log.Printf("burned round %d's unpaid %s wei at block %d", k.burnAt, new(big.Int).Sub(nodes, paid), receipt.BlockNumber)
 	}
 	return nil
 }
