@@ -31,20 +31,22 @@ contract FeeShareTest is RewardLedgerRunner {
     string[] internal replayed;
 
     function setUp() external {
-        loadVectors("october-main-text-v7");
+        loadVectors("october-main-text-v8");
     }
 
     // --- the shared examples ------------------------------------------------
 
     /// Every case rulebook v7 adds to v6's, found by comparing the two
-    /// examples files and run by its kind, each on a fresh deployment. A
+    /// examples files, read from the loaded v8 and run by its kind, each on a
+    /// fresh deployment. The cases v8 adds are Claims.t.sol's,
+    /// Parameters.t.sol's and Upgrades.t.sol's. A
     /// case counts as run only when its replay has checked its last figure;
     /// a kind with no replay here fails. The `upgrades` cases v7 adds are not
     /// counted here: test_upgrades_cases_v7_adds in Upgrades.t.sol finds them
     /// the same way and counts each once its replay has checked its last
     /// step.
     function test_every_case_v7_adds() external {
-        (string[] memory ids, string[] memory kinds) = casesNotIn("october-main-text-v6");
+        (string[] memory ids, string[] memory kinds) = casesAdded("october-main-text-v6", "october-main-text-v7");
         uint256 here = 0;
         for (uint256 i = 0; i < ids.length; i++) {
             if (eq(kinds[i], "upgrades")) continue;

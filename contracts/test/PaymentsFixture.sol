@@ -123,7 +123,7 @@ abstract contract PaymentsFixture {
     }
 
     function loadVectors() internal {
-        loadVectors("october-main-text-v1");
+        loadVectors("october-main-text-v8");
     }
 
     function loadVectors(string memory profile) internal {
@@ -132,6 +132,32 @@ abstract contract PaymentsFixture {
 
     function param(string memory name) internal view returns (uint256) {
         return vm.parseUint(vm.parseJsonString(vectors, string.concat(".parameters.", name)));
+    }
+
+    /// The id and kind of each case of the loaded examples that the examples
+    /// of `newer` hold and those of `older` do not, in order: the cases
+    /// `newer` added, read from the loaded profile.
+    function casesAdded(string memory older, string memory newer)
+        internal
+        view
+        returns (string[] memory ids, string[] memory kinds)
+    {
+        (string[] memory all, string[] memory allKinds) = casesNotIn(older);
+        (string[] memory later,) = casesNotIn(newer);
+        bool[] memory keep = new bool[](all.length);
+        uint256 n = 0;
+        for (uint256 i = 0; i < all.length; i++) {
+            keep[i] = true;
+            for (uint256 j = 0; j < later.length && keep[i]; j++) {
+                keep[i] = !eq(later[j], all[i]);
+            }
+            if (keep[i]) n++;
+        }
+        (ids, kinds) = (new string[](n), new string[](n));
+        n = 0;
+        for (uint256 i = 0; i < all.length; i++) {
+            if (keep[i]) (ids[n], kinds[n++]) = (all[i], allKinds[i]);
+        }
     }
 
     /// The id and kind of each case of the loaded examples that the

@@ -201,6 +201,10 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         expectEq(lpt.totalSupply() - supply, paid - pb, "claim: minted, against what Claims recorded as paid");
         expectEq(lpt.balanceOf(address(claims)) + pb - held, pot, "claim: pot to Claims");
         expectEq(lpt.balanceOf(payout) - paidBefore, paid - pot, "claim: cut to the payout");
+        uint256 rate = ledger.cutAt(n, r);
+        expectEq(
+            paid - pot, RewardMath.cutOf(paid - pb, rate) + RewardMath.cutOf(pb, rate), "claim: the cuts, at R's cut"
+        );
         claimedNode.push(n);
         claimedRound.push(r);
         addMinted(r, paid - pb);
@@ -363,7 +367,7 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
                 expectEq(uint256(logs[i].topics[1]), r, "ValidatorBoughtPaid round");
                 require(address(uint160(uint256(logs[i].topics[2]))) == members[b], "ValidatorBoughtPaid member");
                 (uint256 q, uint256 cut) = abi.decode(logs[i].data, (uint256, uint256));
-                require(cut <= q, "ValidatorBoughtPaid: cut above the pay");
+                holdsBoughtPay(r, members, b, q, cut);
                 (whole[b][0], whole[b][1], whole[b][2]) = (whole[b][0] + q, whole[b][1] + cut, whole[b][2] + q - cut);
                 sh.boughtPaid += q;
                 sh.boughtCuts += cut;
@@ -381,6 +385,19 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
                 "ValidatorPaid and ValidatorBoughtPaid against validatorPayOf"
             );
         }
+    }
+
+    /// R-28 rule 5 for member `k` of round `r`: q = floor(V(r) x s / S)
+    /// with the stakes at the start of r, and its cut floor(q x c / 10^6)
+    /// with the member's cut at the start of r, not the one in force now.
+    function holdsBoughtPay(uint256 r, address[] memory members, uint256 k, uint256 q, uint256 cut) internal view {
+        uint256 total = 0;
+        for (uint256 i = 0; i < members.length; i++) {
+            total += ledger.stakeAt(members[i], r);
+        }
+        (, uint256 v,,) = claims.boughtOf(r);
+        expectEq(q, RewardMath.validatorPayOf(v, 1_000_000, ledger.stakeAt(members[k], r), total), "q_m of V");
+        expectEq(cut, RewardMath.cutOf(q, ledger.cutAt(members[k], r)), "q_m's cut, by the cut at the start of R");
     }
 
     /// One ValidatorPaid, for member `m` of round `r`: its payout, and its
@@ -411,7 +428,7 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         uint256 supply = lpt.totalSupply();
         uint256 held = lpt.balanceOf(address(claims));
         uint256 kept = lpt.balanceOf(treasuryAddress());
-        uint256 credited = creditedIn(r);
+        (uint256 n0, uint256 v0,,) = claims.boughtOf(r);
         refused = as_(
             who("Anyone"), address(executor), abi.encodeCall(OtherExecutor.buyGiven, (usdcIn, who("Pool"), lpt, claims))
         );
@@ -422,13 +439,28 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         burnedTotal += burned;
         uint256 toTreasury = lpt.balanceOf(treasuryAddress()) - kept;
         expectEq(lpt.balanceOf(address(claims)) - held, given - burned - toTreasury, "buy: to Claims");
-        expectEq(creditedIn(r) - credited, given - burned - toTreasury, "buy: N and V, against what Claims kept");
+        holdsSplit(r, given, burned, toTreasury, n0, v0);
     }
 
-    /// N(r) and V(r) together.
-    function creditedIn(uint256 r) internal view returns (uint256) {
+    /// R-28 rule 1 with group 8 as Parameters holds it for round `r`: the
+    /// burn is floor(B x b / 10^6) of the B the buy got, the treasury's
+    /// amount floor(pool x t / 10^6) and V's rise floor(pool x v / 10^6) of
+    /// the pool not burned, and N rises by the rest.
+    function holdsSplit(uint256 r, uint256 given, uint256 burned, uint256 toTreasury, uint256 n0, uint256 v0)
+        internal
+        view
+    {
+        uint256[] memory g8 = params.valuesAt(8, r);
+        expectEq(burned, RewardMath.amountOf(given, g8[0]), "buy: burned, by group 8's burn");
+        uint256 pool = given - burned;
+        expectEq(toTreasury, RewardMath.amountOf(pool, g8[1]), "buy: the treasury's amount, by group 8's treasury cut");
         (uint256 n, uint256 v,,) = claims.boughtOf(r);
-        return n + v;
+        expectEq(v - v0, RewardMath.amountOf(pool, g8[2]), "buy: V's rise, by group 8's validator cut");
+        expectEq(n - n0, pool - toTreasury - (v - v0), "buy: N's rise, the rest");
+    }
+
+    function burnedYet(uint256 r) internal view returns (bool burned) {
+        (,,, burned) = claims.boughtOf(r);
     }
 
     /// `caller` burns what `r`'s claims did not pay of N(r) (R-28): the
@@ -437,8 +469,18 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
         uint256 supply = lpt.totalSupply();
         uint256 held = lpt.balanceOf(address(claims));
         (uint256 nodes,, uint256 paid,) = r == 0 ? (0, 0, 0, false) : claims.boughtOf(r);
+        bool first = r != 0 && !burnedYet(r);
         refused = as_(caller, address(claims), abi.encodeCall(Claims.burnUnpaid, (r)));
         stepGas.push(vm.lastFrameGas().gasTotalUsed);
+        // R-28 rule 4: a round's window closes after round r + d + 21, d
+        // the reward delay in force for r, not the one in force now.
+        if (first) {
+            bool open = clock.currentRound() < r + params.valuesAt(4, r)[0] + 22;
+            require(
+                open == (refused.length > 0) && (!open || eq(code(refused), "CLAIM_TOO_EARLY")),
+                "closing burn: refused while the window is open, and only then"
+            );
+        }
         if (refused.length > 0) {
             expectEq(lpt.totalSupply(), supply, "a refused closing burn burned");
             return refused;

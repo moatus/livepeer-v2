@@ -15,7 +15,7 @@ contract RedeemAfterBuyTest is FullFixture {
     uint256 private constant HOUR = 3600;
 
     function setUp() external {
-        loadVectors("october-main-text-v5");
+        loadVectors("october-main-text-v8");
         vm.warp(1_000_000);
     }
 

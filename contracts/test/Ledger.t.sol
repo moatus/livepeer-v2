@@ -60,6 +60,8 @@ contract LedgerTest is LedgerRunner {
         steps("ledger-reserve");
     }
 
+    /// The payments deployment's cases, each in the examples. That every
+    /// ledger case is run somewhere is StakeLedger.t.sol's check.
     function test_every_ledger_case_is_run() external view {
         string[] memory ran = new string[](9);
         ran[0] = "ledger-demo";
@@ -71,7 +73,8 @@ contract LedgerTest is LedgerRunner {
         ran[6] = "ledger-unregistered";
         ran[7] = "ledger-release";
         ran[8] = "ledger-payout";
-        string memory missing = ledgerCasesNotIn(ran);
-        require(bytes(missing).length == 0, string.concat("ledger case not run:", missing));
+        for (uint256 i = 0; i < ran.length; i++) {
+            caseIndex(ran[i]);
+        }
     }
 }

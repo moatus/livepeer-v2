@@ -48,7 +48,7 @@ contract UpgradesTest is RewardsFixture {
     string[] internal replayed;
 
     function setUp() external {
-        loadVectors("october-main-text-v6");
+        loadVectors("october-main-text-v8");
     }
 
     // --- the shared examples ------------------------------------------------
@@ -90,12 +90,11 @@ contract UpgradesTest is RewardsFixture {
         upgradesCasesAdded("october-main-text-v8", "october-main-text-v7");
     }
 
-    /// Each upgrades case in `newer`'s examples and not in `older`'s,
-    /// replayed once; a case counts only once its replay has checked its
-    /// last step.
+    /// Each upgrades case in `newer`'s examples and not in `older`'s, read
+    /// from the loaded v8 and replayed once; a case counts only once its
+    /// replay has checked its last step.
     function upgradesCasesAdded(string memory newer, string memory older) internal {
-        loadVectors(newer);
-        (string[] memory ids, string[] memory kinds) = casesNotIn(older);
+        (string[] memory ids, string[] memory kinds) = casesAdded(older, newer);
         uint256 n = 0;
         for (uint256 i = 0; i < ids.length; i++) {
             if (!eq(kinds[i], "upgrades")) continue;
@@ -115,6 +114,8 @@ contract UpgradesTest is RewardsFixture {
         }
     }
 
+    /// Each upgrades case is run by a test above, or is one v7 or v8 adds,
+    /// which the two tests that compare examples files replay.
     function test_every_upgrades_case_is_run() external view {
         string[6] memory ran = [
             "upgrades-broker-fix",
@@ -126,10 +127,15 @@ contract UpgradesTest is RewardsFixture {
         ];
         string[] memory ids = abi.decode(vm.parseJson(vectors, ".cases[*].id"), (string[]));
         string[] memory kinds = abi.decode(vm.parseJson(vectors, ".cases[*].kind"), (string[]));
+        (string[] memory added,) = casesNotIn("october-main-text-v6");
         uint256 seen = 0;
         for (uint256 i = 0; i < ids.length; i++) {
             if (!eq(kinds[i], "upgrades")) continue;
             bool found = false;
+            for (uint256 j = 0; j < added.length; j++) {
+                found = found || eq(added[j], ids[i]);
+            }
+            if (found) continue;
             for (uint256 j = 0; j < ran.length; j++) {
                 found = found || eq(ran[j], ids[i]);
             }

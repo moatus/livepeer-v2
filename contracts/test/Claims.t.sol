@@ -21,7 +21,7 @@ contract ClaimsTest is RewardLedgerRunner {
     uint256 private constant VALIDATOR_SHARE = 10_000;
 
     function setUp() external {
-        loadVectors("october-main-text-v5");
+        loadVectors("october-main-text-v8");
     }
 
     function test_ledger_cycle() external {

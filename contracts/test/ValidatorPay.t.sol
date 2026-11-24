@@ -66,7 +66,7 @@ contract ValidatorPayTest is RewardLedgerRunner {
     uint256[2] internal payoutBefore;
 
     function setUp() external {
-        loadVectors("october-main-text-v5");
+        loadVectors("october-main-text-v8");
     }
 
     function test_pay_weighted() external {

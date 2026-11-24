@@ -19,7 +19,7 @@ contract RewardMathTest {
     string private vectors;
 
     function setUp() external {
-        vectors = vm.readFile(string.concat(vm.projectRoot(), "/../vectors/october-main-text-v5.json"));
+        vectors = vm.readFile(string.concat(vm.projectRoot(), "/../vectors/october-main-text-v8.json"));
     }
 
     function test_parameters_are_the_examples() external view {

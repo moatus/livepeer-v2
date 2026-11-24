@@ -219,7 +219,7 @@ contract RotationTest is RewardsFixture {
     // --- the proposed operator: one slot per node ----------------------------
 
     function setUp() external {
-        loadVectors("october-main-text-v5");
+        loadVectors("october-main-text-v8");
         deployRewardsWithScores();
     }
 

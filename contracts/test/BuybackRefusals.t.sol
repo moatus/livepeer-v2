@@ -22,7 +22,7 @@ contract BuybackRefusalsTest is FullFixture {
     uint256 private constant T0 = 1_000_000;
 
     function setUp() external {
-        loadVectors("october-main-text-v5");
+        loadVectors("october-main-text-v8");
         vm.warp(T0);
     }
 

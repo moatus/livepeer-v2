@@ -33,6 +33,13 @@ contract BoughtTest is RewardLedgerRunner {
     uint256 internal boughtMints;
     uint256 internal unpaidBurns;
     uint256 internal partsTaken;
+    /// Bought cuts paid at a share mint while the member's cut had changed
+    /// since the start of the round; closing burns refused one round before
+    /// the window closed, and run, for a round earned under a reward delay
+    /// other than the one in force.
+    uint256 internal cutsChangedBeforeMint;
+    uint256 internal burnsTooEarly;
+    uint256 internal burnsUnderAnotherDelay;
 
     function setUp() external {
         loadVectors("october-main-text-v8");
@@ -72,11 +79,16 @@ contract BoughtTest is RewardLedgerRunner {
             "every kind of step moved bought LPT"
         );
         require(strayed > 0, "LPT sent to Claims outside every door");
+        require(cutsChangedBeforeMint > 0, "a member's cut changed between its round and the share mint");
+        require(burnsTooEarly > 0 && burnsUnderAnotherDelay > 0, "closing burns at the edge, under a changed delay");
     }
 
     /// Round 1: the nodes register and set their cuts, the holders bond,
     /// every later round's members are the nodes, and a split counts from
-    /// round 8, each of its three values drawn within group 8's range.
+    /// round 8, each of its three values drawn within group 8's range. In
+    /// round 2 the reward delay changes, from round 9, to one drawn below
+    /// 10 and other than the deployment's, so that the windows of rounds
+    /// earned before and after the change close within the walk.
     function startWalk() internal {
         for (uint256 j = 0; j < NODES; j++) {
             register(nodeName(j));
@@ -107,6 +119,19 @@ contract BoughtTest is RewardLedgerRunner {
         holdsEverything("round 1");
     }
 
+    /// Round 2's change of the reward delay.
+    function changeDelay() internal {
+        uint256[] memory d = new uint256[](1);
+        d[0] = 1 + draw(8);
+        if (d[0] >= param("reward_delay_rounds")) d[0]++;
+        expectDone(as_(who("G"), address(params), abi.encodeCall(IParameters.announce, (4, d))), "the delay");
+    }
+
+    /// The reward delay of earning round `e` (R-12, R-25).
+    function delayOf(uint256 e) internal view returns (uint256) {
+        return params.valuesAt(4, e)[0];
+    }
+
     /// One round, in a call frame of its own so that the memory its checks
     /// spend is freed: fees for some nodes, perhaps a buy, the claims of
     /// the round whose window opens, perhaps the last round's share mint,
@@ -115,7 +140,13 @@ contract BoughtTest is RewardLedgerRunner {
     function roundOfWalk(uint256 r) external {
         require(msg.sender == address(this), "the walk only");
         toRound(r);
+        if (r == 2) changeDelay();
         string memory at = string.concat("round ", vm.toString(r));
+        // A node changes its cut, which counts from the next round.
+        if (draw(2) == 0) {
+            address n = who(nodeName(draw(NODES)));
+            expectDone(as_(n, address(ledger), abi.encodeCall(StakeLedger.setRewardCut, (n, draw(ONE + 1)))), "cut");
+        }
         for (uint256 j = 0; j < NODES; j++) {
             if (draw(3) == 0) continue;
             uint256 face = 1 + draw(1000e6);
@@ -133,15 +164,12 @@ contract BoughtTest is RewardLedgerRunner {
             if (n1 + v1 > n0 + v0) handOvers++;
             holdsEverything(string.concat(at, ": a buy"));
         }
-        if (r > 7) claimsOf(r - 7, at);
+        for (uint256 e = 1; e < r; e++) {
+            if (r - e == delayOf(e)) claimsOf(e, at);
+        }
         if (draw(3) != 0) mintSharesOf(r - 1, at);
         withdrawSome(r, at);
-        if (r > 29) {
-            (uint256 n,, uint256 paid,) = claims.boughtOf(r - 29);
-            expectDone(doBurnUnpaid(who("K"), r - 29), "the closing burn, once the window has closed");
-            if (n > paid) unpaidBurns++;
-            holdsEverything(string.concat(at, ": a closing burn"));
-        }
+        closingBurns(r, at);
         if (draw(5) == 0) {
             uint256 sent = 1 + draw(10e18);
             lpt.transfer(address(claims), sent);
@@ -166,9 +194,33 @@ contract BoughtTest is RewardLedgerRunner {
     function mintSharesOf(uint256 e, string memory at) internal {
         if (claims.sharesMinted(e)) return;
         (, uint256 v,,) = claims.boughtOf(e);
+        if (v > 0) {
+            for (uint256 j = 0; j < NODES; j++) {
+                address n = who(nodeName(j));
+                if (ledger.cutAt(n, e) != ledger.cutAt(n, clock.currentRound())) cutsChangedBeforeMint++;
+            }
+        }
         expectDone(doMintShares(who("Keeper"), e), "a share mint");
         if (v > 0) boughtMints++;
         holdsEverything(string.concat(at, ": a share mint"));
+    }
+
+    /// The closing burn of each round not yet burned whose window closes
+    /// this round or closed before, and of the round whose window closes
+    /// next round, which the runner holds to CLAIM_TOO_EARLY.
+    function closingBurns(uint256 r, string memory at) internal {
+        for (uint256 e = 1; e < r; e++) {
+            (uint256 n,, uint256 paid, bool burned) = claims.boughtOf(e);
+            if (burned || r < e + delayOf(e) + 21) continue;
+            bytes memory refused = doBurnUnpaid(who("K"), e);
+            if (refused.length > 0) {
+                burnsTooEarly++;
+                continue;
+            }
+            if (n > paid) unpaidBurns++;
+            if (delayOf(e) != delayOf(r)) burnsUnderAnotherDelay++;
+            holdsEverything(string.concat(at, ": a closing burn"));
+        }
     }
 
     /// A holder takes its parts of a node's pots of a few past rounds, of

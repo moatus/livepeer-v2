@@ -41,7 +41,7 @@ contract ScoresTest is RewardsFixture {
     uint256 internal nextStep;
 
     function setUp() external {
-        loadVectors("october-main-text-v5");
+        loadVectors("october-main-text-v8");
     }
 
     function world() internal {
