@@ -39,24 +39,23 @@ contract FeeShareTest is RewardLedgerRunner {
     /// Every case rulebook v7 adds to v6's, found by comparing the two
     /// examples files and run by its kind, each on a fresh deployment. A
     /// case counts as run only when its replay has checked its last figure;
-    /// a kind with no replay here fails. The `upgrades` cases v7 adds are
-    /// found the same way and replayed by test_upgrades_cases_v7_adds in
-    /// Upgrades.t.sol.
+    /// a kind with no replay here fails. The `upgrades` cases v7 adds are not
+    /// counted here: test_upgrades_cases_v7_adds in Upgrades.t.sol finds them
+    /// the same way and counts each once its replay has checked its last
+    /// step.
     function test_every_case_v7_adds() external {
         (string[] memory ids, string[] memory kinds) = casesNotIn("october-main-text-v6");
-        uint256 upgrades_ = 0;
+        uint256 here = 0;
         for (uint256 i = 0; i < ids.length; i++) {
-            if (eq(kinds[i], "upgrades")) {
-                upgrades_++;
-                continue;
-            }
+            if (eq(kinds[i], "upgrades")) continue;
+            here++;
             try this.replay(ids[i], kinds[i]) {}
             catch Error(string memory why) {
                 revert(string.concat(ids[i], ": ", why));
             }
         }
-        require(ids.length > 0, "v7 adds no case");
-        expectEq(replayed.length + upgrades_, ids.length, "cases v7 adds, replayed");
+        require(here > 0, "v7 adds no case replayed here");
+        expectEq(replayed.length, here, "cases v7 adds, replayed");
         for (uint256 i = 0; i < ids.length; i++) {
             if (eq(kinds[i], "upgrades")) continue;
             uint256 n = 0;

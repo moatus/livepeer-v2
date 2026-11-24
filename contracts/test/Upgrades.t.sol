@@ -44,6 +44,8 @@ contract UpgradesTest is RewardsFixture {
     /// Each name of the case's `addresses`, and the address made for it.
     string[] internal madeNames;
     address[] internal made;
+    /// Each case whose replay checked its last step.
+    string[] internal replayed;
 
     function setUp() external {
         loadVectors("october-main-text-v6");
@@ -90,6 +92,14 @@ contract UpgradesTest is RewardsFixture {
             n++;
         }
         require(n > 0, "v7 adds no upgrades case");
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (!eq(kinds[i], "upgrades")) continue;
+            uint256 times = 0;
+            for (uint256 j = 0; j < replayed.length; j++) {
+                if (eq(replayed[j], ids[i])) times++;
+            }
+            require(times == 1, string.concat("upgrades case v7 adds not replayed once: ", ids[i]));
+        }
     }
 
     function test_every_upgrades_case_is_run() external view {
@@ -137,6 +147,7 @@ contract UpgradesTest is RewardsFixture {
             toRound(num(s, ".round"));
             this.runStep(s, string.concat(id, " step ", str(s, ".step")));
         }
+        replayed.push(id);
     }
 
     function runStep(string memory s, string memory where) external {
