@@ -11,10 +11,18 @@
 # indented line gives the reason. A finding slither reports twice under the
 # same key is listed twice, or the second one fails the check.
 
+assembly: Broker._partIn(uint256,uint256) uses assembly | - INLINE ASM
+    Selects the first or second holders' part of a fee share's word by arithmetic, xor(next, mul(xor(before, next), lt(round, from))), so a redemption costs the same gas whichever part is in force (R-24); Solidity's lt yields a bool it will not multiply; memory-safe, it reads and writes only its stack values.
 assembly: Buyback._div512(uint256,uint256,uint256) uses assembly | - INLINE ASM
     Remco Bloemen's 512-bit division as OpenZeppelin's Math.mulDiv writes it, which R-16 rule 4's bound needs at full width; memory-safe, it reads and writes only its stack values, and the bound it gives is checked against the shared examples.
 assembly: Buyback._mul512(uint256,uint256) uses assembly | - INLINE ASM
     The 512-bit product by mulmod modulo 2^256 - 1 and the borrow, as OpenZeppelin's Math.mulDiv takes it; Solidity has no wider integer, and the block reads and writes only its stack values.
+calls-loop: Broker._part(address,address,uint256) has external calls inside a loop: bond = ledger.bondAt(holder,node,round) | Calls stack containing the loop: | Broker.withdrawFees(address,uint256[])
+    A view on StakeLedger, set once and then fixed; the loop is over the rounds the caller lists, so a long list costs only the caller.
+calls-loop: Broker._part(address,address,uint256) has external calls inside a loop: stake = ledger.stakeAt(node,round) | Calls stack containing the loop: | Broker.withdrawFees(address,uint256[])
+    A view on StakeLedger, set once and then fixed; the loop is over the rounds the caller lists, so a long list costs only the caller.
+calls-loop: Broker.releaseFeePots(address,uint256[]) has external calls inside a loop: ledger == address(0) || IStakeLedger(ledger).stakeAt(node,rounds[i]) != 0
+    A view on StakeLedger, set once and then fixed; the loop is over the rounds the caller lists, so a long list costs only the caller.
 calls-loop: Claims._part(uint256,address,address,uint256) has external calls inside a loop: RewardMath.partOf(pot,ledger.bondAt(holder,node,round),ledger.stakeAt(node,round)) | Calls stack containing the loop: | Claims.withdrawParts(address,uint256[])
     The calls are views on StakeLedger, fixed at deployment; the loop is over the rounds the caller lists, so a long list costs only the caller.
 calls-loop: Claims._part(uint256,address,address,uint256) has external calls inside a loop: RewardMath.partOf(pot,ledger.bondAt(holder,node,round),ledger.stakeAt(node,round)) | Calls stack containing the loop: | Claims.withdrawValidatorParts(address,uint256[])
@@ -37,8 +45,10 @@ calls-loop: Scores._seat(address,uint256) has external calls inside a loop: s = 
     A view on StakeLedger, fixed at deployment, over the seats, at most the validator set size, which only rises and never past 33 (R-25).
 controlled-delegatecall: Proxy._replace(address,bytes) uses delegatecall to a input-controlled function id | - (ok,refused) = code.delegatecall(data)
     code and data come only from the deployer at creation or from the fixed admin, Upgrades, which passes only the code and call the upgrade key announced and the notice or a stop let through (R-27); new code is trusted with the contract's storage by design.
-divide-before-multiply: Broker._nodeAmount(uint256,uint256) performs a multiplication on the result of a division: | - paid / ONE * cut + paid % ONE * cut / ONE
-    paid / ONE * cut + paid % ONE * cut / ONE is exactly floor(paid * cut / ONE), since paid = (paid / ONE) * ONE + paid % ONE and the first part divides by ONE with no remainder; it is split so no product overflows, cut being at most ONE (R-25's range).
+divide-before-multiply: Broker._millionths(uint256,uint256) performs a multiplication on the result of a division: | - amount / ONE * m + amount % ONE * m / ONE
+    amount / ONE * m + amount % ONE * m / ONE is exactly floor(amount * m / ONE), since amount = (amount / ONE) * ONE + amount % ONE and the first part divides by ONE with no remainder; it is split so no product overflows, m being the node cut or the kept share, each at most ONE (R-25's range).
+divide-before-multiply: Broker._part(address,address,uint256) performs a multiplication on the result of a division: | - pot / stake * bond + pot % stake * bond / stake
+    pot / stake * bond + pot % stake * bond / stake is exactly floor(pot * bond / stake), since pot = (pot / stake) * stake + pot % stake and the first part divides by stake with no remainder (R-24); it is split so no product overflows, pot % stake and bond each being below the token's supply.
 divide-before-multiply: Buyback._div512(uint256,uint256,uint256) performs a multiplication on the result of a division: | - d = d / twos__div512_asm_0 | - inverse__div512_asm_0 = 3 * d ^ 2
     d / twos divides out d's lowest set bit, twos, which divides d exactly, leaving the odd part whose inverse modulo 2^256 this line seeds; no remainder is dropped.
 divide-before-multiply: Buyback._div512(uint256,uint256,uint256) performs a multiplication on the result of a division: | - d = d / twos__div512_asm_0 | - inverse__div512_asm_0 = inverse__div512_asm_0 * 2 - d * inverse__div512_asm_0

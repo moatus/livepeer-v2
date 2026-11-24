@@ -196,7 +196,7 @@ M = [
  # executor, and a pool is put to the pending executor when one is pending.
  ("broker: the deployment's executor draws, not the round's", [(B, "params.valuesAt(BUYBACK_EXECUTOR, clock.currentRound())[0]", "params.valuesAt(BUYBACK_EXECUTOR, 0)[0]")], "test_the_draw_follows_the_executor_of_its_round"),
  ("params: the pool is put to the executor in force while one is pending", [(P, "n > 0 && list[n - 1].countsFrom > round ? list[n - 1].values : _at(BUYBACK_EXECUTOR, round)", "_at(BUYBACK_EXECUTOR, round)")], "test_parameters_executor"),
- ("broker: the node cut fixed at a half", [(B, "        uint256 cut = params.valuesAt(FEE, round)[0];", "        uint256 cut = 500_000;")], "test_ledger_authority|test_ledger_delays|test_parameters_"),
+ ("broker: the node cut fixed at a half", [(B, "return _millionths(paid, params.valuesAt(FEE, round)[0]);", "return _millionths(paid, 500_000);")], "test_ledger_authority|test_ledger_delays|test_parameters_"),
  # Key rotation (R-26): the old key refused everywhere,
  # one proposal slot per node, holder funds only the caller's own, and the
  # six lists read from the compiler's ABI.
