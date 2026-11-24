@@ -75,7 +75,7 @@ M = [
  ("earmark pending not clamped", [(B, "        _draw(t.sender, t.recipient, e, fromEarmark);", "        _set(t.sender, t.recipient, e, e.amount - fromEarmark, e.pending > e.amount - fromEarmark ? e.pending : e.pending, e.readyRound);")], "test_redemption_lowers"),
  ("fundsRemaining ignores pending", [(B, "shownEarmarks[payer] = shownEarmarks[payer] - (b.amount - b.pending) + (amount - pending);", "shownEarmarks[payer] = shownEarmarks[payer] - b.amount + amount;")], "test_signer_is_shown"),
  ("clamp keeps pending below left wrongly lowered", [(B, "            _set(payer, node, b, left, b.pending, b.readyRound);", "            _set(payer, node, b, left, 0, 0);")], "test_redemption_keeps"),
- ("node half in one product (overflows on large amounts; a fast test also catches it)", [(B, "        return paid / ONE * cut + paid % ONE * cut / ONE;", "        return paid * cut / ONE;")], "qualify:AmountsFuzz"),
+ ("node half in one product (overflows on large amounts; a fast test also catches it)", [(B, "        return amount / ONE * m + amount % ONE * m / ONE;", "        return amount * m / ONE;")], "qualify:AmountsFuzz"),
  # --- defects only the heavy runs catch: the fast check stays green -----
  ("partly paid ticket not marked used", [(B, "        usedTickets[ticketHash] = true;", "        usedTickets[ticketHash] = paid == t.faceValue;")], "qualify:MoneyInvariants", True),
  ("used ticket paid again in a later round", [(B, "        if (usedTickets[ticketHash]) revert TICKET_USED();", "        if (usedTickets[ticketHash] && round == creationRound) revert TICKET_USED();")], "qualify:MoneyInvariants", True),

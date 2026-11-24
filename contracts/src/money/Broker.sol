@@ -351,11 +351,15 @@ contract Broker is IFeeShareTicketBroker {
     }
 
     /// floor(paid x cut / 10^6), with the node cut in force in `round`, the
-    /// round the fee is redeemed in (R-03, R-25), split so that no product
-    /// overflows for any amount a payer can fund.
+    /// round the fee is redeemed in (R-03, R-25).
     function _nodeAmount(uint256 paid, uint256 round) private view returns (uint256) {
-        uint256 cut = params.valuesAt(FEE, round)[0];
-        return paid / ONE * cut + paid % ONE * cut / ONE;
+        return _millionths(paid, params.valuesAt(FEE, round)[0]);
+    }
+
+    /// floor(amount x m / 10^6), split so that no product overflows for any
+    /// amount a payer can fund: the node amount's floor and the kept floor.
+    function _millionths(uint256 amount, uint256 m) private pure returns (uint256) {
+        return amount / ONE * m + amount % ONE * m / ONE;
     }
 
     /// What one ticket's node amount `half` adds to `node`'s pot for
@@ -367,7 +371,7 @@ contract Broker is IFeeShareTicketBroker {
         uint256 part = _partIn(feeShares[node], round);
         if (part == 0 || stakeLedger == address(0)) return 0;
         uint256 kept = ONE - part;
-        toPot = half - (half / ONE * kept + half % ONE * kept / ONE);
+        toPot = half - _millionths(half, kept);
         feePots[round][node].pot += toPot;
         emit FeeShared(round, node, ticketHash, kept, toPot);
     }

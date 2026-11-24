@@ -134,6 +134,29 @@ abstract contract PaymentsFixture {
         return vm.parseUint(vm.parseJsonString(vectors, string.concat(".parameters.", name)));
     }
 
+    /// The id and kind of each case of the loaded examples that the
+    /// examples of `older` do not hold, in order.
+    function casesNotIn(string memory older) internal view returns (string[] memory ids, string[] memory kinds) {
+        string memory o = vm.readFile(string.concat(vm.projectRoot(), "/../vectors/", older, ".json"));
+        string[] memory old = abi.decode(vm.parseJson(o, ".cases[*].id"), (string[]));
+        string[] memory all = abi.decode(vm.parseJson(vectors, ".cases[*].id"), (string[]));
+        string[] memory allKinds = abi.decode(vm.parseJson(vectors, ".cases[*].kind"), (string[]));
+        bool[] memory added = new bool[](all.length);
+        uint256 n = 0;
+        for (uint256 i = 0; i < all.length; i++) {
+            added[i] = true;
+            for (uint256 j = 0; j < old.length && added[i]; j++) {
+                added[i] = !eq(old[j], all[i]);
+            }
+            if (added[i]) n++;
+        }
+        (ids, kinds) = (new string[](n), new string[](n));
+        n = 0;
+        for (uint256 i = 0; i < all.length; i++) {
+            if (added[i]) (ids[n], kinds[n++]) = (all[i], allKinds[i]);
+        }
+    }
+
     /// Index of a case in the examples file.
     function caseIndex(string memory id) internal view returns (uint256) {
         string[] memory ids = abi.decode(vm.parseJson(vectors, ".cases[*].id"), (string[]));

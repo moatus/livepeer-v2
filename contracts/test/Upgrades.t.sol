@@ -75,11 +75,21 @@ contract UpgradesTest is RewardsFixture {
         replay("upgrades-keys");
     }
 
-    /// Rulebook v7's one upgrades case, read from v7's examples; the list of
-    /// the cases v7 adds is in FeeShare.t.sol.
-    function test_upgrades_fee_stops() external {
+    /// Every upgrades case rulebook v7 adds to v6's, found by comparing the
+    /// two examples files and read from v7's, each on a fresh deployment.
+    /// FeeShare.t.sol runs the other kinds v7 adds.
+    function test_upgrades_cases_v7_adds() external {
         loadVectors("october-main-text-v7");
-        replay("upgrades-fee-stops");
+        (string[] memory ids, string[] memory kinds) = casesNotIn("october-main-text-v6");
+        uint256 n = 0;
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (!eq(kinds[i], "upgrades")) continue;
+            delete madeNames;
+            delete made;
+            replay(ids[i]);
+            n++;
+        }
+        require(n > 0, "v7 adds no upgrades case");
     }
 
     function test_every_upgrades_case_is_run() external view {

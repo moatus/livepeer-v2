@@ -27,6 +27,8 @@ contract FeeShareTest is RewardLedgerRunner {
     uint256[] internal releasedBy;
     uint256 internal withdrawnAll;
     uint256 internal releasedAll;
+    /// Each case whose replay checked its last figure.
+    string[] internal replayed;
 
     function setUp() external {
         loadVectors("october-main-text-v7");
@@ -34,80 +36,62 @@ contract FeeShareTest is RewardLedgerRunner {
 
     // --- the shared examples ------------------------------------------------
 
-    function test_ledger_fee_share() external {
-        runFeeCase("ledger-fee-share");
-    }
-
-    function test_ledger_fee_refusals() external {
-        runFeeCase("ledger-fee-refusals");
-    }
-
-    function test_ledger_fee_no_stake() external {
-        runFeeCase("ledger-fee-no-stake");
-    }
-
-    function test_fee_split_unset() external {
-        split("fee-split-unset");
-    }
-
-    function test_fee_split_half() external {
-        split("fee-split-half");
-    }
-
-    function test_fee_split_fifth() external {
-        split("fee-split-fifth");
-    }
-
-    function test_fee_split_more_stake() external {
-        split("fee-split-more-stake");
-    }
-
-    function test_fee_split_odd() external {
-        split("fee-split-odd");
-    }
-
-    function test_fee_split_no_stake() external {
-        split("fee-split-no-stake");
-    }
-
-    /// Every case v7 adds to v6's is run: here, or upgrades-fee-stops in
-    /// Upgrades.t.sol. A new case fails this until someone runs it.
-    function test_every_case_v7_adds_is_run() external view {
-        string[10] memory ran = [
-            "fee-split-unset",
-            "fee-split-half",
-            "fee-split-fifth",
-            "fee-split-more-stake",
-            "fee-split-odd",
-            "fee-split-no-stake",
-            "ledger-fee-share",
-            "ledger-fee-refusals",
-            "ledger-fee-no-stake",
-            "upgrades-fee-stops"
-        ];
-        string memory v6 = vm.readFile(string.concat(vm.projectRoot(), "/../vectors/october-main-text-v6.json"));
-        string[] memory old = abi.decode(vm.parseJson(v6, ".cases[*].id"), (string[]));
-        string[] memory ids = abi.decode(vm.parseJson(vectors, ".cases[*].id"), (string[]));
-        uint256 added = 0;
+    /// Every case rulebook v7 adds to v6's, found by comparing the two
+    /// examples files and run by its kind, each on a fresh deployment. A
+    /// case counts as run only when its replay has checked its last figure;
+    /// a kind with no replay here fails. The `upgrades` cases v7 adds are
+    /// found the same way and replayed by test_upgrades_cases_v7_adds in
+    /// Upgrades.t.sol.
+    function test_every_case_v7_adds() external {
+        (string[] memory ids, string[] memory kinds) = casesNotIn("october-main-text-v6");
+        uint256 upgrades_ = 0;
         for (uint256 i = 0; i < ids.length; i++) {
-            bool before = false;
-            for (uint256 j = 0; j < old.length; j++) {
-                before = before || eq(old[j], ids[i]);
+            if (eq(kinds[i], "upgrades")) {
+                upgrades_++;
+                continue;
             }
-            if (before) continue;
-            bool found = false;
-            for (uint256 j = 0; j < ran.length; j++) {
-                found = found || eq(ran[j], ids[i]);
+            try this.replay(ids[i], kinds[i]) {}
+            catch Error(string memory why) {
+                revert(string.concat(ids[i], ": ", why));
             }
-            require(found, string.concat("case v7 adds not run: ", ids[i]));
-            added++;
         }
-        require(added == ran.length, "a case run here is not one v7 adds");
+        require(ids.length > 0, "v7 adds no case");
+        expectEq(replayed.length + upgrades_, ids.length, "cases v7 adds, replayed");
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (eq(kinds[i], "upgrades")) continue;
+            uint256 n = 0;
+            for (uint256 j = 0; j < replayed.length; j++) {
+                if (eq(replayed[j], ids[i])) n++;
+            }
+            expectEq(n, 1, string.concat("replays of ", ids[i]));
+        }
     }
 
-    function runFeeCase(string memory id) internal {
-        deployRewards();
-        rewardSteps(id);
+    /// One case, by its kind, on a fresh deployment and a cleared runner.
+    function replay(string memory id, string memory kind) external {
+        require(msg.sender == address(this), "the test only");
+        resetFeeRunner();
+        if (eq(kind, "fee-split")) {
+            split(id);
+        } else if (eq(kind, "ledger")) {
+            deployRewards();
+            rewardSteps(id);
+        } else {
+            revert(string.concat("no replay for kind ", kind));
+        }
+        replayed.push(id);
+    }
+
+    function resetFeeRunner() internal {
+        resetRunner();
+        delete potRound;
+        delete potNode;
+        delete withdrawer;
+        delete withdrawnBy;
+        delete releasedTo;
+        delete releasedBy;
+        withdrawnAll = 0;
+        releasedAll = 0;
     }
 
     /// One ticket of `gross_micro_usdc`, redeemed by N in round 2 at the
