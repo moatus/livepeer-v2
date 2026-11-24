@@ -1436,7 +1436,9 @@ class ContainerFeeShare(unittest.TestCase):
     it again: it runs to its checks with stand-ins for lp2-stake, the
     explorer, the responder and the node, which log what they are asked,
     and is killed and started again on the same data folder. Until the
-    Broker shares fees (lp2-stake exits 4) it asks again at each check."""
+    Broker shares fees (lp2-stake exits 4) it asks again at each check. On
+    a host without jq or flock, which the container's image has, stand-ins
+    do the little of each that the entrypoint asks for."""
 
     STAKE = textwrap.dedent("""\
         #!/bin/sh
@@ -1449,12 +1451,33 @@ class ContainerFeeShare(unittest.TestCase):
         new-key) n=$(($(cat "$FAKE_DIR/keys" 2>/dev/null || echo 0) + 1)); echo $n >"$FAKE_DIR/keys"
             printf '{"address":"%040d"}' $n >"$ks" ;;
         state) printf 'chain_id=474747\nround=5\nregistered=true\noperator=0x%s\nproposed=0x%040d\nnode_lpt=0\n' \
-                "$(jq -r .address "$FAKE_DATA/keys/operator.json")" 0
+                "$(sed 's/.*"address":"\\([0-9]*\\)".*/\\1/' "$FAKE_DATA/keys/operator.json")" 0
             printf 'holder_lpt=0\nstaying=1\nbond_now=1\nnode_eth=1\nholder_eth=1\nholder_usdc=0\nshares_fees=true\n' ;;
         set-fee-share) if [ -e "$FAKE_DIR/not-shared" ]; then echo "not shared: nothing sent"; exit 4; fi
             echo "sent: set-fee-share" ;;
         *) echo "nothing due" ;;
         esac
+        """)
+    # jq, as far as the entrypoint uses it: a field of a file, with or
+    # without "| strings, numbers", and whether the node's discovery lists
+    # a "light" runner.
+    JQ = textwrap.dedent("""\
+        #!/usr/bin/env python3
+        import json, sys
+        flags = "".join(a for a in sys.argv[1:] if a.startswith("-"))
+        filt, *files = [a for a in sys.argv[1:] if not a.startswith("-")]
+        data = json.load(open(files[0]) if files else sys.stdin)
+        if filt.startswith("any("):
+            v = any(r.get("app") == "light" for n in data for r in n.get("runners") or [])
+        else:
+            v = data
+            for k in filt.split("|")[0].strip().strip(".").split("."):
+                v = v.get(k) if isinstance(v, dict) else None
+            if "strings" in filt and not isinstance(v, (str, int, float)):
+                v = None
+        if v is not None:
+            print(str(v).lower() if isinstance(v, bool) else v)
+        sys.exit(1 if "e" in flags and v in (None, False) else 0)
         """)
 
     def setUp(self):
@@ -1465,6 +1488,10 @@ class ContainerFeeShare(unittest.TestCase):
         progs = {"lp2-stake": self.STAKE, "curl": "#!/bin/sh\necho '[{\"runners\":[{\"app\":\"light\"}]}]'\n"}
         for p in ("lp2-explorer", "lp2-responder", "livepeer-orchestrator"):
             progs[p] = "#!/bin/sh\nexec sleep 600\n"
+        if not shutil.which("jq"):
+            progs["jq"] = self.JQ
+        if not shutil.which("flock"):
+            progs["flock"] = "#!/bin/sh\nexit 0\n"   # one entrypoint at a time here anyway
         for p, text in progs.items():
             (bin_ / p).write_text(text)
             (bin_ / p).chmod(0o755)
@@ -1497,7 +1524,10 @@ class ContainerFeeShare(unittest.TestCase):
             while count() < start + checks and p.poll() is None and time.time() < end:
                 time.sleep(0.05)
         finally:
-            os.killpg(p.pid, signal.SIGKILL)
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass   # it stopped by itself: its output says why
             out = p.communicate(timeout=10)[0].decode()
         self.assertGreaterEqual(count(), start + checks, out)
 
