@@ -6,7 +6,9 @@
 # operator, bonds the grant to the node, waits until the bond counts, then
 # starts the unmodified node serving lp2-responder, joins the testnet's
 # sender, and from then on claims and withdraws each round's reward when it
-# is due. lp2-explorer shows all of it.
+# is due, with H's share of N's fees and the release of N's fee pots of
+# rounds with no stake. Given LP2_FEE_SHARE, it sets N's fee share to it
+# once. lp2-explorer shows all of it.
 #
 # Every step asks the chain first and does only what is not done, so a
 # restart at any step finishes without repeating one. The node key N is
@@ -17,7 +19,9 @@
 # Environment: LP2_DEPLOYMENT (a path inside the container or an http(s)
 # URL), LP2_RPC_URL, LP2_PUBLIC_URL; optional LP2_POLL (seconds, 30),
 # LP2_EXPLORER_LISTEN (0.0.0.0:8080) and LP2_LABELS (the explorer's labels
-# file: a path inside the container or an http(s) URL, read at each start).
+# file: a path inside the container or an http(s) URL, read at each start)
+# and LP2_FEE_SHARE (what N keeps of its USDC half, in millionths, 0 to
+# 1000000: set once, from the round after it is sent).
 # LP2_TEST_HOLD=approved, started or
 # claimed stops the run after that step, for a test to kill it there.
 set -eu
@@ -65,6 +69,16 @@ case $LP2_PUBLIC_URL in
 http://* | https://*) ;;
 *) die "LP2_PUBLIC_URL $LP2_PUBLIC_URL is not an http or https URL" ;;
 esac
+FEE_SHARE=${LP2_FEE_SHARE:-}
+if [ -n "$FEE_SHARE" ]; then
+    case $FEE_SHARE in
+    *[!0-9]*) FEE_SHARE=x ;;
+    esac
+    FEE_SHARE=${FEE_SHARE#"${FEE_SHARE%%[!0]*}"}
+    FEE_SHARE=${FEE_SHARE:-0}
+    [ ${#FEE_SHARE} -le 7 ] && [ "$FEE_SHARE" -le 1000000 ] 2>/dev/null ||
+        die "LP2_FEE_SHARE $LP2_FEE_SHARE is not what the node keeps of its USDC half, in millionths, from 0 to 1000000"
+fi
 # number sets NUMBER to the port $2 names, in decimal with no leading
 # zero, so that two spellings of one port compare equal, or stops: $1 says
 # where the port was named.
@@ -205,10 +219,11 @@ stake() {
     shift
     lp2-stake --rpc-url "$LP2_RPC_URL" --keystore-file "$KEYS/$who.json" --keystore-password-file "$KEYS/password" \
         --controller-address "$CONTROLLER" --parameters-address "$PARAMETERS" --stake-ledger-address "$LEDGER" \
-        --claims-address "$CLAIMS" --lpt-address "$LPT" --cursor-file "$DATA/claims-cursor" "$@"
+        --claims-address "$CLAIMS" --lpt-address "$LPT" --usdc-address "$USDC" --cursor-file "$DATA/claims-cursor" "$@"
 }
 # read_state sets chain_id, round, registered, operator, proposed, node_lpt,
-# holder_lpt, staying, bond_now, node_eth and holder_eth.
+# holder_lpt, staying, bond_now, node_eth, holder_eth, holder_usdc and
+# shares_fees, and where the Broker shares fees, the fee share and pots.
 read_state() {
     st=$(stake node state "$N" "$H") || return 1
     eval "$st"
@@ -324,6 +339,28 @@ done
 log "the node is up: its discovery lists lp2-responder"
 hold started
 
+# set_fee_share sets N's fee share to LP2_FEE_SHARE once (R-24): the value
+# set is kept in $DATA/fee-share, and lp2-stake sends nothing when the
+# share from the next round already is it, so a restart never sends it
+# again. Until the Broker shares fees, nothing is sent and it is tried
+# again at the next check.
+said_share=
+set_fee_share() {
+    [ -n "$FEE_SHARE" ] && [ "$(cat "$DATA/fee-share" 2>/dev/null)" != "$FEE_SHARE" ] || return 0
+    code=0
+    out=$(stake operator set-fee-share "$N" "$FEE_SHARE" 2>&1) || code=$?
+    if [ "$code" = 0 ]; then
+        printf '%s\n' "$FEE_SHARE" >"$DATA/fee-share.new"
+        mv "$DATA/fee-share.new" "$DATA/fee-share"
+        log "fee share: $out"
+    elif [ "$code" = 4 ]; then
+        [ "$out" = "$said_share" ] || log "fee share $FEE_SHARE not set yet: $out"
+    else
+        [ "$out" = "$said_share" ] || log "fee share $FEE_SHARE failed, trying again in $POLL s: $out"
+    fi
+    said_share=$out
+}
+
 # 8. Join, then claim and withdraw what is due, every LP2_POLL seconds.
 joined=
 said_claims=
@@ -340,6 +377,7 @@ while :; do
             log "not joined yet, trying again in $POLL s: $out"
         fi
     fi
+    set_fee_share
     if out=$(stake operator claim-due "$N" 2>&1); then
         [ "$out" = "$said_claims" ] || log "claims: $out"
         said_claims=$out

@@ -223,6 +223,19 @@ apply, and a stop drill, with every figure reconciled against the
 calculator; `demo/upgrade.py` describes each step. A run takes about four
 minutes; it uses the rewards demo's ports and Docker.
 
+`./dev demo fee-shares` deploys the full system from the contracts of the
+last commit before the holders' fee share (R-24), as git holds that commit,
+and gives it the fee share by `demo/public-run upgrade`, with every view of
+the old code reading the same across the apply. It runs no node: it signs
+and redeems tickets itself and starts each round. Then a node sets its
+share, a ticket is split as the shared examples split it, its holders
+withdraw their parts, a node with no stake has its pot released to its
+payout, and each refusal on the way is seen; the run is written as a
+ledger case that `./calculator/check` reproduces, and the explorer's fee
+figures are checked against it. `demo/feeshares.py` describes each step. A
+run takes about two minutes, with no Docker; it uses two local ports, the
+chain's and the explorer's.
+
 ## Run results
 
 Each ends with `DEMO PASSED` and exit 0 when every figure is equal and every

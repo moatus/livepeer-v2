@@ -16,6 +16,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import sys
 import time
 import urllib.error
@@ -38,10 +39,11 @@ CASES: dict = {}
 PARAMS: dict = {}
 
 
-def use(manifest_name: str) -> None:
-    """Read the stage's manifest and the shared examples it names."""
+def use(manifest_name: str, vectors: str | None = None) -> None:
+    """Read the stage's manifest and the shared examples it names, or the
+    examples file `vectors` (a path in the repository) instead."""
     MANIFEST.update(json.loads((ROOT / "deployments" / manifest_name).read_text()))
-    VECTORS.update(json.loads((ROOT / MANIFEST["vectors"]).read_text()))
+    VECTORS.update(json.loads((ROOT / (vectors or MANIFEST["vectors"])).read_text()))
     CASES.update({c["id"]: c for c in VECTORS["cases"]})
     PARAMS.update(VECTORS["parameters"])
 
@@ -157,6 +159,9 @@ def cleanup() -> None:
     for c in CONTAINERS:
         subprocess.run(["docker", "rm", "-f", c], capture_output=True)
     CONTAINERS.clear()
+    for d in CHECKOUTS:
+        shutil.rmtree(d, ignore_errors=True)
+    CHECKOUTS.clear()
 
 
 def sh(argv: list[str], cwd: Path | None = None, check: bool = True, env: dict | None = None) -> str:
@@ -757,11 +762,13 @@ def constructor_args(name: str, at: dict[str, str]) -> list:
 
 def creation_call(name: str, at: dict[str, str]) -> str:
     """The call a proxy runs in its code at its creation: the clock's
-    initialize, and the Broker's StakeLedger, where the deployment has one,
-    whose bonds divide the holders' pots (R-24); none for the others."""
+    initialize, and the Broker's StakeLedger, where the deployment has one
+    and the Broker's code takes it, whose bonds divide the holders' pots
+    (R-24); none for the others."""
     if name == "RoundClock":
         return calldata("initialize()")
-    if name == "Broker" and "StakeLedger" in at:
+    if name == "Broker" and "StakeLedger" in at and \
+            any(f.get("name") == "initializeFeeShares" for f in inspect(SOURCES["Broker"], "abi")):
         return calldata("initializeFeeShares(address)", at["StakeLedger"])
     return "0x"
 
@@ -805,10 +812,44 @@ def deploy_system(parts: list[str]) -> None:
             ADDR[n] = C[n]
 
 
+# The contracts deploy_system creates: this tree's, or while deploy_at runs,
+# those of the commit it names.
+CONTRACTS = ROOT / "contracts"
+CHECKOUTS: list[Path] = []   # the commits' contracts deploy_at checked out, removed at the end
+
+
+def deploy_at(commit: str, parts: list[str]) -> Path:
+    """`parts` deployed as deploy_system deploys them, from the contracts of
+    `commit`, a full commit hash: git writes that commit's contracts into a
+    folder outside the repository, where forge builds them, so the chain
+    runs the code a deployment of that commit runs, never code built from
+    this tree. Returns that commit's contracts folder, built, which the run
+    removes at its end."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise NotRun(f"{commit} is not a full commit hash")
+    where = Path(tempfile.mkdtemp(prefix="lp2-at-")).resolve()
+    CHECKOUTS.append(where)
+    if where.is_relative_to(ROOT):
+        raise NotRun("the temporary directory is inside the repository")
+    archive = subprocess.run(["git", "-C", str(ROOT), "archive", commit, "contracts/src", "contracts/interfaces",
+                              "contracts/foundry.toml"], capture_output=True)
+    if archive.returncode != 0:
+        raise NotRun(f"git has no commit {commit} here: {archive.stderr.decode().strip()[-200:]}")
+    subprocess.run(["tar", "-x", "-C", str(where)], input=archive.stdout, check=True)
+    global CONTRACTS
+    CONTRACTS = where / "contracts"
+    try:
+        sh(["forge", "build", "--root", str(CONTRACTS)])
+        deploy_system(parts)
+    finally:
+        CONTRACTS = ROOT / "contracts"
+    return where / "contracts"
+
+
 def inspect(source: str, field: str):
     """What the compiler says of `source` (a path in contracts/ and a
     contract's name): its abi, bytecode or storageLayout."""
-    out = sh(["forge", "inspect", "--root", str(ROOT / "contracts"), source, field, "--json"])
+    out = sh(["forge", "inspect", "--root", str(CONTRACTS), source, field, "--json"])
     return json.loads(out) if out.startswith(("{", "[", '"')) else out
 
 
@@ -868,7 +909,7 @@ CREATED: list[str] = []   # the hash of every contract creation, in order
 
 def forge_create(path: str, *args) -> str:
     signer = DEPLOYER_SIGNER or ["--private-key", KEY["deployer"]]
-    argv = ["forge", "create", "--root", str(ROOT / "contracts"), "--rpc-url", RPC,
+    argv = ["forge", "create", "--root", str(CONTRACTS), "--rpc-url", RPC,
             *signer, "--broadcast", path]
     if args:
         argv += ["--constructor-args", *map(str, args)]
@@ -1056,7 +1097,7 @@ def assemble(extra: list[dict] | None = None) -> tuple[list[dict], dict]:
     ordered = ledgercase.order(records)
     case_steps = ledgercase.steps(ordered)
     need = ledgercase.views_needed(case_steps)
-    return ordered, read_views(need, block_number(), case_steps)
+    return ordered, read_views(need, block_number(), case_steps, ordered)
 
 
 def set_rounds(records: list[dict]) -> None:
@@ -1091,7 +1132,7 @@ def round_batch(places: list[tuple[int, int | None]]) -> list[int]:
     return out
 
 
-def read_views(need: dict, block: int, case_steps: list[dict]) -> dict:
+def read_views(need: dict, block: int, case_steps: list[dict], ordered: list[dict] | None = None) -> dict:
     by_name = {v: k for k, v in NAMES.items()}
     a = by_name.__getitem__
     items = [(C["Broker"], "earmarkOf(address,address)", (a(p), ZERO)) for p in need["payers"]]
@@ -1111,7 +1152,31 @@ def read_views(need: dict, block: int, case_steps: list[dict]) -> dict:
              "need": need, "block": block}
     if need.get("lpt"):
         views.update(read_lpt_views(need, block, case_steps))
+    if "fee_pots" in need:
+        views.update(read_fee_views(need, block, ordered or []))
     return views
+
+
+def read_fee_views(need: dict, block: int, ordered: list[dict]) -> dict:
+    """Each fee pot as feePotOf gives it; what each holder withdrew and each
+    payout address was released, the sums of the Broker's FeesWithdrawn and
+    FeePotsReleased events; and the payout of the node each release step
+    names, at the step's block (R-24)."""
+    by_name = {v: k for k, v in NAMES.items()}
+    pots = dict(zip(need["fee_pots"], calls([(C["Broker"], "feePotOf(uint256,address)", (int(r), by_name[n]))
+                                             for r, n in need["fee_pots"]], block)))
+    withdrawn: dict[str, int] = {}
+    for lg in logs(C["Broker"], "FeesWithdrawn(address,address,uint256[],uint256)", block):
+        h = name("0x" + lg["topics"][1][-40:])
+        withdrawn[h] = withdrawn.get(h, 0) + int(lg["data"][2 + 64:2 + 128], 16)
+    released: dict[str, int] = {}
+    for lg in logs(C["Broker"], "FeePotsReleased(address,uint256[],uint256,address)", block):
+        p = name("0x" + lg["data"][2 + 128 + 24:2 + 192])
+        released[p] = released.get(p, 0) + int(lg["data"][2 + 64:2 + 128], 16)
+    at = {r["step"]: r["block"] for r in ordered}
+    payout_at = {step: name("0x" + f"{call(C['Registry'], 'payoutOf(address)', by_name[n], block=at[step]):040x}")
+                 for step, n in need["releases"]}
+    return {"fee_pots": pots, "fees_withdrawn": withdrawn, "released": released, "payout_at": payout_at}
 
 
 def read_lpt_views(need: dict, block: int, case_steps: list[dict]) -> dict:
@@ -1147,7 +1212,8 @@ ROW_NAMES = {"deposits_micro_usdc": "deposit", "earmarks_micro_usdc": "earmark",
              "released_micro_usdc": "released to", "network_micro_usdc": "network share held (networkHeld)",
              "fees_micro_usdc": "fees in round", "total_fees_micro_usdc": "all fees in round",
              "lpt_wei": "LPT of", "shares_wei": "shares", "minted_for_round_wei": "LPT minted for round",
-             "lpt_minted_wei": "all LPT minted (supply less genesis)"}
+             "lpt_minted_wei": "all LPT minted (supply less genesis)", "fee_pots_micro_usdc": "fee pot",
+             "fees_withdrawn_micro_usdc": "fees withdrawn by holder", "pots_released_micro_usdc": "fee pots released to"}
 FAILURES: list[str] = []
 
 
@@ -1167,6 +1233,8 @@ def label_of(path: tuple) -> str:
         return f"refused, {path[1]}"
     if path[0] == "fees_micro_usdc":
         return f"fees of {path[2]} in round {path[1]}"
+    if path[0] == "fee_pots_micro_usdc":
+        return f"fee pot of {path[2]} in round {path[1]}"
     if path[0] == "total_fees_micro_usdc":
         return f"all fees in round {path[1]}"
     if path[0] == "earmarks_micro_usdc":
@@ -1212,7 +1280,7 @@ def reconcile(title: str, extra: list[dict] | None = None, members: dict | None 
         got, want = flat_chain.get(path, "absent"), flat_calc.get(path, "absent")
         if path[0] in ("observed", "refused") and path[-1] == "steps":
             continue
-        if got == want and (got in ("0", "{}") and str(path[1]).startswith("J")):
+        if got == want and got in ("0", "{}") and len(path) > 1 and str(path[1]).startswith("J"):
             quiet += 1
             continue
         mark = "equal" if got == want else "DIFFERS"
@@ -1246,7 +1314,10 @@ def custody(title: str, case_steps: list[dict], calc: dict, block: int, w: int =
                             (C["MockUSDC"], "totalSupply()", ())], block)
     held = (sum(int(v) for v in calc["deposits_micro_usdc"].values())
             + sum(int(v) for e in calc["earmarks_micro_usdc"].values() for v in e.values())
-            + int(calc["network_micro_usdc"]))
+            + int(calc["network_micro_usdc"])
+            + sum(int(v) for p in calc.get("fee_pots_micro_usdc", {}).values() for v in p.values())
+            - sum(int(v) for v in calc.get("fees_withdrawn_micro_usdc", {}).values())
+            - sum(int(v) for v in calc.get("pots_released_micro_usdc", {}).values()))
     minted = sum(int(s["deposit_micro_usdc"]) + int(s["earmark_micro_usdc"]) for s in case_steps if s["action"] == "fund")
     if moved:
         broker += moved["spent_micro_usdc"]

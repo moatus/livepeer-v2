@@ -17,6 +17,9 @@
 //	lp2-stake [flags] claim NODE ROUND
 //	lp2-stake [flags] withdraw-parts NODE ROUND[,ROUND...]
 //	lp2-stake [flags] withdraw-validator-parts NODE ROUND[,ROUND...]
+//	lp2-stake [flags] set-fee-share NODE KEPT_MILLIONTHS
+//	lp2-stake [flags] withdraw-fees NODE ROUND[,ROUND...]
+//	lp2-stake [flags] release-fee-pots NODE ROUND[,ROUND...]
 //	lp2-stake [flags] mint-shares ROUND
 //	lp2-stake [flags] set-payout NODE PAYOUT
 //	lp2-stake [flags] set-operator NODE NEXT
@@ -35,6 +38,16 @@
 // replacing any proposal, and NEXT takes over only by its own
 // accept-operator; proposing the current key clears the proposal. A
 // rotation moves no bond and leaves the payout where it was.
+//
+// set-fee-share sets, as NODE's operator key, what NODE keeps of its USDC
+// half from the next round, in millionths; its holders get the rest
+// (R-24). It sends nothing and prints "done already" when that is already
+// the share from the next round. withdraw-fees withdraws the key's fee
+// parts of NODE's pots for the rounds listed; release-fee-pots pays the
+// pots of NODE's rounds with no stake to its payout, as anyone may. The
+// three need the Broker's code that shares a node's USDC half with its
+// holders: while the Broker's stakeLedger() does not answer with an
+// address, they print "not shared: ..." and exit 4, and nothing is sent.
 //
 // It asks the contract by a call first, at the newest block, and sends the
 // transaction only when the call would succeed. A refusal is printed as
@@ -57,7 +70,10 @@
 // reward delay in force for that round (Parameters' group 4, R-12, R-25)
 // and that is not yet claimed; it skips the rounds not yet claimable and
 // the expired ones. withdraw-due withdraws, as a holder at NODE, its parts
-// of NODE's claimed rounds not yet withdrawn, in one withdrawParts. Each
+// of NODE's claimed rounds not yet withdrawn, in one withdrawParts; then,
+// where the Broker shares fees, its fee parts of NODE's pots of rounds that
+// are over, not yet withdrawn, in one withdrawFees, and NODE's pots of
+// rounds over with no stake, not yet released, in one releaseFeePots. Each
 // reads the rounds from the one in --cursor-file, however old, or without
 // one from the current round less 861 (the most a round can stay
 // claimable: a reward delay of at most 840 and a window of 21), to the
@@ -75,7 +91,12 @@
 // transaction either has sent is mined: the chain id, the round, whether
 // NODE is registered, its operator key and proposed key, each one's test
 // LPT and ETH, HOLDER's bond staying at NODE and its bond counting for
-// NODE this round. It needs no keystore.
+// NODE this round, HOLDER's USDC, and whether the Broker shares fees
+// (shares_fees). Where it does, also NODE's fee share in force and the one
+// from the next round with the round it counts from (0 when none is
+// pending), NODE's fee pot of this round and of the last round, whether
+// the last round's pot was released, and HOLDER's part of it and whether
+// it was withdrawn. It needs no keystore.
 //
 // An error is printed as "lp2-stake <action>: <error>". A failure of the
 // RPC provider is told in fixed words with the provider's scheme and host,
@@ -139,6 +160,9 @@ func parse(words []string) (action, error) {
 		"claim":                    {"claims", "claim", "an"},
 		"withdraw-parts":           {"claims", "withdrawParts", "al"},
 		"withdraw-validator-parts": {"claims", "withdrawValidatorParts", "al"},
+		"set-fee-share":            {"broker", "setFeeShare", "an"},
+		"withdraw-fees":            {"broker", "withdrawFees", "al"},
+		"release-fee-pots":         {"broker", "releaseFeePots", "al"},
 		"mint-shares":              {"claims", "mintRoundShares", "n"},
 		"set-payout":               {"registry", "setPayout", "aa"},
 		"set-operator":             {"registry", "setOperator", "aa"},
@@ -205,7 +229,7 @@ func whole(w string) (*big.Int, error) {
 // config is the flags: where the chain and the contracts are.
 type config struct {
 	rpcURL, keystoreFile, passwordFile, cursorFile string
-	ledger, claims, registry, lpt, params          string
+	ledger, claims, registry, lpt, params, usdc    string
 	controller                                     string
 }
 
@@ -219,6 +243,7 @@ func main() {
 	flag.StringVar(&c.registry, "registry-address", "", "Registry, for a payout, an operator key, a registration or a join; found through --controller-address when not given")
 	flag.StringVar(&c.lpt, "lpt-address", "", "test LPT, for a bond's approval or a move of LPT")
 	flag.StringVar(&c.params, "parameters-address", "", "Parameters, for the reward delay in force for each round (claim-due, withdraw-due)")
+	flag.StringVar(&c.usdc, "usdc-address", "", "mock USDC, for HOLDER's USDC (state)")
 	flag.StringVar(&c.controller, "controller-address", "", "the Controller, which names the Registry, the round clock and the Broker")
 	flag.StringVar(&c.cursorFile, "cursor-file", "", "claim-due and withdraw-due: the file that keeps the first round not settled for good")
 	flag.Parse()
@@ -241,6 +266,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	refused, err := dispatch(ctx, a, c)
+	if errors.Is(err, errNotShared) {
+		os.Exit(4)
+	}
 	if err != nil {
 		fail(a.name, err, c.rpcURL)
 	}
@@ -287,7 +315,7 @@ var needs = map[string][]string{
 	"bond":         {"lpt"},
 	"approve":      {"ledger"},
 	"join":         {"registry"},
-	"state":        {"registry", "clock", "lpt", "ledger"},
+	"state":        {"registry", "clock", "lpt", "ledger", "broker", "usdc"},
 	"claim-due":    {"clock", "broker", "ledger", "claims", "params"},
 	"withdraw-due": {"clock", "broker", "ledger", "claims", "params"},
 }
@@ -296,9 +324,11 @@ var needs = map[string][]string{
 // flag, or for the Registry, the round clock and the Broker from the
 // Controller, by the names the node uses.
 func resolve(ctx context.Context, s *chain.Session, a action, c config) (map[string]common.Address, error) {
-	given := map[string]string{"ledger": c.ledger, "claims": c.claims, "registry": c.registry, "lpt": c.lpt, "params": c.params}
+	given := map[string]string{"ledger": c.ledger, "claims": c.claims, "registry": c.registry, "lpt": c.lpt, "params": c.params,
+		"usdc": c.usdc}
 	flags := map[string]string{"ledger": "stake-ledger-address", "claims": "claims-address", "registry": "registry-address",
-		"lpt": "lpt-address", "params": "parameters-address", "clock": "controller-address", "broker": "controller-address"}
+		"lpt": "lpt-address", "params": "parameters-address", "clock": "controller-address", "broker": "controller-address",
+		"usdc": "usdc-address"}
 	byController := map[string]string{"registry": "BondingManager", "clock": "RoundsManager", "broker": "TicketBroker"}
 	want := append([]string{}, needs[a.name]...)
 	if a.target != "" {
@@ -385,6 +415,21 @@ func run(ctx context.Context, s *chain.Session, a action, addrs map[string]commo
 			return false, nil
 		}
 	}
+	if a.target == "broker" {
+		if err := mustShareFees(ctx, s, target); err != nil {
+			return false, err
+		}
+	}
+	if a.name == "set-fee-share" {
+		share, err := s.Call(ctx, target, "feeShareOf", a.args[0])
+		if err != nil {
+			return false, err
+		}
+		if next := share[1].(*big.Int); next.Cmp(a.args[1].(*big.Int)) == 0 {
+			fmt.Printf("done already: %s's fee share is %s from the next round\n", a.args[0].(common.Address), next)
+			return false, nil
+		}
+	}
 	approved := false
 	if a.bond != nil {
 		may, err := s.Uint(ctx, addrs["lpt"], "allowance", s.From, target)
@@ -419,6 +464,12 @@ func run(ctx context.Context, s *chain.Session, a action, addrs map[string]commo
 	}
 	fmt.Printf("sent: %s by %s (block %d, tx %s)\n", a.name, s.From, r.BlockNumber, r.TxHash)
 	return false, nil
+}
+
+// line is one name=value line of state.
+type line struct {
+	name  string
+	value any
 }
 
 // state prints where node and holder stand, one name=value a line.
@@ -457,10 +508,7 @@ func state(ctx context.Context, s *chain.Session, addrs map[string]common.Addres
 		}
 		return b
 	}
-	lines := []struct {
-		name  string
-		value any
-	}{
+	lines := []line{
 		{"chain_id", id},
 		{"round", r},
 		{"registered", call(addrs["registry"], "isRegistered", node)[0]},
@@ -472,6 +520,26 @@ func state(ctx context.Context, s *chain.Session, addrs map[string]common.Addres
 		{"bond_now", call(addrs["ledger"], "bondAt", holder, node, r)[0]},
 		{"node_eth", eth(node)},
 		{"holder_eth", eth(holder)},
+		{"holder_usdc", call(addrs["usdc"], "balanceOf", holder)[0]},
+	}
+	shares, err := sharesFees(ctx, s, addrs["broker"], at)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("stakeLedger: %w", err))
+	}
+	lines = append(lines, line{"shares_fees", shares})
+	if shares {
+		share := call(addrs["broker"], "feeShareOf", node)
+		last := new(big.Int)
+		if r.Sign() > 0 {
+			last.Sub(r, big.NewInt(1))
+		}
+		lastPot := call(addrs["broker"], "feePotOf", last, node)
+		part := call(addrs["broker"], "feePartOf", holder, node, last)
+		lines = append(lines,
+			line{"fee_share", share[0]}, line{"fee_share_next", share[1]}, line{"fee_share_next_from", share[2]},
+			line{"fee_pot", call(addrs["broker"], "feePotOf", r, node)[0]},
+			line{"fee_pot_last", lastPot[0]}, line{"fee_pot_last_released", lastPot[1]},
+			line{"holder_fee_part_last", part[0]}, line{"holder_fee_part_last_withdrawn", part[1]})
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)

@@ -335,6 +335,12 @@ func (v served) nodeDoc(n common.Address) (doc *NodeDoc, known bool) {
 				named := all(v.names, *p, func(f *NamedFlow) *Named { return &f.Named })
 				doc.FeesByPayer = &named
 			}
+			if f := doc.Fees; f != nil {
+				named := *f
+				named.Holders = all(v.names, f.Holders, func(h *NamedAmount) *Named { return &h.Named })
+				named.Released = all(v.names, f.Released, func(h *NamedAmount) *Named { return &h.Named })
+				doc.Fees = &named
+			}
 		}
 		known = ok
 	} else {

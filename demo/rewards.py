@@ -107,7 +107,8 @@ def stake(who: str, fields: dict, *argv: str, want: str | None = None) -> dict:
     demo expects, or None for a step that takes effect."""
     done = subprocess.run([str(common.RUN / "bin" / "lp2-stake"), "--rpc-url", common.RPC, "--keystore-file", str(KEYS[who]),
                            "--keystore-password-file", str(common.RUN / "pw"), "--stake-ledger-address", C["StakeLedger"],
-                           "--claims-address", C["Claims"], "--registry-address", C["Registry"], "--lpt-address", C["TestLPT"], *argv],
+                           "--claims-address", C["Claims"], "--registry-address", C["Registry"], "--lpt-address", C["TestLPT"],
+                           *(["--controller-address", C["Controller"]] if "Controller" in C else []), *argv],
                           capture_output=True, text=True, pass_fds=common.KEEP_FDS)
     out = done.stdout.strip().splitlines()
     common.SENT.extend(common.sent_by(done.stdout))

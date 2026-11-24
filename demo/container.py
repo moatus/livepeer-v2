@@ -20,6 +20,10 @@ says it could not read it. Replaced by a file that is not a labels file
 before the container on public port 09000 starts, it is said, the copy
 kept stays, and the explorer names N from it with the labels file not read.
 
+Every container is given LP2_FEE_SHARE: H, N's operator key, sets N's fee
+share once through the kills, and as N's one holder withdraws its share of
+N's fees (R-24).
+
 Then the chain is read, and the run is written as a ledger case the
 calculator reproduces, against which the explorer's figures are checked.
 
@@ -42,7 +46,9 @@ import light
 import rewards
 import buyback as bb
 import ledgercase
-common.use("full-local.json")
+# The shared examples of the rulebook whose R-24 shares fees: the run's
+# case has the fee share's steps.
+common.use("full-local.json", vectors="vectors/october-main-text-v7.json")
 from common import *  # noqa: E402,F401,F403
 from common import PORT, C, ADDR, KEY, NAMES, BASE, MANIFEST, PARAMS, ROOT  # noqa: E402
 
@@ -50,6 +56,7 @@ IMAGE = f"lp2-node:demo-{BASE}"
 DATA = common.RUN / "container-data"
 DEPLOYMENT = common.RUN / "deployment.json"
 PUBLIC = f"http://127.0.0.1:{PORT['orch']}"
+FEE_SHARE = "500000"         # LP2_FEE_SHARE: N keeps half of its USDC half
 RUN_LIMIT = 20 * 60          # the most the demo waits for the first claim, in seconds
 FUNDED_WEI = 10**18          # what the demo sends N and H each
 STARTED: dict[str, int] = {}  # the block the chain was at when the container said it starts the node
@@ -130,7 +137,7 @@ def container_argv(name: str, hold: str | None, ports: tuple[str, ...], public: 
             "--add-host", "host.docker.internal:host-gateway",
             "-v", f"{data}:/data", "-v", f"{DEPLOYMENT}:/deployment.json:ro",
             "-e", "LP2_DEPLOYMENT=/deployment.json", "-e", f"LP2_RPC_URL={rpc}",
-            "-e", f"LP2_PUBLIC_URL={public}", "-e", "LP2_POLL=2"]
+            "-e", f"LP2_PUBLIC_URL={public}", "-e", "LP2_POLL=2", "-e", f"LP2_FEE_SHARE={FEE_SHARE}"]
     if "orch" in ports:
         argv += ["-p", f"127.0.0.1:{PORT['orch']}:{PORT['orch']}"]
     if "explorer" in ports:
@@ -217,6 +224,7 @@ def calls_of(t: dict) -> str:
 SIGNATURES = ["register()", "setOperator(address,address)", "acceptOperator(address)", "transfer(address,uint256)",
               "approve(address,uint256)", "bond(address,uint256)", "claim(address,uint256)",
               "withdrawParts(address,uint256[])", "fund(uint256,address,uint256)", "mint(address,uint256)",
+              "setFeeShare(address,uint256)", "withdrawFees(address,uint256[])", "releaseFeePots(address,uint256[])",
               "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"]
 CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
 
@@ -257,6 +265,13 @@ def steps_from_chain(all_txs: list[dict]) -> list[dict]:
             count = word(t["input"], 2)
             fields = {"action": "withdraw_parts", "holder": "H", "node": "N",
                       "rounds": [word(t["input"], 3 + i) for i in range(count)]}
+        elif who == "H" and f == "setFeeShare(address,uint256)":
+            fields = {"action": "set_fee_share", "caller": "H", "node": "N", "kept_millionths": word(t["input"], 1)}
+        elif who == "H" and f in ("withdrawFees(address,uint256[])", "releaseFeePots(address,uint256[])"):
+            count = word(t["input"], 2)
+            rounds = [word(t["input"], 3 + i) for i in range(count)]
+            fields = {"action": "withdraw_fees", "holder": "H", "node": "N", "rounds": rounds} \
+                if f.startswith("withdraw") else {"action": "release_fee_pots", "caller": "H", "node": "N", "rounds": rounds}
         elif who == "P" and f == "fund(uint256,address,uint256)":
             deposit, earmark = word(t["input"], 0), word(t["input"], 2)
             fields = {"action": "fund", "payer": "P", "deposit_micro_usdc": deposit}
@@ -547,8 +562,9 @@ def main() -> int:
     check("N's key after the node started: only the node's own redemptions, at the Broker",
           after, {(redeem, C["Broker"].lower())})
     h = kinds("H")
-    check("H: one acceptance, one approval, one bond", [h.count(k) for k in ("acceptOperator(address)", "approve(address,uint256)",
-                                                                            "bond(address,uint256)")], [1, 1, 1])
+    check("H: one acceptance, one approval, one bond, one fee share through the kills",
+          [h.count(k) for k in ("acceptOperator(address)", "approve(address,uint256)", "bond(address,uint256)",
+                                "setFeeShare(address,uint256)")], [1, 1, 1, 1])
     claims = claimed_rounds()
     check("the faucet granted N once", [r for r, _ in light.granted_by_faucet()].count("N"), 1)
     relays = sorted(x["round"] for x in light.relays().get("N", []))
@@ -590,6 +606,11 @@ def main() -> int:
           (True, ADDR["H"].lower()))
     withdrawn_parts = sum(part(r)[0] for r in claims if part(r)[1])
     rewards.side("H's parts withdrawn (the explorer shows N's, not H's)", withdrawn_parts, int(calc["lpt_wei"]["H"]), lpt)
+    set_events = [x for x in logs(C["Broker"], "FeeShareSet(address,uint256,uint256)")
+                  if int(x["topics"][1], 16) == int(ADDR["N"], 16)]
+    check("N's fee share set once, to LP2_FEE_SHARE, and H, N's one holder, withdrew a share of N's fees above zero",
+          (len(set_events), str(int(set_events[0]["data"][2:66], 16)) if set_events else None,
+           int(calc.get("fees_withdrawn_micro_usdc", {}).get("H", "0")) > 0), (1, FEE_SHARE, True))
     check("the explorer's page reloads itself and carries no script", ('http-equiv="refresh"' in page, "<script" in page), (True, False))
     return finish(started, f"the container registered, was granted, bonded, joined, was paid once a round and claimed and "
                            f"withdrew round {n}, through three kills, each step once; a second container refused")

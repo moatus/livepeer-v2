@@ -382,6 +382,7 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		}
 		slices.SortFunc(claims, func(a, b ClaimRow) int { return int(a.Round) - int(b.Round) })
 		doc.FeesByPayer, doc.FeesByRound, doc.Claims = &byPayer, &byRound, &claims
+		doc.Fees = nodeFees(t, n, now)
 		s.nodes[n] = doc
 		if !registered {
 			continue
@@ -394,7 +395,8 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 			all = flow(nil)
 		}
 		s.orchestrators = append(s.orchestrators, NodeRow{Named: Named{Address: n}, RegisteredRound: &reg, Stake: node.Stake, Cut: node.Cut,
-			ScoreNow: node.ScoreNow, FeesThisRound: feesOf(t, now, &n), Flow: all, Claims: len(claims), LPTPaid: newInt(paid)})
+			ScoreNow: node.ScoreNow, FeesThisRound: feesOf(t, now, &n), Flow: all, Claims: len(claims), LPTPaid: newInt(paid),
+			FeeShareKept: doc.Fees.Kept})
 	}
 	if s.orchestrators == nil {
 		s.orchestrators = []NodeRow{}
@@ -427,6 +429,31 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	}
 	s.unavailable = r.list
 	return s, nil
+}
+
+// nodeFees is the holders' share of node's USDC half in round now, from
+// the index: each pot by round and each holder and payout address by
+// address.
+func nodeFees(t *index.Totals, node common.Address, now uint64) *NodeFees {
+	kept, next, from := t.ShareAt(node, now)
+	f := &NodeFees{Kept: newInt(kept), Pots: []FeePot{}, Holders: []NamedAmount{}, Released: []NamedAmount{}}
+	if next != nil {
+		f.Next, f.NextFrom = newInt(next), &from
+	}
+	for r, pot := range t.FeePots[node] {
+		f.Pots = append(f.Pots, FeePot{Round: r, Pot: newInt(pot)})
+	}
+	slices.SortFunc(f.Pots, func(a, b FeePot) int { return int(a.Round) - int(b.Round) })
+	byAddress := func(m map[common.Address]*big.Int) []NamedAmount {
+		out := []NamedAmount{}
+		for a, v := range m {
+			out = append(out, NamedAmount{Named: Named{Address: a}, Amount: newInt(v)})
+		}
+		slices.SortFunc(out, func(a, b NamedAmount) int { return a.Address.Cmp(b.Address) })
+		return out
+	}
+	f.Holders, f.Released = byAddress(t.FeesOut[node]), byAddress(t.Released[node])
+	return f
 }
 
 // flow is the index's sums as figures; none is zero.

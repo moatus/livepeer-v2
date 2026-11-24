@@ -333,7 +333,8 @@ func (ix *Index) Watched() []common.Address {
 // comes from any executor watched.
 func emitters(c Contracts) map[string]common.Address {
 	return map[string]common.Address{"NodeRegistered": c.Registry, "Funded": c.Broker, "Released": c.Broker,
-		"FeeSettled": c.Broker, "Claimed": c.Claims, "RoundStarted": c.Clock, "Announced": c.Parameters,
+		"FeeSettled": c.Broker, "FeeShared": c.Broker, "FeeShareSet": c.Broker, "FeesWithdrawn": c.Broker,
+		"FeePotsReleased": c.Broker, "Claimed": c.Claims, "RoundStarted": c.Clock, "Announced": c.Parameters,
 		"Withdrawn": c.Parameters}
 }
 

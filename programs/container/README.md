@@ -148,6 +148,8 @@ and the container carries on.
 | Fees count | in the round the node redeems the ticket, about 40 blocks after it |
 | The first claim | 7 rounds after the first round with fees, about 70 to 90 minutes |
 | Each withdrawal of H's part | within `LP2_POLL` seconds of the claim |
+| With `LP2_FEE_SHARE`, the share | sent at the first check after the node starts; it counts from the next round |
+| H's share of N's fees | withdrawn within `LP2_POLL` seconds of the round's end, and a pot of a round with no stake released to the payout address |
 
 So the first claim comes about one and a half to two hours after the keys
 are funded. Every step asks the chain first and does only what is not
@@ -275,6 +277,7 @@ operator.
 | `LP2_POLL` | Seconds between checks, 30 unless set |
 | `LP2_EXPLORER_LISTEN` | Where the explorer listens inside the container, `0.0.0.0:8080` unless set |
 | `LP2_LABELS` | Optional: names for accounts, which the explorer shows, as a URL or a path. Read at each start and kept in `/data/labels.kept.json`; if it cannot be read, or is not a labels file, the kept copy stays, the explorer shows the labels it had, and its pages say the labels file could not be read. The log names only a URL's scheme and host. It holds `{"scenario": "…" or null, "accounts": {"0x…": {"name": "…", "simulated": true or false}}}`; a scenario shows on every page, and `simulated` marks an account that stands in for real use |
+| `LP2_FEE_SHARE` | Optional: what the node keeps of its USDC half, in millionths, from 0 to 1000000; its holders get the rest, in proportion to their bonds (R-24). Set once, by the operator key, and it counts from the round after; kept in `/data/fee-share`, so a restart never sends it again. Without it the container never sets a share, and the node keeps its whole half |
 | `LP2_TEST_HOLD` | For tests only: `approved`, `started` or `claimed` stops the run after that step, so a test can kill it there |
 
 ## Try it on a local chain

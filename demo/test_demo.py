@@ -39,6 +39,9 @@ MANIFEST3 = json.loads((ROOT / "deployments" / "rewards-local.json").read_text()
 VECTORS3 = json.loads((ROOT / MANIFEST3["vectors"]).read_text())
 LEDGER3 = [c for c in VECTORS3["cases"] if c["kind"] == "ledger"]
 VALIDATORS3 = [c for c in VECTORS3["cases"] if c["kind"] == "validators"]
+VECTORS7 = json.loads((ROOT / "vectors" / "october-main-text-v7.json").read_text())
+FEE_LEDGER7 = [c for c in VECTORS7["cases"] if c["kind"] == "ledger"
+               and any(s["action"] in ledgercase.FEE_ACTIONS for s in c["inputs"]["steps"])]
 PAY3 = [c for c in VECTORS3["cases"] if c["kind"] == "validator-pay"]
 
 
@@ -125,6 +128,10 @@ def records_and_views(case):
         records.append(r)
     wallet = {k: int(v) for k, v in exp["paid_micro_usdc"].items()}
     wallet.update({k: int(v) for k, v in exp["released_micro_usdc"].items()})
+    for key in ("fees_withdrawn_micro_usdc", "pots_released_micro_usdc"):  # what the chain's balances add
+        for k, v in exp.get(key, {}).items():
+            if k in wallet:
+                wallet[k] += int(v)
     views = {"deposit": {k: int(v) for k, v in exp["deposits_micro_usdc"].items()},
              "earmark": {(p, n): int(v) for p, ns in exp["earmarks_micro_usdc"].items() for n, v in ns.items()},
              "wallet": wallet, "network": int(exp["network_micro_usdc"]),
@@ -135,6 +142,17 @@ def records_and_views(case):
                       "shares": {r: (int(v["validators_wei"]), int(v["treasury_wei"])) for r, v in exp["shares_wei"].items()},
                       "minted_for_round": {r: int(v) for r, v in exp["minted_for_round_wei"].items()},
                       "lpt_minted": int(exp["lpt_minted_wei"])})
+    if "fee_pots_micro_usdc" in exp:
+        payout, payout_at = {}, {}
+        for s in case["inputs"]["steps"]:
+            if s["action"] == "set_payout" and s["step"] not in refused:
+                payout[s["node"]] = s["payout"]
+            if s["action"] == "release_fee_pots":
+                payout_at[s["step"]] = payout.get(s["node"], s["node"])
+        views.update({"fee_pots": {(r, n): int(v) for r, ns in exp["fee_pots_micro_usdc"].items() for n, v in ns.items()},
+                      "fees_withdrawn": {k: int(v) for k, v in exp["fees_withdrawn_micro_usdc"].items()},
+                      "released": {k: int(v) for k, v in exp["pots_released_micro_usdc"].items()},
+                      "payout_at": payout_at})
     return records, views
 
 
@@ -145,6 +163,18 @@ class CaseWriter(unittest.TestCase):
         self.assertEqual(len(LEDGER3), 18)
         self.assertEqual([c for c in LEDGER3 if c["id"] in {d["id"] for d in LEDGER}], LEDGER)
         for frozen in LEDGER3:
+            with self.subTest(case=frozen["id"]):
+                records, views = records_and_views(frozen)
+                ordered = ledgercase.order(records)
+                need = ledgercase.views_needed(ledgercase.steps(ordered))
+                written = ledgercase.case(frozen["id"], ordered, need, views, frozen["inputs"].get("members"))
+                self.assertEqual(json.dumps(written, sort_keys=True), json.dumps(frozen, sort_keys=True))
+
+    def test_every_fee_share_ledger_case_is_written_back_exactly(self):
+        # v7's three ledger cases with fee-share steps state the fee pots,
+        # each holder's withdrawals and each payout's releases.
+        self.assertEqual(sorted(c["id"] for c in FEE_LEDGER7), ["ledger-fee-no-stake", "ledger-fee-refusals", "ledger-fee-share"])
+        for frozen in FEE_LEDGER7:
             with self.subTest(case=frozen["id"]):
                 records, views = records_and_views(frozen)
                 ordered = ledgercase.order(records)
@@ -1399,6 +1429,103 @@ class ContainerPorts(unittest.TestCase):
         for explorer in ("0.0.0.0:abc", "0.0.0.0:", "0.0.0.0:0", "0.0.0.0:70000"):
             self.refused("http://h:9000", explorer, "which is not a port number from 1 to 65535")
         self.refused("http://h:9000", "8080", "is not an address and port")
+
+
+class ContainerFeeShare(unittest.TestCase):
+    """programs/container/entrypoint sets LP2_FEE_SHARE once and never sends
+    it again: it runs to its checks with stand-ins for lp2-stake, the
+    explorer, the responder and the node, which log what they are asked,
+    and is killed and started again on the same data folder. Until the
+    Broker shares fees (lp2-stake exits 4) it asks again at each check."""
+
+    STAKE = textwrap.dedent("""\
+        #!/bin/sh
+        ks=
+        while [ $# -gt 0 ]; do
+            case $1 in --keystore-file) ks=$2; shift 2 ;; --*) shift 2 ;; *) break ;; esac
+        done
+        echo "$*" >>"$FAKE_DIR/asked"
+        case $1 in
+        new-key) n=$(($(cat "$FAKE_DIR/keys" 2>/dev/null || echo 0) + 1)); echo $n >"$FAKE_DIR/keys"
+            printf '{"address":"%040d"}' $n >"$ks" ;;
+        state) printf 'chain_id=474747\nround=5\nregistered=true\noperator=0x%s\nproposed=0x%040d\nnode_lpt=0\n' \
+                "$(jq -r .address "$FAKE_DATA/keys/operator.json")" 0
+            printf 'holder_lpt=0\nstaying=1\nbond_now=1\nnode_eth=1\nholder_eth=1\nholder_usdc=0\nshares_fees=true\n' ;;
+        set-fee-share) if [ -e "$FAKE_DIR/not-shared" ]; then echo "not shared: nothing sent"; exit 4; fi
+            echo "sent: set-fee-share" ;;
+        *) echo "nothing due" ;;
+        esac
+        """)
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        bin_ = self.dir / "bin"
+        bin_.mkdir()
+        progs = {"lp2-stake": self.STAKE, "curl": "#!/bin/sh\necho '[{\"runners\":[{\"app\":\"light\"}]}]'\n"}
+        for p in ("lp2-explorer", "lp2-responder", "livepeer-orchestrator"):
+            progs[p] = "#!/bin/sh\nexec sleep 600\n"
+        for p, text in progs.items():
+            (bin_ / p).write_text(text)
+            (bin_ / p).chmod(0o755)
+        self.data = self.dir / "data"
+        self.data.mkdir()
+        deployment = {"testnet": "t", "chain_id": 474747, "first_block": 1, "sender_url": "http://127.0.0.1:1",
+                      "contracts": {k: "0x" + "0" * 39 + str(i) for i, k in enumerate(common.OPERATOR_CONTRACTS)},
+                      "node": {"job_price_usd": "0.001", "price_unit": "request", "wei_per_usd": "1000000",
+                               "ticket_face_value": "1001", "ticket_win_prob": "1"}}
+        (self.dir / "deployment.json").write_text(json.dumps(deployment))
+
+    def sent(self) -> list[str]:
+        asked = self.dir / "asked"
+        return [x for x in asked.read_text().splitlines() if x.startswith("set-fee-share")] if asked.exists() else []
+
+    def run_until(self, share: str | None, checks: int) -> None:
+        """The entrypoint, run until it has made `checks` checks, then killed."""
+        env = {"PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}", "LP2_DATA": str(self.data), "LP2_POLL": "0.1",
+               "LP2_DEPLOYMENT": str(self.dir / "deployment.json"), "LP2_RPC_URL": "http://127.0.0.1:1",
+               "LP2_PUBLIC_URL": f"http://127.0.0.1:{free_port()}", "FAKE_DIR": str(self.dir), "FAKE_DATA": str(self.data)}
+        if share is not None:
+            env["LP2_FEE_SHARE"] = share
+        asked = self.dir / "asked"
+        count = lambda: asked.read_text().count("withdraw-due") if asked.exists() else 0  # noqa: E731
+        start = count()
+        p = subprocess.Popen(["sh", str(ROOT / "programs" / "container" / "entrypoint")], env=env, start_new_session=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            end = time.time() + 30
+            while count() < start + checks and p.poll() is None and time.time() < end:
+                time.sleep(0.05)
+        finally:
+            os.killpg(p.pid, signal.SIGKILL)
+            out = p.communicate(timeout=10)[0].decode()
+        self.assertGreaterEqual(count(), start + checks, out)
+
+    def test_the_share_is_sent_once_and_never_again(self):
+        self.run_until(None, 2)
+        self.assertEqual(self.sent(), [], "a share sent with no LP2_FEE_SHARE")
+        (self.dir / "not-shared").touch()   # the Broker before the fee share: asked again at each check
+        self.run_until("500000", 3)
+        self.assertGreaterEqual(len(self.sent()), 3)
+        self.assertFalse((self.data / "fee-share").exists())
+        (self.dir / "not-shared").unlink()
+        (self.dir / "asked").unlink()
+        self.run_until("500000", 3)
+        self.assertEqual(self.sent(), [f"set-fee-share 0x{0:038d}01 500000"])
+        self.run_until("0500000", 3)   # restarted, the same share however written: not sent again
+        self.assertEqual(len(self.sent()), 1)
+        self.run_until("200000", 3)    # another share: sent once
+        self.assertEqual(self.sent()[1:], [f"set-fee-share 0x{0:038d}01 200000"])
+
+    def test_a_share_out_of_range_stops_the_container(self):
+        for share in ("1000001", "-1", "half", "5e5"):
+            env = {"PATH": os.environ["PATH"], "LP2_DATA": "/nonexistent", "LP2_DEPLOYMENT": "/nonexistent",
+                   "LP2_RPC_URL": "http://127.0.0.1:1", "LP2_PUBLIC_URL": "http://h:9000", "LP2_FEE_SHARE": share}
+            done = subprocess.run(["sh", str(ROOT / "programs" / "container" / "entrypoint")], env=env,
+                                  capture_output=True, text=True, timeout=30)
+            with self.subTest(share=share):
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("is not what the node keeps of its USDC half", done.stdout + done.stderr)
 
 
 class UpgradeGates(unittest.TestCase):

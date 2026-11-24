@@ -26,6 +26,13 @@
                           granted, bonds, joins, is paid, and claims and
                           withdraws, through three kills; the run as a
                           ledger case the calculator reproduces
+  ./dev demo fee-shares   a system deployed from the code before the
+                          holders' fee share takes it by an upgrade,
+                          every view the same across the apply; a node's
+                          share, its holders' withdrawals and a stakeless
+                          node's release, each refusal seen; no node, so
+                          no docker; the walk as a ledger case the
+                          calculator reproduces
 
 Exit 0 every figure equal and every behaviour seen; 1 a figure differed or
 a behaviour was missing; 2 the demo could not run (a tool, a download or a
@@ -40,7 +47,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 parser = argparse.ArgumentParser(prog="./dev demo", description=__doc__.splitlines()[0])
-parser.add_argument("demo_name", nargs="?", choices=("payments", "rewards", "full", "buyback", "light", "container", "upgrade"), default="rewards",
+parser.add_argument("demo_name", nargs="?", choices=("payments", "rewards", "full", "buyback", "light", "container", "upgrade",
+                                                         "fee-shares"), default="rewards",
                     help="which demo to run (default rewards)")
 demo_name = parser.parse_args().demo_name
 if demo_name == "payments":
@@ -55,6 +63,8 @@ elif demo_name == "container":
     import container as demo
 elif demo_name == "upgrade":
     import upgrade as demo
+elif demo_name == "fee-shares":
+    import feeshares as demo
 else:
     import rewards as demo
 import common  # noqa: E402

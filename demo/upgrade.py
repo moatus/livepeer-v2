@@ -200,8 +200,9 @@ def code_in_force(name: str) -> str:
 
 # --- every view, at two blocks ------------------------------------------------------
 
-def view_calls() -> list[tuple[str, str, list]]:
-    """Every view function of the contracts VIEWED, from the built ABIs, with
+def view_calls(out_dir: Path | None = None) -> list[tuple[str, str, list]]:
+    """Every view function of the contracts VIEWED, from the ABIs built in
+    `out_dir` (this tree's contracts/out unless given), with
     every argument filled from the run: each account and contract (and
     address 0), each round and parameter group, each ticket and the
     Controller's names; both ERC-1967 slots of each proxy and the code at
@@ -215,7 +216,7 @@ def view_calls() -> list[tuple[str, str, list]]:
     values = {"address": accounts, "bytes32": hashes}
     out = []
     for name in VIEWED:
-        abi = json.loads((c.ROOT / "contracts" / "out" / f"{name}.sol" / f"{name}.json").read_text())["abi"]
+        abi = json.loads(((out_dir or c.ROOT / "contracts" / "out") / f"{name}.sol" / f"{name}.json").read_text())["abi"]
         for f in abi:
             if f["type"] != "function" or f["stateMutability"] not in ("view", "pure"):
                 continue
@@ -246,8 +247,8 @@ def read_all(items: list[tuple[str, str, list]], block: int) -> list:
     return [a.get("result", ("refused", (a.get("error") or {}).get("data"))) for a in got]
 
 
-def compare_at_apply(block: int) -> None:
-    items = view_calls()
+def compare_at_apply(block: int, out_dir: Path | None = None) -> None:
+    items = view_calls(out_dir)
     before, after = read_all(items, block - 1), read_all(items, block)
     differ = [label for (label, _, _), a, b in zip(items, before, after) if a != b]
     refused = sum(1 for a in before if isinstance(a, tuple))

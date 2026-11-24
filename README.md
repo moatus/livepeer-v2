@@ -57,8 +57,8 @@ local chain with keys it makes itself and never touches a public chain.
 
 | Path | Holds |
 |---|---|
-| `rulebook/` | The rules, each citing the litepaper's page. `october-main-text-v6.md` is current |
-| `vectors/` | The worked cases: 104 of them, with the exact numbers the rules must produce |
+| `rulebook/` | The rules, each citing the litepaper's page. `october-main-text-v7.md` is current |
+| `vectors/` | The worked cases: 114 of them, with the exact numbers the rules must produce |
 | `calculator/` | An independent calculator in plain Python. It computes every worked case from the rulebook alone |
 | `contracts/` | The contracts and their tests (Solidity 0.8.30, Foundry). `interfaces/` is each contract's public shape |
 | `programs/` | What runs beside the node, in Go (table below) |
@@ -77,7 +77,7 @@ calculator.
 |---|---|
 | `lp2-keeper` | Starts each round, and buys and burns when a buy would succeed |
 | `lp2-fund` | Puts a payer's mock USDC into its deposit and earmarks |
-| `lp2-stake` | A holder's or a node's staking and reward actions: bond, claim, withdraw, rotate the operator key |
+| `lp2-stake` | A holder's or a node's staking and reward actions: bond, claim, withdraw, rotate the operator key, set the fee share and withdraw a holder's share of the fees |
 | `lp2-params` | Announces, withdraws and shows a parameter change, as the authority |
 | `lp2-sender` | Sends a paid request each round to every node that joins |
 | `lp2-faucet` | Grants each registered node test LPT, once |
@@ -99,6 +99,7 @@ Each program's header comment says how to run it.
 | `./dev demo light` | The standing services: a node joins and is paid each round with nobody acting |
 | `./dev demo container` | The operator container, killed and restarted where a restart must be safe |
 | `./dev demo upgrade` | A contract's code replaced on a running system |
+| `./dev demo fee-shares` | The holders' share of a node's fees arriving as an upgrade of a system deployed from the code before it, with no node |
 
 Each ends with `DEMO PASSED`, `DEMO FAILED` naming what differed, or
 `DEMO NOT RUN` naming what was missing. [`demo/README.md`](demo/README.md)

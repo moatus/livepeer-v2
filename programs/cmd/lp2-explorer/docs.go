@@ -120,6 +120,8 @@ type NodeRow struct {
 	Flow
 	Claims  int  `json:"claims"`
 	LPTPaid *Int `json:"lpt_paid_wei"`
+	// FeeShareKept is what the node keeps of its USDC half this round.
+	FeeShareKept *Int `json:"fee_share_kept_millionths"`
 }
 
 // OrchestratorsDoc is /orchestrators.json.
@@ -140,6 +142,32 @@ type NodeDoc struct {
 	FeesByPayer *[]NamedFlow `json:"fees_by_payer"`
 	FeesByRound *[]RoundFlow `json:"fees_by_round"`
 	Claims      *[]ClaimRow  `json:"claims"`
+	Fees        *NodeFees    `json:"fee_share"`
+}
+
+// NodeFees is the holders' share of the node's USDC half (R-24), from the
+// Broker's events: the share in force this round and one counting from a
+// later round, each round's pot, what each holder withdrew from the pots,
+// and what the pots of rounds with no stake paid each payout address.
+type NodeFees struct {
+	Kept     *Int          `json:"kept_millionths"`
+	Next     *Int          `json:"next_kept_millionths"`
+	NextFrom *uint64       `json:"next_from_round"`
+	Pots     []FeePot      `json:"pots"`
+	Holders  []NamedAmount `json:"withdrawn_by_holder"`
+	Released []NamedAmount `json:"released_to_payout"`
+}
+
+// FeePot is everything added to the node's pot of a round.
+type FeePot struct {
+	Round uint64 `json:"round"`
+	Pot   *Int   `json:"pot_usdc_micro"`
+}
+
+// NamedAmount is an amount of USDC paid to an address.
+type NamedAmount struct {
+	Named
+	Amount *Int `json:"usdc_micro"`
 }
 
 // Node is the node shown.

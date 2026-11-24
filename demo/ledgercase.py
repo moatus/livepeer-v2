@@ -33,6 +33,9 @@ def order(records: list[dict]) -> list[dict]:
 # examples: "a case with an LPT step").
 LPT_ACTIONS = {"grant_lpt", "bond", "unbond", "transfer", "unbond_transfer", "rebond", "withdraw_unbonded",
                "set_cut", "claim", "withdraw_parts", "withdraw_validator_parts", "mint_shares", "observe_stake"}
+# The steps that make a case state its fee-share figures (rulebook v7, the
+# shared examples: R-24's fee pots, withdrawals and releases).
+FEE_ACTIONS = {"set_fee_share", "withdraw_fees", "release_fee_pots"}
 # The addresses that hold LPT a case states whatever its steps name.
 LPT_HOLDERS = ("Claims", "StakeLedger", "Treasury")
 
@@ -58,13 +61,21 @@ def views_needed(case_steps: list[dict]) -> dict:
     payout address named, the fee record of each round and node a redeem
     step names, and that round's total. With an LPT step, also the LPT of
     every node, payout, holder, caller and recipient named, and of Claims,
-    StakeLedger and the treasury."""
+    StakeLedger and the treasury. With a fee-share step, also each node's
+    fee pot for every round and node of a redeem step, what every holder a
+    withdraw_fees step names has withdrawn, and the steps that release fee
+    pots, each with its node, whose payout when the step ran the chain
+    gives."""
     payers = sorted({s["payer"] for s in case_steps if "payer" in s})
     wallets = sorted({n for s in case_steps for n in _nodes(s)} | {s["payout"] for s in case_steps if "payout" in s})
     earmarks = sorted({(s["payer"], s["node"]) for s in case_steps if s["action"] == "fund" and "node" in s})
     fees = sorted({(s["round"], s["node"]) for s in case_steps if s["action"] == "redeem"},
                   key=lambda rn: (int(rn[0]), rn[1]))
     need = {"payers": payers, "wallets": wallets, "earmarks": earmarks, "fees": fees, "lpt": None}
+    if any(s["action"] in FEE_ACTIONS for s in case_steps):
+        need["fee_pots"] = fees
+        need["fee_holders"] = sorted({s["holder"] for s in case_steps if s["action"] == "withdraw_fees"})
+        need["releases"] = [(s["step"], s["node"]) for s in case_steps if s["action"] == "release_fee_pots"]
     if any(s["action"] in LPT_ACTIONS for s in case_steps):
         named = set(wallets)
         named |= {s[k] for s in case_steps for k in ("holder", "caller") if k in s}
@@ -82,7 +93,13 @@ def expected(ordered: list[dict], need: dict, views: dict) -> dict:
     to it, since the demo mints a payer exactly what it funds. With an LPT
     step, also `lpt[name]`, `shares[round]` (the validator and treasury
     amounts minted for the round), `minted_for_round[round]` and
-    `lpt_minted`. An observe step's record holds what it was shown.
+    `lpt_minted`. With a fee-share step, also `fee_pots[(round, node)]`,
+    `fees_withdrawn[holder]` and `released[payout]`, each holder's and
+    each payout's total as the Broker's events give it, and
+    `payout_at[step]`, the payout of the node a release step names when it
+    ran. What a node or payout address holds less what it withdrew and was
+    released is what redemptions paid it. An observe step's record holds
+    what it was shown.
     """
     earmarks = {p: {} for p in need["payers"]}
     for p, n in need["earmarks"]:
@@ -90,17 +107,35 @@ def expected(ordered: list[dict], need: dict, views: dict) -> dict:
     fees: dict = {}
     for r, n in need["fees"]:
         fees.setdefault(r, {})[n] = str(views["fees"][(r, n)])
+    shared = fee_figures(need, views) if "fee_pots" in need else {}
+    taken = {}
+    for key in ("fees_withdrawn_micro_usdc", "pots_released_micro_usdc"):
+        for w, v in shared.get(key, {}).items():
+            taken[w] = taken.get(w, 0) + int(v)
     return {
         "deposits_micro_usdc": {p: str(views["deposit"][p]) for p in need["payers"]},
         "earmarks_micro_usdc": earmarks,
-        "paid_micro_usdc": {w: str(views["wallet"][w]) for w in need["wallets"]},
+        "paid_micro_usdc": {w: str(views["wallet"][w] - taken.get(w, 0)) for w in need["wallets"]},
         "released_micro_usdc": {p: str(views["wallet"][p]) for p in need["payers"]},
         "network_micro_usdc": str(views["network"]),
         "fees_micro_usdc": fees,
         "total_fees_micro_usdc": {r: str(views["total_fees"][r]) for r in fees},
+        **shared,
         **(lpt_figures(need, views) if need.get("lpt") else {}),
         "observed": [observed(r) for r in ordered if r["fields"]["action"] in ("observe", "observe_stake")],
         "refused": [{"step": r["step"], "code": r["code"]} for r in ordered if r.get("code")],
+    }
+
+
+def fee_figures(need: dict, views: dict) -> dict:
+    pots: dict = {}
+    for r, n in need["fee_pots"]:
+        pots.setdefault(r, {})[n] = str(views["fee_pots"][(r, n)])
+    payouts = sorted({views["payout_at"][step] for step, _ in need["releases"]})
+    return {
+        "fee_pots_micro_usdc": pots,
+        "fees_withdrawn_micro_usdc": {h: str(views["fees_withdrawn"].get(h, 0)) for h in need["fee_holders"]},
+        "pots_released_micro_usdc": {p: str(views["released"].get(p, 0)) for p in payouts},
     }
 
 

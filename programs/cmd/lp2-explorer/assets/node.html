@@ -23,7 +23,21 @@
 {{range $n.Rounds}}<tr><td>{{.Round}}</td><td class="n">{{$.USDC .Fees}}</td><td class="n">{{$.LPT .Stake}}</td><td>{{$.State .}}</td><td class="n">{{$.RoundScore . $n.ScoreNow}}</td><td class="n">{{if claimed .}}{{$.LPT .Paid}}{{end}}</td><td class="n">{{if claimed .}}{{$.LPT .Pot}}{{end}}</td><td class="n">{{if claimed .}}{{$.LPT .Part}}{{end}}</td><td>{{if claimed .}}{{$.Yes .PartWithdrawn}}{{end}}</td></tr>
 {{else}}<tr><td colspan="9" class="empty">{{$.Missing}}</td></tr>
 {{end}}</table></div></section>
-<section><div class="head"><h2>Fees by payer</h2><p>What each payer's tickets paid the node, and how it was split.</p></div>
+{{with $.Doc.Fees}}<section><div class="head"><h2>Holders' share of the fees</h2><p>Of the node's half of each ticket, the node keeps its fee share and the rest goes into the round's pot, which its holders withdraw by their bonds at the round's start; the pot of a round with no stake is released to the payout address. From the Broker's events.</p></div>
+<div class="card"><dl class="facts">
+<dt>Fee share kept this round</dt><dd>{{$.Cut .Kept}}</dd>
+<dt>From a later round</dt><dd>{{if .Next}}{{$.Cut .Next}} from round {{$.Num .NextFrom}}{{else}}none set{{end}}</dd>
+</dl></div>
+<div class="card"><table><tr><th>Round</th><th class="n">Pot</th></tr>
+{{range .Pots}}<tr><td>{{.Round}}</td><td class="n">{{$.USDC .Pot}}</td></tr>
+{{else}}<tr><td colspan="2" class="empty">None yet</td></tr>
+{{end}}</table></div>
+<div class="card"><table><tr><th>Holder</th><th class="n">USDC withdrawn</th></tr>
+{{range .Holders}}<tr><td>{{template "who" .Named}}</td><td class="n">{{$.USDC .Amount}}</td></tr>
+{{else}}<tr><td colspan="2" class="empty">None yet</td></tr>
+{{end}}{{range .Released}}<tr><td>{{template "who" .Named}} (payout, released)</td><td class="n">{{$.USDC .Amount}}</td></tr>
+{{end}}</table></div></section>
+{{end}}<section><div class="head"><h2>Fees by payer</h2><p>What each payer's tickets paid the node, and how it was split.</p></div>
 <div class="card"><table><tr><th>Payer</th><th class="n">Fees</th><th class="n">Node amount</th><th class="n">Network amount</th></tr>
 {{if $.Read}}{{range $.ByPayer}}<tr class="link"><td><a href="/apps/{{.Address.Hex}}">{{template "who" .Named}}</a></td><td class="n">{{$.USDC .Fees}}</td><td class="n">{{$.USDC .Node}}</td><td class="n">{{$.USDC .Network}}</td></tr>
 {{else}}<tr><td colspan="4" class="empty">None yet</td></tr>

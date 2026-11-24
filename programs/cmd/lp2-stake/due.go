@@ -206,6 +206,7 @@ func due(ctx context.Context, s *chain.Session, a map[string]common.Address, nod
 		}
 		return nil
 	}
+	refused := false
 	if len(p.withdraw) > 0 {
 		var list []*big.Int
 		for _, n := range p.withdraw {
@@ -217,16 +218,21 @@ func due(ctx context.Context, s *chain.Session, a map[string]common.Address, nod
 		}
 		if code != "" {
 			fmt.Printf("refused: %s at block %d (withdraw-parts of rounds %v by %s)\n", code, block, p.withdraw, s.From)
-			return nil
+			refused = true
+		} else {
+			r, err := s.Send(ctx, a["claims"], "withdrawParts", node, list)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("sent: withdraw-parts of rounds %v by %s (block %d, tx %s)\n", p.withdraw, s.From, r.BlockNumber, r.TxHash)
 		}
-		r, err := s.Send(ctx, a["claims"], "withdrawParts", node, list)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("sent: withdraw-parts of rounds %v by %s (block %d, tx %s)\n", p.withdraw, s.From, r.BlockNumber, r.TxHash)
 	}
-	if cursorFile != "" {
-		return writeCursor(cursorFile, p.next)
+	next, err := dueFees(ctx, s, a["broker"], node, now, rounds)
+	if err != nil {
+		return err
+	}
+	if cursorFile != "" && !refused {
+		return writeCursor(cursorFile, min(p.next, next))
 	}
 	return nil
 }
