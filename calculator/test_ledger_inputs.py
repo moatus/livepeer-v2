@@ -28,6 +28,31 @@ class LedgerInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'fee-split input keys'):
             calculate('fee-split', inputs, Parameters.from_strings(document['parameters']), {})
 
+    def test_refused_redemptions_list_zero_fee_pots(self):
+        document = json.loads((Path(__file__).resolve().parent.parent /
+                               'vectors/october-main-text-v7.json').read_text())
+        for case in document['cases']:
+            if case['id'] not in ('ledger-expired', 'ledger-unregistered'):
+                continue
+            with self.subTest(case=case['id']):
+                inputs = copy.deepcopy(case['inputs'])
+                last = inputs['steps'][-1]
+                inputs['steps'].append(dict(
+                    step=str(int(last['step']) + 1), round=last['round'],
+                    action='set_fee_share', node=last['node'],
+                    kept_millionths=document['parameters']['default_fee_share_millionths']))
+                result = ledger(inputs, Parameters.from_strings(document['parameters']))
+                expected = {r: {n: 0 for n in nodes}
+                            for r, nodes in case['expected']['fees_micro_usdc'].items()}
+                self.assertEqual(result['fee_pots_micro_usdc'], expected)
+
+    def test_release_requires_registered_node(self):
+        document = json.loads((Path(__file__).resolve().parent.parent /
+                               'vectors/october-main-text-v7.json').read_text())
+        case = next(c for c in document['cases'] if c['id'] == 'ledger-fee-no-stake')
+        step = next(s for s in case['inputs']['steps'] if s['action'] == 'release_fee_pots')
+        self.reject({'steps': [copy.deepcopy(step)]}, 'release requires a registered node')
+
     def test_round_decreases(self):
         inputs = copy.deepcopy(self.inputs)
         inputs['steps'][1]['round'] = '1'

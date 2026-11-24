@@ -334,6 +334,12 @@ def reward(parameters: Parameters, cap: int, node: Node,
             // (MILLION * denominator * MILLION))
 
 
+def fee_kept_and_pot(half, kept_millionths):
+    """R-24: floor the kept amount; its remainder belongs to the pot."""
+    kept = half * kept_millionths // MILLION
+    return kept, half - kept
+
+
 def fee_split(inputs, parameters):
     """R-03/R-24: split the gross fee, then the node half and holder pot."""
     if set(inputs) != {"gross_micro_usdc", "kept_millionths", "bonds_wei"}:
@@ -344,8 +350,7 @@ def fee_split(inputs, parameters):
         raise ValueError("CUT_OUT_OF_RANGE")
     bonds = {h: integer(b) for h, b in inputs["bonds_wei"].items()}
     node = gross * parameters.node_cut_millionths // MILLION
-    payout = node * kept // MILLION
-    pot = node - payout
+    payout, pot = fee_kept_and_pot(node, kept)
     stake = sum(bonds.values())
     parts = {h: pot * b // stake if b else 0 for h, b in bonds.items()}
     released = pot if not stake else 0
@@ -542,7 +547,8 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
     observed, refused = [], []
     network = 0
     fee_enabled = any(s["action"] in ("set_fee_share", "withdraw_fees", "release_fee_pots") for s in steps)
-    fee_shares, fee_snapshots, fee_pots = {}, {}, {}
+    fee_shares, fee_snapshots = {}, {}
+    fee_pots = {r: dict(nodes) for r, nodes in fees.items()}
     fee_drawn, pot_released = set(), set()
     withdrawn = {s["holder"]: 0 for s in steps if s["action"] == "withdraw_fees"}
     releases = {}
@@ -596,6 +602,8 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
             rounds = [integer(r) for r in s["rounds"]]
             releasing = action == "release_fee_pots"
             if releasing:
+                if node not in payouts:
+                    raise ValueError(f"ledger input error at step {s['step']}: release requires a registered node")
                 releases.setdefault(payouts[node], 0)
             stakes = {r: sum(b for (h, n), b in lpt.snapshots.get(r, {}).items() if n == node) for r in rounds}
             eligible = [r for r in rounds if not releasing or stakes[r] == 0]
@@ -677,10 +685,9 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
                 debit(payer, node, gross - from_deposit)
                 # R-03: the fee cut in force in the round the redemption runs in.
                 cut = gross * settings.values_at(1, round_number)[0] // MILLION
-                kept = cut * fee_snapshots[round_number].get(node, parameters.default_fee_share_millionths) // MILLION
-                if fee_enabled:
-                    pots = fee_pots.setdefault(s["round"], {})
-                    pots[node] = pots.get(node, 0) + cut - kept
+                kept, pot = fee_kept_and_pot(
+                    cut, fee_snapshots[round_number].get(node, parameters.default_fee_share_millionths))
+                fee_pots[s["round"]][node] += pot
                 paid[payouts[node]] += kept
                 network += gross - cut
                 fees[s["round"]][node] += gross
