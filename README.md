@@ -100,6 +100,7 @@ Each program's header comment says how to run it.
 | `./dev demo container` | The operator container, killed and restarted where a restart must be safe |
 | `./dev demo upgrade` | A contract's code replaced on a running system |
 | `./dev demo fee-shares` | The holders' share of a node's fees arriving as an upgrade of a system deployed from the code before it, with no node |
+| `./dev demo buyback-split` | What a buy does not burn paid out to the treasury, the validators and the nodes, arriving as three upgrades of a system deployed from the code before it, with no node |
 
 Each ends with `DEMO PASSED`, `DEMO FAILED` naming what differed, or
 `DEMO NOT RUN` naming what was missing. [`demo/README.md`](demo/README.md)

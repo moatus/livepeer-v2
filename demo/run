@@ -33,6 +33,15 @@
                           node's release, each refusal seen; no node, so
                           no docker; the walk as a ledger case the
                           calculator reproduces
+  ./dev demo buyback-split
+                          a system deployed from the code before the
+                          split takes it by upgrading Claims, the Buyback
+                          and Parameters, every view the same across each
+                          apply; buys burn, pay the treasury and hand
+                          Claims the rest, claims and share mints pay it
+                          out and the keeper's closing burns burn what is
+                          left; no node, so no docker; the walk as a
+                          ledger case the calculator reproduces
 
 Exit 0 every figure equal and every behaviour seen; 1 a figure differed or
 a behaviour was missing; 2 the demo could not run (a tool, a download or a
@@ -48,7 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 parser = argparse.ArgumentParser(prog="./dev demo", description=__doc__.splitlines()[0])
 parser.add_argument("demo_name", nargs="?", choices=("payments", "rewards", "full", "buyback", "light", "container", "upgrade",
-                                                         "fee-shares"), default="rewards",
+                                                         "fee-shares", "buyback-split"), default="rewards",
                     help="which demo to run (default rewards)")
 demo_name = parser.parse_args().demo_name
 if demo_name == "payments":
@@ -65,6 +74,8 @@ elif demo_name == "upgrade":
     import upgrade as demo
 elif demo_name == "fee-shares":
     import feeshares as demo
+elif demo_name == "buyback-split":
+    import buybacksplit as demo
 else:
     import rewards as demo
 import common  # noqa: E402

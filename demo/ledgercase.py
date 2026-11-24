@@ -32,7 +32,11 @@ def order(records: list[dict]) -> list[dict]:
 # The steps that make a case state its LPT figures (rulebook v2, the shared
 # examples: "a case with an LPT step").
 LPT_ACTIONS = {"grant_lpt", "bond", "unbond", "transfer", "unbond_transfer", "rebond", "withdraw_unbonded",
-               "set_cut", "claim", "withdraw_parts", "withdraw_validator_parts", "mint_shares", "observe_stake"}
+               "set_cut", "claim", "withdraw_parts", "withdraw_validator_parts", "mint_shares", "observe_stake",
+               "buy", "burn_unpaid"}
+# The steps that make a case state what was bought and not burned, and the
+# token's supply (rulebook v8, the shared examples: R-28).
+BOUGHT_ACTIONS = {"buy", "burn_unpaid"}
 # The steps that make a case state its fee-share figures (rulebook v7, the
 # shared examples: R-24's fee pots, withdrawals and releases).
 FEE_ACTIONS = {"set_fee_share", "withdraw_fees", "release_fee_pots"}
@@ -65,7 +69,8 @@ def views_needed(case_steps: list[dict]) -> dict:
     fee pot for every round and node of a redeem step, what every holder a
     withdraw_fees step names has withdrawn, and the steps that release fee
     pots, each with its node, whose payout when the step ran the chain
-    gives."""
+    gives. With a buy or closing burn step, also what was bought in each
+    round of a buy step, and the token's supply."""
     payers = sorted({s["payer"] for s in case_steps if "payer" in s})
     wallets = sorted({n for s in case_steps for n in _nodes(s)} | {s["payout"] for s in case_steps if "payout" in s})
     earmarks = sorted({(s["payer"], s["node"]) for s in case_steps if s["action"] == "fund" and "node" in s})
@@ -81,6 +86,8 @@ def views_needed(case_steps: list[dict]) -> dict:
         named |= {s[k] for s in case_steps for k in ("holder", "caller") if k in s}
         named |= {s["to"] for s in case_steps if s["action"] == "grant_lpt"}
         need["lpt"] = sorted(named) + list(LPT_HOLDERS)
+    if any(s["action"] in BOUGHT_ACTIONS for s in case_steps):
+        need["bought"] = sorted({s["round"] for s in case_steps if s["action"] == "buy"}, key=int)
     return need
 
 
@@ -97,7 +104,9 @@ def expected(ordered: list[dict], need: dict, views: dict) -> dict:
     `fees_withdrawn[holder]` and `released[payout]`, each holder's and
     each payout's total as the Broker's events give it, and
     `payout_at[step]`, the payout of the node a release step names when it
-    ran. What a node or payout address holds less what it withdrew and was
+    ran. With a buy or closing burn step, also `bought[round]`, the round's
+    (N(R), V(R), paid(R), burned) as Claims' boughtOf gives them, and
+    `lpt_supply`, the token's supply. What a node or payout address holds less what it withdrew and was
     released is what redemptions paid it. An observe step's record holds
     what it was shown.
     """
@@ -122,6 +131,7 @@ def expected(ordered: list[dict], need: dict, views: dict) -> dict:
         "total_fees_micro_usdc": {r: str(views["total_fees"][r]) for r in fees},
         **shared,
         **(lpt_figures(need, views) if need.get("lpt") else {}),
+        **(bought_figures(need, views) if "bought" in need else {}),
         "observed": [observed(r) for r in ordered if r["fields"]["action"] in ("observe", "observe_stake")],
         "refused": [{"step": r["step"], "code": r["code"]} for r in ordered if r.get("code")],
     }
@@ -150,19 +160,37 @@ def lpt_figures(need: dict, views: dict) -> dict:
     }
 
 
+def bought_figures(need: dict, views: dict) -> dict:
+    return {
+        "bought_wei": {r: {"nodes_wei": str(views["bought"][r][0]), "validators_wei": str(views["bought"][r][1]),
+                           "paid_wei": str(views["bought"][r][2]), "burned": bool(views["bought"][r][3])}
+                       for r in need["bought"]},
+        "lpt_supply_wei": str(views["lpt_supply"]),
+    }
+
+
 def observed(r: dict) -> dict:
     if r["fields"]["action"] == "observe_stake":
         return {"step": r["step"], "stake_wei": str(r["shown"][0]), "total_stake_wei": str(r["shown"][1])}
     return {"step": r["step"], "deposit_micro_usdc": str(r["shown"][0]), "claimable_micro_usdc": str(r["shown"][1])}
 
 
-def case(case_id: str, ordered: list[dict], need: dict, views: dict, members: dict | None = None) -> dict:
+def case(case_id: str, ordered: list[dict], need: dict, views: dict, members: dict | None = None,
+         authority: str | None = None, lpt_supply: int | None = None) -> dict:
     """`members`, earning round to its validator members, is given only when
     some round has any (rulebook v2: a round the case does not name has
-    none)."""
+    none). `authority`, Parameters' authority, is given when a step
+    announces (rulebook v6), and `lpt_supply`, the token's genesis supply,
+    when a step buys (rulebook v8)."""
     inputs = {"steps": steps(ordered)}
     if members:
         inputs = {"members": {str(r): list(m) for r, m in sorted(members.items(), key=lambda kv: int(kv[0]))}, **inputs}
+    if any(r["fields"]["action"] == "buy" for r in ordered):
+        if lpt_supply is None:
+            raise ValueError("a case with a buy step gives the token's genesis supply")
+        inputs = {"lpt_supply_wei": str(lpt_supply), **inputs}
+    if authority:
+        inputs = {"authority": authority, **inputs}
     return {"id": case_id, "kind": "ledger", "inputs": inputs, "expected": expected(ordered, need, views)}
 
 

@@ -262,7 +262,9 @@ chain. It needs no Docker and no model. It starts these services:
 - N's node, the unmodified orchestrator, serving `lp2-responder`, the
   light responder, in place of the model;
 - `lp2-keeper`, given Parameters' address. It starts each round, mints
-  each ended round's shares, and buys and pokes at the executor in force.
+  each ended round's shares, makes each round's closing burn once its
+  claim window has closed (R-28), and buys and pokes at the executor in
+  force.
   So it follows an executor that G moves by announcement, with no
   restart;
 - `lp2-validators` for V, from a script `serve` writes. In it, V votes the
@@ -508,12 +510,37 @@ stop; StakeLedger, Claims, Scores and the Buyback under the LPT stop;
 Parameters, Registry and RoundClock only under both). After the apply it
 checks that the proxy runs the new code, `Upgrades` is still its admin and
 every address and the Controller's names are unchanged, and writes the
-manifest, whole, to a temporary file it renames over the old one. A
+manifest, whole, to a temporary file it renames over the old one. Apply the
+Broker's code when no ticket redemption is in flight: a redemption the node
+estimated before the apply and that is mined after it reverts and is lost,
+since the node adds no margin to its gas estimate. A
 command stopped at any point and started again sends no second
 announcement and no second apply: at worst it deploys the new code a
 second time, which costs gas only. The notice is 7 rounds: about 70
 minutes on Arbitrum Sepolia and 6 minutes on a local chain mining a block
 a second.
+
+A deployment of the code from before R-28 takes the payout of what a buy
+does not burn by three upgrades, made in this order, Claims, then the
+Buyback, then Parameters, so that no split can be announced before the code
+that pays it is in force:
+
+```sh
+demo/public-run upgrade Claims contracts/src/money/Claims.sol:Claims
+demo/public-run upgrade Buyback contracts/src/money/Buyback.sol:Buyback \
+    --call 'initializeClaims(address)' <Claims' address>
+demo/public-run upgrade Parameters contracts/src/authority/Parameters.sol:Parameters
+```
+
+Each changes no figure: the burn share stays 1,000,000 and both cuts 0
+until G announces a split (`lp2-params announce buyback-cuts BURN TREASURY
+VALIDATORS`), which counts from seven rounds later. Then each buy burns its
+burn share, sends the treasury its cut, and hands the rest to Claims, which
+pays it through the validators' share mint and the nodes' claims, and burns
+what the claims did not pay once each round's window has closed. A keeper
+on this code makes those closing burns; an older one leaves them to anyone,
+since they never expire. `./dev demo buyback-split` runs these three
+upgrades on a local chain, from the code before R-28.
 
 `stop SIDE` sets the USDC stop (the Broker's payments), the LPT stop
 (bonding, claims, withdrawals of parts and the buy) or both, in force from

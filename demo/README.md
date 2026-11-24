@@ -236,6 +236,21 @@ figures are checked against it. `demo/feeshares.py` describes each step. A
 run takes about two minutes, with no Docker; it uses two local ports, the
 chain's and the explorer's.
 
+`./dev demo buyback-split` deploys the full system from the contracts of
+the last commit before a buy's unburned LPT was paid out (R-28), as git
+holds that commit, and replaces Claims, the Buyback and Parameters by
+`demo/public-run upgrade`, in that order, with every view of the old code
+reading the same across each apply. It runs no node: it signs and redeems
+tickets itself, starts each round and moves the chain's time. Then G
+lowers the burn share; each buy burns its share, pays the treasury its cut
+and hands Claims the rest, the share mints and the node's claims pay it
+out, and `lp2-keeper` burns what the claims did not pay once each window
+has closed. The run is written as a ledger case, and its buys that burned
+all they got as a buyback case, which `./calculator/check` reproduces; it
+ends with each round's node slice, what was paid and what was burned.
+`demo/buybacksplit.py` describes each step. A run takes about four
+minutes, with no Docker; it uses one local port, the chain's.
+
 ## Run results
 
 Each ends with `DEMO PASSED` and exit 0 when every figure is equal and every

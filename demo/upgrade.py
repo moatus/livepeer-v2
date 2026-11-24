@@ -202,14 +202,15 @@ def code_in_force(name: str) -> str:
 
 # --- every view, at two blocks ------------------------------------------------------
 
-def view_calls(out_dir: Path | None = None) -> list[tuple[str, str, list]]:
-    """Every view function of the contracts VIEWED, from the ABIs built in
+def view_calls(out_dir: Path | None = None, applied: str = "Broker",
+               viewed: tuple[str, ...] = VIEWED) -> list[tuple[str, str, list]]:
+    """Every view function of the contracts `viewed`, from the ABIs built in
     `out_dir` (this tree's contracts/out unless given), with
     every argument filled from the run: each account and contract (and
     address 0), each round and parameter group, each ticket and the
     Controller's names; both ERC-1967 slots of each proxy and the code at
     every address, each proxy's first code (common.IMPL) too. Left out, as the apply must change them: Upgrades'
-    pending for the Broker, and the Broker's implementation slot."""
+    pending for the contract `applied`, and its implementation slot."""
     accounts = sorted({a.lower() for a in (*ADDR.values(), *C.values())} | {c.ZERO})
     numbers = list(range(max(c.current_round() + 2, 12)))
     ids = [c.sh(["cast", "keccak", n]) for n in ("BondingManager", "RoundsManager", "TicketBroker")]
@@ -217,7 +218,7 @@ def view_calls(out_dir: Path | None = None) -> list[tuple[str, str, list]]:
                     set(ids) | {"0x" + "0" * 64})
     values = {"address": accounts, "bytes32": hashes}
     out = []
-    for name in VIEWED:
+    for name in viewed:
         abi = json.loads(((out_dir or c.ROOT / "contracts" / "out") / f"{name}.sol" / f"{name}.json").read_text())["abi"]
         for f in abi:
             if f["type"] != "function" or f["stateMutability"] not in ("view", "pure"):
@@ -231,7 +232,7 @@ def view_calls(out_dir: Path | None = None) -> list[tuple[str, str, list]]:
                     raise c.Failed(f"{name}.{signature}: no values for a {t} argument")
                 combos = [k + [v] for k in combos for v in vs]
             for args in combos:
-                if name == "Upgrades" and f["name"] == "pending" and args[0] == C["Broker"].lower():
+                if name == "Upgrades" and f["name"] == "pending" and args[0] == C[applied].lower():
                     continue
                 out.append((f"{name}.{f['name']}({', '.join(map(str, args))})", "eth_call",
                             [{"to": C[name], "data": c.calldata(signature, *args)}]))
@@ -239,27 +240,28 @@ def view_calls(out_dir: Path | None = None) -> list[tuple[str, str, list]]:
         out.append((f"code at {name}", "eth_getCode", [address]))
         if name in c.UPGRADEABLE:
             out.append((f"{name}'s admin slot", "eth_getStorageAt", [address, c.ADMIN_SLOT]))
-            if name != "Broker":
+            if name != applied:
                 out.append((f"{name}'s implementation slot", "eth_getStorageAt", [address, c.IMPLEMENTATION_SLOT]))
     for name, address in c.IMPL.items():
         out.append((f"code at {name}'s first code", "eth_getCode", [address]))
     return out
 
 
-def missing_reads(items: list[tuple[str, str, list]]) -> list[str]:
+def missing_reads(items: list[tuple[str, str, list]], applied: str = "Broker",
+                  viewed: tuple[str, ...] = VIEWED) -> list[str]:
     """What the comparison must read and `items` does not: a view of each
-    contract VIEWED, every balance and the supply of mock USDC and test LPT,
-    the code at every address and at each proxy's first code, and each
-    proxy's slots (the Broker's implementation slot, which the apply
-    changes, left out)."""
+    contract `viewed`, every balance and the supply of mock USDC and test
+    LPT, the code at every address and at each proxy's first code, and each
+    proxy's slots (the implementation slot of the contract `applied`, which
+    the apply changes, left out)."""
     labels = {label.split("(")[0] for label, _, _ in items} | {label for label, _, _ in items}
     accounts = sorted({a.lower() for a in (*ADDR.values(), *C.values())} | {c.ZERO})
-    want = [f"{n}." for n in VIEWED]
+    want = [f"{n}." for n in viewed]
     want += [f"{t}.balanceOf({a})" for t in ("MockUSDC", "TestLPT") for a in accounts]
     want += [f"{t}.totalSupply" for t in ("MockUSDC", "TestLPT")]
     want += [f"code at {n}" for n in C] + [f"code at {n}'s first code" for n in c.IMPL]
     want += [f"{n}'s admin slot" for n in C if n in c.UPGRADEABLE]
-    want += [f"{n}'s implementation slot" for n in C if n in c.UPGRADEABLE and n != "Broker"]
+    want += [f"{n}'s implementation slot" for n in C if n in c.UPGRADEABLE and n != applied]
     return [w for w in want if not (w in labels or (w.endswith(".") and any(x.startswith(w) for x in labels)))]
 
 
@@ -268,15 +270,18 @@ def read_all(items: list[tuple[str, str, list]], block: int) -> list:
     return [a.get("result", ("refused", (a.get("error") or {}).get("data"))) for a in got]
 
 
-def compare_at_apply(block: int, out_dir: Path | None = None) -> None:
-    items = view_calls(out_dir)
+def compare_at_apply(block: int, out_dir: Path | None = None, applied: str = "Broker",
+                     viewed: tuple[str, ...] = VIEWED) -> None:
+    """Every read of view_calls the same at the block before the apply of
+    `applied`'s new code and at the apply's block."""
+    items = view_calls(out_dir, applied, viewed)
     c.check("the reads cover every view, balance and supply, every address's code and each proxy's slots",
-            missing_reads(items), [])
+            missing_reads(items, applied, viewed), [])
     before, after = read_all(items, block - 1), read_all(items, block)
     differ = [label for (label, _, _), a, b in zip(items, before, after) if a != b]
     refused = sum(1 for a in before if isinstance(a, tuple))
     functions = len({label.split("(")[0] for label, m, _ in items if m == "eth_call"})
-    c.say(f"  {len(items):,} reads: {functions} view functions of {len(VIEWED)} contracts over every account, round, "
+    c.say(f"  {len(items):,} reads: {functions} view functions of {len(viewed)} contracts over every account, round, "
           f"group and ticket, both slots of each proxy and the code at every address and each proxy's first code "
           f"({refused:,} of them refusals, "
           "compared as their bytes)")

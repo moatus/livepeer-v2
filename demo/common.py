@@ -1162,6 +1162,9 @@ def read_views(need: dict, block: int, case_steps: list[dict], ordered: list[dic
              "need": need, "block": block}
     if need.get("lpt"):
         views.update(read_lpt_views(need, block, case_steps))
+    if "bought" in need:
+        views["bought"] = {r: tuple(words(C["Claims"], "boughtOf(uint256)", int(r), block=block)) for r in need["bought"]}
+        views["lpt_supply"] = call(C["TestLPT"], "totalSupply()", block=block)
     if "fee_pots" in need:
         views.update(read_fee_views(need, block, ordered or []))
     return views
@@ -1189,33 +1192,64 @@ def read_fee_views(need: dict, block: int, ordered: list[dict]) -> dict:
     return {"fee_pots": pots, "fees_withdrawn": withdrawn, "released": released, "payout_at": payout_at}
 
 
+# What a buy and a closing burn log, and the data word of what each burned.
+BOUGHT = "Bought(uint256,uint256,uint256,uint256,uint256,uint256,uint256)"   # burned: word 3
+UNPAID_BURNED = "UnpaidBurned(uint256,uint256)"   # amount: word 0
+CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"   # paid: word 2
+ROUND_SHARES = "RoundSharesMinted(uint256,uint256,uint256)"
+
+
+def burned_by(block: int) -> int:
+    """All the LPT the deployment's Buyback burned at its buys and Claims
+    at its closing burns, up to `block` (R-16, R-28)."""
+    found = [(lg, 3) for lg in logs(C["Buyback"], BOUGHT, block)] + [(lg, 0) for lg in logs(C["Claims"], UNPAID_BURNED, block)]
+    return sum(int(lg["data"][2 + 64 * w:66 + 64 * w], 16) for lg, w in found)
+
+
 def read_lpt_views(need: dict, block: int, case_steps: list[dict]) -> dict:
     """Test LPT held by each name; each round's two share amounts as minted
-    (RoundSharesMinted); what each claim minted (entitlementOf), which with
-    the shares is what was minted for each earning round; and all LPT
-    minted, the token's supply less its genesis supply."""
+    (RoundSharesMinted); what each claim minted (its Claimed event, which
+    states the emission alone where a claim also pays what was bought),
+    which with the shares is what was minted for each earning round; and
+    all LPT minted: the token's supply less its genesis supply, plus, in a
+    case with a buy or closing burn step, what those burned."""
     by_name = {v: k for k, v in NAMES.items()}
     lpt_held = dict(zip(need["lpt"], calls([(C["TestLPT"], "balanceOf(address)", (by_name[n],)) for n in need["lpt"]], block)))
     shares = {}
     for log in logs(C["Claims"], "RoundSharesMinted(uint256,uint256,uint256)", block):
         d = log["data"][2:]
         shares[int(log["topics"][1], 16)] = (int(d[0:64], 16), int(d[64:128], 16))
-    claimed = sorted({(int(s["earned_round"]), s["node"]) for s in case_steps if s["action"] == "claim"})
-    paid = [words(C["Claims"], "entitlementOf(address,uint256)", by_name[n], r, block=block)[1] for r, n in claimed]
+    claimed = {(int(s["earned_round"]), s["node"]) for s in case_steps if s["action"] == "claim"}
     minted: dict[int, int] = {}
-    for (r, _), p in zip(claimed, paid):
-        minted[r] = minted.get(r, 0) + p
+    for lg in logs(C["Claims"], CLAIMED, block):
+        r = int(lg["topics"][2], 16)
+        if (r, name("0x" + lg["topics"][1][-40:])) in claimed:
+            minted[r] = minted.get(r, 0) + int(lg["data"][2 + 128:2 + 192], 16)
     for r, (v, t) in shares.items():
         minted[r] = minted.get(r, 0) + v + t
     supply = call(C["TestLPT"], "totalSupply()", block=block)
+    burned = burned_by(block) if any(s["action"] in ledgercase.BOUGHT_ACTIONS for s in case_steps) else 0
     return {"lpt": lpt_held, "shares": shares, "minted_for_round": {r: v for r, v in minted.items() if v > 0},
-            "lpt_minted": supply - int(MANIFEST["lpt"]["genesis_supply_wei"])}
+            "lpt_minted": supply - int(MANIFEST["lpt"]["genesis_supply_wei"]) + burned}
+
+
+# A run's case inputs beside its steps and members: Parameters' authority,
+# where a step announces, and the token's genesis supply, where one buys
+# (`authority`, `lpt_supply_wei`, as ledgercase.case writes them).
+CASE_INPUTS: dict = {}
 
 
 def calculator(case_steps: list[dict], members: dict | None = None) -> dict:
+    """The calculator's figures for the run's steps, under the rulebook the
+    run's shared examples name: from v8 on, a buy's LPT is paid out as R-28
+    says, as ./calculator/check reads that profile."""
+    import dataclasses
     from reference import Parameters, calculate
-    inputs = {"steps": case_steps, **({"members": members} if members else {})}
-    return ledgercase.strings(calculate("ledger", inputs, Parameters.from_strings(PARAMS), {}))
+    inputs = {"steps": case_steps, **({"members": members} if members else {}), **CASE_INPUTS}
+    parameters = Parameters.from_strings(PARAMS)
+    if int(VECTORS["profile"].rsplit("-v", 1)[1]) >= 8:
+        parameters = dataclasses.replace(parameters, bought_rewards=True)
+    return ledgercase.strings(calculate("ledger", inputs, parameters, {}))
 
 
 ROW_NAMES = {"deposits_micro_usdc": "deposit", "earmarks_micro_usdc": "earmark", "paid_micro_usdc": "wallet",
@@ -1223,7 +1257,8 @@ ROW_NAMES = {"deposits_micro_usdc": "deposit", "earmarks_micro_usdc": "earmark",
              "fees_micro_usdc": "fees in round", "total_fees_micro_usdc": "all fees in round",
              "lpt_wei": "LPT of", "shares_wei": "shares", "minted_for_round_wei": "LPT minted for round",
              "lpt_minted_wei": "all LPT minted (supply less genesis)", "fee_pots_micro_usdc": "fee pot",
-             "fees_withdrawn_micro_usdc": "fees withdrawn by holder", "pots_released_micro_usdc": "fee pots released to"}
+             "fees_withdrawn_micro_usdc": "fees withdrawn by holder", "pots_released_micro_usdc": "fee pots released to",
+             "bought_wei": "bought", "lpt_supply_wei": "LPT supply"}
 FAILURES: list[str] = []
 
 
@@ -1249,7 +1284,10 @@ def label_of(path: tuple) -> str:
         return f"all fees in round {path[1]}"
     if path[0] == "earmarks_micro_usdc":
         return f"earmark of {path[1]} for {path[2]}" if len(path) > 2 else f"earmarks of {path[1]}"
-    if path[0] in ("network_micro_usdc", "lpt_minted_wei"):
+    if path[0] == "bought_wei":
+        return f"round {path[1]} bought: " + {"nodes_wei": "N(R), the nodes'", "validators_wei": "V(R), the validators'",
+                                             "paid_wei": "paid(R), paid by claims", "burned": "closing burn run"}[path[2]]
+    if path[0] in ("network_micro_usdc", "lpt_minted_wei", "lpt_supply_wei"):
         return ROW_NAMES[path[0]]
     if path[0] == "shares_wei":
         return f"round {path[1]} {'validator' if path[2].startswith('validators') else 'treasury'} amount"
@@ -1257,7 +1295,7 @@ def label_of(path: tuple) -> str:
 
 
 def is_lpt(path: tuple) -> bool:
-    return path[0] in ("lpt_wei", "shares_wei", "minted_for_round_wei", "lpt_minted_wei") or \
+    return path[0] in ("lpt_wei", "shares_wei", "minted_for_round_wei", "lpt_minted_wei", "bought_wei", "lpt_supply_wei") or \
         (path[0] == "observed" and path[-1].endswith("stake_wei"))
 
 
@@ -1273,11 +1311,11 @@ def reconcile(title: str, extra: list[dict] | None = None, members: dict | None 
     (`seeded_micro_usdc`). The first two are added back to the chain's
     network share and LPT minted before they are compared, and the third is
     counted with what the demo minted; a buyback case reconciles the buys
-    themselves."""
+    themselves. A run whose buys are ledger steps gives only the seed."""
     ordered, views = assemble(extra)
     if moved:
-        views["network"] += moved["spent_micro_usdc"]
-        views["lpt_minted"] += moved["burned_wei"]
+        views["network"] += moved.get("spent_micro_usdc", 0)
+        views["lpt_minted"] += moved.get("burned_wei", 0)
     case_steps = ledgercase.steps(ordered)
     chain = ledgercase.expected(ordered, views["need"], views)
     calc = calculator(case_steps, members)
@@ -1301,7 +1339,7 @@ def reconcile(title: str, extra: list[dict] | None = None, members: dict | None 
             FAILURES.append(f"{title}: {label_of(path)}: chain {got}, calculator {want}")
     if quiet:
         say(f"  {'wallets of ' + str(quiet) + ' junk nodes, each':<46}{'0':>{w}}{'0':>{w}}  equal")
-    if moved:
+    if moved and "spent_micro_usdc" in moved:
         say(f"  (the chain's network share held is shown with the {money(moved['spent_micro_usdc'])} micro-USDC the buys "
             f"spent added back, and all LPT minted with the {lpt(moved['burned_wei'])} LPT they burned)")
     custody(title, case_steps, calc, views["block"], w, moved)
@@ -1330,8 +1368,8 @@ def custody(title: str, case_steps: list[dict], calc: dict, block: int, w: int =
             - sum(int(v) for v in calc.get("pots_released_micro_usdc", {}).values()))
     minted = sum(int(s["deposit_micro_usdc"]) + int(s["earmark_micro_usdc"]) for s in case_steps if s["action"] == "fund")
     if moved:
-        broker += moved["spent_micro_usdc"]
-        minted += moved["seeded_micro_usdc"]
+        broker += moved.get("spent_micro_usdc", 0)
+        minted += moved.get("seeded_micro_usdc", 0)
     for label, got, want, source in (("USDC the Broker holds", broker, held, "calculator"),
                                      ("all USDC in existence", supply, minted, "demo minted")):
         mark = "equal" if got == want else "DIFFERS"
@@ -1360,7 +1398,9 @@ def scan(ordered: list[dict], targets: list[str], known_extra: set[str] = frozen
 
 def write_case(case_id: str, ordered: list[dict], views: dict, members: dict | None = None) -> None:
     """The run as a ledger case, checked by ./calculator/check."""
-    the_case = ledgercase.case(case_id, ordered, views["need"], views, members)
+    supply = CASE_INPUTS.get("lpt_supply_wei")
+    the_case = ledgercase.case(case_id, ordered, views["need"], views, members, CASE_INPUTS.get("authority"),
+                               int(supply) if supply else None)
     out = RUN / "ledger-case.json"
     out.write_text(json.dumps(ledgercase.document(VECTORS, [the_case]), indent=1) + "\n")
     done = subprocess.run([str(ROOT / "calculator" / "check"), str(out)], capture_output=True, text=True)

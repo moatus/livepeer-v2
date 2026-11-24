@@ -43,6 +43,9 @@ VECTORS7 = json.loads((ROOT / "vectors" / "october-main-text-v7.json").read_text
 FEE_LEDGER7 = [c for c in VECTORS7["cases"] if c["kind"] == "ledger"
                and any(s["action"] in ledgercase.FEE_ACTIONS for s in c["inputs"]["steps"])]
 PAY3 = [c for c in VECTORS3["cases"] if c["kind"] == "validator-pay"]
+VECTORS8 = json.loads((ROOT / "vectors" / "october-main-text-v8.json").read_text())
+BOUGHT_LEDGER8 = [c for c in VECTORS8["cases"] if c["kind"] == "ledger"
+                  and any(s["action"] in ledgercase.BOUGHT_ACTIONS for s in c["inputs"]["steps"])]
 
 
 class RPCBatchTests(unittest.TestCase):
@@ -142,6 +145,10 @@ def records_and_views(case):
                       "shares": {r: (int(v["validators_wei"]), int(v["treasury_wei"])) for r, v in exp["shares_wei"].items()},
                       "minted_for_round": {r: int(v) for r, v in exp["minted_for_round_wei"].items()},
                       "lpt_minted": int(exp["lpt_minted_wei"])})
+    if "bought_wei" in exp:
+        views.update({"bought": {r: (int(v["nodes_wei"]), int(v["validators_wei"]), int(v["paid_wei"]), v["burned"])
+                                 for r, v in exp["bought_wei"].items()},
+                      "lpt_supply": int(exp["lpt_supply_wei"])})
     if "fee_pots_micro_usdc" in exp:
         payout, payout_at = {}, {}
         for s in case["inputs"]["steps"]:
@@ -181,6 +188,28 @@ class CaseWriter(unittest.TestCase):
                 need = ledgercase.views_needed(ledgercase.steps(ordered))
                 written = ledgercase.case(frozen["id"], ordered, need, views, frozen["inputs"].get("members"))
                 self.assertEqual(json.dumps(written, sort_keys=True), json.dumps(frozen, sort_keys=True))
+
+    def test_every_bought_ledger_case_is_written_back_exactly(self):
+        # v8's two ledger cases with buy and closing burn steps state what
+        # each buy round's nodes and validators were credited, what its
+        # claims paid, whether its closing burn ran, and the token's supply;
+        # their inputs give the authority and the genesis supply. In
+        # ledger-bought-split S both pays and is paid; the writer reads a
+        # payer's wallet as what was released to it (the demo's payers are
+        # never nodes), so S's paid figure is left out of the comparison.
+        self.assertEqual(sorted(c["id"] for c in BOUGHT_LEDGER8), ["ledger-bought-edges", "ledger-bought-split"])
+        for frozen in BOUGHT_LEDGER8:
+            with self.subTest(case=frozen["id"]):
+                records, views = records_and_views(frozen)
+                ordered = ledgercase.order(records)
+                need = ledgercase.views_needed(ledgercase.steps(ordered))
+                written = ledgercase.case(frozen["id"], ordered, need, views, frozen["inputs"].get("members"),
+                                          frozen["inputs"]["authority"], int(frozen["inputs"]["lpt_supply_wei"]))
+                want = copy.deepcopy(frozen)
+                if frozen["id"] == "ledger-bought-split":
+                    self.assertEqual(written["expected"]["paid_micro_usdc"].pop("S"), "0")
+                    self.assertEqual(want["expected"]["paid_micro_usdc"].pop("S"), "125000000")
+                self.assertEqual(json.dumps(written, sort_keys=True), json.dumps(want, sort_keys=True))
 
     def test_a_read_comes_after_the_transactions_of_its_block(self):
         records = [{"fields": {"action": "observe", "payer": "P", "node": "N"}, "block": 5, "index": None, "round": 2, "seq": 0},
@@ -1599,6 +1628,34 @@ class UpgradeComparison(unittest.TestCase):
                 failures = self.compare(differs)
                 self.assertEqual(len(failures), 1, failures)
                 self.assertIn("every read the same", failures[0])
+
+
+    def test_the_contract_applied_is_the_one_left_out(self):
+        """Applying Claims, the comparison leaves out Claims' implementation
+        slot and Upgrades' pending for Claims, and still reads the Broker's
+        and every other contract's."""
+        import upgrade
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        for name in upgrade.VIEWED:
+            abi = [{"type": "function", "name": "pending", "stateMutability": "view", "inputs": [{"type": "address"}],
+                    "outputs": []}] if name == "Upgrades" else []
+            (out / f"{name}.sol").mkdir()
+            (out / f"{name}.sol" / f"{name}.json").write_text(json.dumps({"abi": abi}))
+        at = {n: "0x" + f"{i + 1:040x}" for i, n in enumerate(common.FULL + ["Upgrades"])}
+        with mock.patch.dict(common.C, at, clear=True), mock.patch.dict(common.ADDR, {}, clear=True), \
+                mock.patch.dict(common.IMPL, {}, clear=True), mock.patch.object(common, "current_round", lambda *a: 1), \
+                mock.patch.object(common, "settlements", lambda: []), \
+                mock.patch.object(common, "sh", lambda argv, **k: "0x" + "11" * 32), \
+                mock.patch.object(common, "sel", lambda sig: "0x" + sig.split("(")[0].encode().hex()[:8].ljust(8, "0")):
+            labels = [label for label, _, _ in upgrade.view_calls(out, applied="Claims")]
+        slots = {label for label in labels if label.endswith("implementation slot")}
+        self.assertNotIn("Claims's implementation slot", slots)
+        self.assertIn("Broker's implementation slot", slots)
+        self.assertEqual(len(slots), len(common.UPGRADEABLE) - 1)
+        pending = {label for label in labels if label.startswith("Upgrades.pending(")}
+        self.assertNotIn(f"Upgrades.pending({at['Claims']})", pending)
+        self.assertIn(f"Upgrades.pending({at['Broker']})", pending)
 
 
 class UpgradeGates(unittest.TestCase):
