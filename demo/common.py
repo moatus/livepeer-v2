@@ -755,11 +755,21 @@ def constructor_args(name: str, at: dict[str, str]) -> list:
     }[name]()
 
 
+def creation_call(name: str, at: dict[str, str]) -> str:
+    """The call a proxy runs in its code at its creation: the clock's
+    initialize, and the Broker's StakeLedger, where the deployment has one,
+    whose bonds divide the holders' pots (R-24); none for the others."""
+    if name == "RoundClock":
+        return calldata("initialize()")
+    if name == "Broker" and "StakeLedger" in at:
+        return calldata("initializeFeeShares(address)", at["StakeLedger"])
+    return "0x"
+
+
 def deploy_system(parts: list[str]) -> None:
     """Every contract of `parts`, in order, then Upgrades (rulebook R-27).
     An upgradeable contract is its code, then a Proxy running it, with
-    Upgrades' predicted address as admin (and, for RoundClock, its
-    initialize); the wiring, the Controller's names, TestLPT's minter and
+    Upgrades' predicted address as admin and its creation_call; the wiring, the Controller's names, TestLPT's minter and
     Parameters' executor name proxies, never code. Every address is
     predicted from the deployer's nonce before the first creation, and each
     must land where it was predicted."""
@@ -776,7 +786,7 @@ def deploy_system(parts: list[str]) -> None:
         if name in UPGRADEABLE:
             IMPL[name] = forge_create(SOURCES[name], *args)
             CODES[IMPL[name].lower()] = code_record(name, SOURCES[name], args)
-            init = calldata("initialize()") if name == "RoundClock" else "0x"
+            init = creation_call(name, at)
             C[name] = forge_create("src/authority/Proxy.sol:Proxy", IMPL[name], at["Upgrades"], init)
         else:
             C[name] = forge_create(SOURCES[name], *args)

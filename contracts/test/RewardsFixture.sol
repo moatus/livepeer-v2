@@ -65,6 +65,9 @@ abstract contract RewardsFixture is PaymentsFixture {
     /// executor.
     TestPool internal pool;
     Buyback internal buyback;
+    /// Set before a deployment to create the Broker's proxy without its
+    /// initialisation, as a deployment made before the fee share was.
+    bool internal brokerWithoutFeeShares;
 
     function deployRewards() internal {
         deployRewards(GENESIS);
@@ -95,7 +98,8 @@ abstract contract RewardsFixture is PaymentsFixture {
     /// Scores, the pool with `withBuyback`, Parameters and Claims, then the
     /// Buyback with `withBuyback`, then Upgrades: the Broker, StakeLedger and
     /// Scores are given the address Parameters will have, the token Claims',
-    /// and Parameters the Buyback's.
+    /// Parameters the Buyback's, and the Broker, at its proxy's creation,
+    /// StakeLedger's (R-24).
     function deployRewards(uint256 genesis, bool real, bool withBuyback) internal {
         // deployBase's eight creations, the token, StakeLedger's code and
         // proxy, Scores' code and proxy or the stub, and the pool: then
@@ -104,11 +108,14 @@ abstract contract RewardsFixture is PaymentsFixture {
         address parameters = ahead(k + 1);
         address next = ahead(k + 3);
         address buybackAt = withBuyback ? ahead(k + 5) : address(0);
-        deployBase(parameters);
+        // StakeLedger's proxy follows deployBase's eight, the token and its code.
+        address stakeLedger = ahead(10);
+        deployBase(parameters, brokerWithoutFeeShares ? address(0) : stakeLedger);
         lpt = new TestLPT(next, genesis);
         ledger = StakeLedger(
             behind(address(new StakeLedger(lpt, registry, clock, params, upgradesAt)), "", IUpgrades.Side.LPT)
         );
+        require(address(ledger) == stakeLedger, "StakeLedger at the address the Broker was given");
         address source;
         if (real) {
             Scores s = Scores(behind(address(new Scores(registry, clock, ledger, params)), "", IUpgrades.Side.LPT));

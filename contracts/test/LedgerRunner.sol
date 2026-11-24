@@ -114,9 +114,10 @@ abstract contract LedgerRunner is PaymentsFixture {
     }
 
     /// After every step, the Broker's USDC equals every deposit and
-    /// earmark the case funded, plus the network share (R-21).
+    /// earmark the case funded, plus the network share, plus what the
+    /// holders' pots still hold (R-21).
     function holdsEverything(string memory where) internal view virtual {
-        uint256 sum = broker.networkHeld();
+        uint256 sum = broker.networkHeld() + potsHeld();
         for (uint256 i = 0; i < payers.length; i++) {
             (uint256 d,,) = broker.earmarkOf(who(payers[i]), address(0));
             sum += d;
@@ -126,6 +127,18 @@ abstract contract LedgerRunner is PaymentsFixture {
             }
         }
         expectEq(usdc.balanceOf(address(broker)), sum, string.concat(where, ": Broker USDC"));
+    }
+
+    /// The pots less the parts withdrawn and the pots released: 0 where no
+    /// step forms a pot.
+    function potsHeld() internal view virtual returns (uint256) {
+        return 0;
+    }
+
+    /// What fee withdrawals and releases paid `a`: 0 where no step does.
+    function feesPaidTo(address a) internal view virtual returns (uint256) {
+        a;
+        return 0;
     }
 
     function checkExpected() internal view virtual {
@@ -147,10 +160,12 @@ abstract contract LedgerRunner is PaymentsFixture {
             }
         }
 
+        // What redemptions paid: what fee withdrawals and releases paid is
+        // checked on its own.
         names = vm.parseJsonKeys(vectors, string.concat(x, ".paid_micro_usdc"));
         for (uint256 i = 0; i < names.length; i++) {
             expectEq(
-                usdc.balanceOf(who(names[i])),
+                usdc.balanceOf(who(names[i])) - feesPaidTo(who(names[i])),
                 num(x, string.concat(".paid_micro_usdc.", names[i])),
                 string.concat("paid ", names[i])
             );

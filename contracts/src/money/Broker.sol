@@ -1,26 +1,32 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {INetworkShareTicketBroker} from "../../interfaces/ITicketBroker.sol";
+import {IFeeShareTicketBroker} from "../../interfaces/ITicketBroker.sol";
 import {IRoundClock} from "../../interfaces/IRoundClock.sol";
 import {IMockUSDC} from "../../interfaces/IMockUSDC.sol";
 import {IRegistry} from "../../interfaces/IRegistry.sol";
 import {IParameters} from "../../interfaces/IParameters.sol";
 import {IUpgrades} from "../../interfaces/IUpgrades.sol";
+import {IStakeLedger} from "../../interfaces/IStakeLedger.sol";
 
 /// Holds all USDC: payer accounts, used tickets, fees per round and node,
-/// and the network share (rulebook R-03, R-04, R-21, R-22). The node finds
-/// it under the name "TicketBroker" and calls it with the current
-/// protocol's names, shapes and ticket hash. The network share leaves it
-/// only through drawNetwork, to the executor group 10 of the Parameters
-/// names for the round the draw runs in (R-16, R-25).
-contract Broker is INetworkShareTicketBroker {
+/// the network share and the holders' pots (rulebook R-03, R-04, R-21,
+/// R-22, R-24). The node finds it under the name "TicketBroker" and calls
+/// it with the current protocol's names, shapes and ticket hash. The
+/// network share leaves it only through drawNetwork, to the executor group
+/// 10 of the Parameters names for the round the draw runs in (R-16, R-25).
+/// A pot leaves it only through withdrawFees, to the node's holders by
+/// their bonds, and releaseFeePots, to the payout of a node that had no
+/// stake (R-24).
+contract Broker is IFeeShareTicketBroker {
     /// The fee group (R-25): the node cut over 10^6 is its first value.
     uint256 private constant FEE = 1;
     /// The executor group (R-25): the one address that may draw the network
     /// share in a round (R-16 rule 10).
     uint256 private constant BUYBACK_EXECUTOR = 10;
     uint256 private constant ONE = 1_000_000;
+    /// One holders' part in a fee share's word: its low 64 bits.
+    uint256 private constant PART = type(uint64).max;
     /// Ticket validity (R-22): the creation round and the 2 rounds after it.
     uint256 private constant TICKET_VALIDITY = 2;
     /// Release wait (R-22): a request may be released from its round + 3.
@@ -69,6 +75,34 @@ contract Broker is INetworkShareTicketBroker {
     uint256 private networkHeldPlusOne;
     bool private networkHeldIsMax;
 
+    // Everything below is stored after the layout above, which is kept entry
+    // for entry, so that this code can replace the code in force behind the
+    // same proxy (R-27).
+
+    /// The StakeLedger whose bonds and stake at the start of a round divide
+    /// a pot; address(0) until initializeFeeShares sets it, and while it is,
+    /// no pot forms.
+    address public stakeLedger;
+
+    /// What a round's tickets put in a node's pot, never lowered, and
+    /// whether a pot of a round with no stake was paid to the payout. The
+    /// mark is in a slot of its own, which no redemption writes.
+    struct FeePot {
+        uint256 pot;
+        bool released;
+    }
+
+    /// A node's fee share, stored as the holders' part, 10^6 less what the
+    /// node keeps, so that a slot never written reads as keeping all
+    /// (R-24). One word: the part in force before round `nextFrom` in bits
+    /// 0 to 63, the part from it in bits 64 to 127, and `nextFrom` above;
+    /// with no share pending, the two parts are equal. A redemption reads
+    /// it with one storage read, whether or not a share is pending.
+    mapping(address => uint256) private feeShares;
+    mapping(uint256 => mapping(address => FeePot)) private feePots;
+    /// holder => node => round => withdrawn.
+    mapping(address => mapping(address => mapping(uint256 => bool))) private feesWithdrawn;
+
     constructor(IMockUSDC usdc_, IRegistry registry_, IRoundClock clock_, IParameters params_, IUpgrades upgrades_) {
         require(address(params_) != address(0) && address(upgrades_) != address(0), "zero address");
         usdc = usdc_;
@@ -76,6 +110,16 @@ contract Broker is INetworkShareTicketBroker {
         clock = clock_;
         params = params_;
         upgrades = upgrades_;
+    }
+
+    /// Run by the proxy's creation, when the proxy has no code yet, or by
+    /// Upgrades as an upgrade's initialisation call (R-27): never by anyone
+    /// else, so an apply without the call cannot be finished by a stranger.
+    function initializeFeeShares(address stakeLedger_) external {
+        if (msg.sender != address(upgrades) && address(this).code.length != 0) revert NOT_AUTHORIZED();
+        if (stakeLedger != address(0)) revert ALREADY_INITIALIZED();
+        require(stakeLedger_ != address(0), "zero address");
+        stakeLedger = stakeLedger_;
     }
 
     // --- payer ---------------------------------------------------------
@@ -193,7 +237,84 @@ contract Broker is INetworkShareTicketBroker {
 
         address payout = registry.payoutOf(t.recipient);
         emit FeeSettled(round, t.recipient, t.sender, ticketHash, paid, nodeAmount, networkAmount, payout);
-        if (nodeAmount > 0) require(usdc.transfer(payout, nodeAmount), "USDC transfer failed");
+        uint256 toPayout = nodeAmount - _toPot(t.recipient, round, ticketHash, nodeAmount);
+        if (toPayout > 0) require(usdc.transfer(payout, toPayout), "USDC transfer failed");
+    }
+
+    // --- the holders' share of the node's half (R-24) ------------------
+
+    /// Counts from the next round; set again in the same round, the last
+    /// one counts. Authority is read from the Registry at execution: who,
+    /// then the node named, then the share, as setRewardCut. No stop
+    /// refuses it (R-27).
+    function setFeeShare(address node, uint256 kept) external {
+        if (!registry.mayActFor(msg.sender, node)) revert NOT_AUTHORIZED();
+        if (!registry.isRegistered(node)) revert NOT_REGISTERED();
+        if (kept > ONE) revert CUT_OUT_OF_RANGE();
+        uint256 round = clock.currentRound();
+        uint256 inForce = _partIn(feeShares[node], round);
+        feeShares[node] = inForce | (ONE - kept) << 64 | (round + 1) << 128;
+        emit FeeShareSet(node, kept, round + 1);
+    }
+
+    function feeShareOf(address node) external view returns (uint256 kept, uint256 next, uint256 nextFrom) {
+        uint256 word = feeShares[node];
+        uint256 round = clock.currentRound();
+        kept = ONE - _partIn(word, round);
+        if (round < word >> 128) return (kept, ONE - (word >> 64 & PART), word >> 128);
+        return (kept, kept, 0);
+    }
+
+    /// Pays the caller its part of each listed round of `node`'s pots, once
+    /// per round: floor(pot x bond / S), with its bond and the node's stake
+    /// S at the start of the round, 0 without the division when its bond
+    /// was 0.
+    function withdrawFees(address node, uint256[] calldata rounds) external {
+        _running();
+        _over(rounds);
+        uint256 amount = 0;
+        for (uint256 i = 0; i < rounds.length; i++) {
+            mapping(uint256 => bool) storage taken = feesWithdrawn[msg.sender][node];
+            if (taken[rounds[i]]) revert ALREADY_CLAIMED();
+            taken[rounds[i]] = true;
+            amount += _part(msg.sender, node, rounds[i]);
+        }
+        emit FeesWithdrawn(msg.sender, node, rounds, amount);
+        if (amount > 0) require(usdc.transfer(msg.sender, amount), "USDC transfer failed");
+    }
+
+    /// Pays the whole pot of each listed round in which `node` had no stake
+    /// at the start to its payout as the Registry gives it now, once per
+    /// round. A round with stake pays 0 and is not marked; so is every
+    /// round while the StakeLedger is not set, when no pot can have formed.
+    function releaseFeePots(address node, uint256[] calldata rounds) external {
+        _running();
+        _over(rounds);
+        address ledger = stakeLedger;
+        uint256 amount = 0;
+        for (uint256 i = 0; i < rounds.length; i++) {
+            if (ledger == address(0) || IStakeLedger(ledger).stakeAt(node, rounds[i]) != 0) continue;
+            FeePot storage p = feePots[rounds[i]][node];
+            if (p.released) revert ALREADY_CLAIMED();
+            p.released = true;
+            amount += p.pot;
+        }
+        address payout = registry.payoutOf(node);
+        emit FeePotsReleased(node, rounds, amount, payout);
+        if (amount > 0) require(usdc.transfer(payout, amount), "USDC transfer failed");
+    }
+
+    function feePotOf(uint256 round, address node) external view returns (uint256 pot, bool released) {
+        FeePot storage p = feePots[round][node];
+        return (p.pot, p.released);
+    }
+
+    function feePartOf(address holder, address node, uint256 round)
+        external
+        view
+        returns (uint256 amount, bool withdrawn)
+    {
+        return (_part(holder, node, round), feesWithdrawn[holder][node][round]);
     }
 
     // --- the network share --------------------------------------------
@@ -235,6 +356,57 @@ contract Broker is INetworkShareTicketBroker {
     function _nodeAmount(uint256 paid, uint256 round) private view returns (uint256) {
         uint256 cut = params.valuesAt(FEE, round)[0];
         return paid / ONE * cut + paid % ONE * cut / ONE;
+    }
+
+    /// What one ticket's node amount `half` adds to `node`'s pot for
+    /// `round`: half less floor(half x k / 10^6), with k the share in force
+    /// in `round`, so the odd unit of the kept floor falls to the pot. 0,
+    /// reading nothing else, while the node keeps all, and while the
+    /// StakeLedger is not set. Reads no stake and no bond (R-24).
+    function _toPot(address node, uint256 round, bytes32 ticketHash, uint256 half) private returns (uint256 toPot) {
+        uint256 part = _partIn(feeShares[node], round);
+        if (part == 0 || stakeLedger == address(0)) return 0;
+        uint256 kept = ONE - part;
+        toPot = half - (half / ONE * kept + half % ONE * kept / ONE);
+        feePots[round][node].pot += toPot;
+        emit FeeShared(round, node, ticketHash, kept, toPot);
+    }
+
+    /// The holders' part in force in `round`, from a fee share's word: the
+    /// first before `nextFrom`, the second from it. Chosen by arithmetic,
+    /// not a branch, so that a redemption costs the same gas whichever it
+    /// is, and a share set during a round cannot change what that round's
+    /// redemptions cost.
+    function _partIn(uint256 word, uint256 round) private pure returns (uint256 part) {
+        (uint256 before, uint256 next, uint256 from) = (word & PART, word >> 64 & PART, word >> 128);
+        assembly {
+            part := xor(next, mul(xor(before, next), lt(round, from)))
+        }
+    }
+
+    /// A list of rounds of fee pots: refused NO_SUCH_ROUND if it names
+    /// round 0, then CLAIM_TOO_EARLY if it names a round not over (R-24).
+    function _over(uint256[] calldata rounds) private view {
+        uint256 round = clock.currentRound();
+        bool early = false;
+        for (uint256 i = 0; i < rounds.length; i++) {
+            if (rounds[i] == 0) revert NO_SUCH_ROUND();
+            early = early || rounds[i] >= round;
+        }
+        if (early) revert CLAIM_TOO_EARLY();
+    }
+
+    /// floor(pot x bond / S), as q x bond + floor(r x bond / S) with pot =
+    /// q x S + r, so that no product overflows for any bond the token's
+    /// supply allows; 0, reading no stake, for an empty pot or a bond of 0.
+    function _part(address holder, address node, uint256 round) private view returns (uint256) {
+        uint256 pot = feePots[round][node].pot;
+        if (pot == 0) return 0;
+        IStakeLedger ledger = IStakeLedger(stakeLedger);
+        uint256 bond = ledger.bondAt(holder, node, round);
+        if (bond == 0) return 0;
+        uint256 stake = ledger.stakeAt(node, round);
+        return pot / stake * bond + pot % stake * bond / stake;
     }
 
     /// Stores `held` as the network share, kept off 0 (networkHeldPlusOne).

@@ -18,8 +18,9 @@ import {ITicketBroker} from "../interfaces/ITicketBroker.sol";
 /// Every public state-changing function of every part, read from the
 /// compiler's ABI by its full signature, is on exactly one of six lists. The
 /// tests of three of them:
-///   current operator   the shared cases ledger-rotation and
-///                      validators-rotation (Claims.t.sol, Scores.t.sol)
+///   current operator   the shared cases ledger-rotation,
+///                      validators-rotation and ledger-fee-refusals
+///                      (Claims.t.sol, Scores.t.sol, FeeShare.t.sol)
 ///   proposed operator  the shared case ledger-rotation, and
 ///                      test_proposal_events below
 ///   holder funds       test_holder_funds_move_only_the_callers_own (aimedAt
@@ -30,8 +31,9 @@ contract RotationTest is RewardsFixture {
     /// The six lists, each function named Part.signature, as the compiler's
     /// method identifiers name it.
     function currentOperator() internal pure returns (string[] memory l) {
-        l = new string[](7);
+        l = new string[](8);
         (l[0], l[1]) = ("Claims.claim(address,uint256)", "StakeLedger.setRewardCut(address,uint256)");
+        l[7] = "Broker.setFeeShare(address,uint256)";
         (l[2], l[3]) = ("Registry.setPayout(address,address)", "Registry.setOperator(address,address)");
         (l[4], l[5], l[6]) = ("Scores.optIn(address)", "Scores.optOut(address)", "Scores.vote(address,address,uint256)");
     }
@@ -44,7 +46,7 @@ contract RotationTest is RewardsFixture {
     /// Moves only the caller's own bond, deposit, parts or tokens, or tokens
     /// it was approved for; naming a node chooses where, never whose.
     function holderFunds() internal pure returns (string[] memory l) {
-        l = new string[](18);
+        l = new string[](19);
         (l[0], l[1]) = ("StakeLedger.bond(address,uint256)", "StakeLedger.unbond(address,uint256)");
         (l[2], l[3]) =
         ("StakeLedger.transferBond(address,address,uint256)", "StakeLedger.unbondTransfer(address,address,uint256)");
@@ -56,19 +58,21 @@ contract RotationTest is RewardsFixture {
         (l[13], l[14]) = ("TestLPT.transferFrom(address,address,uint256)", "TestLPT.burn(uint256)");
         (l[15], l[16]) = ("MockUSDC.approve(address,uint256)", "MockUSDC.transfer(address,uint256)");
         l[17] = "MockUSDC.transferFrom(address,address,uint256)";
+        l[18] = "Broker.withdrawFees(address,uint256[])";
     }
 
     /// Any address; the effect is fixed by rule. The clock's initialize is
     /// refused once a round has started, and a proxy's fallback runs the
     /// code in force, whose own calls are listed here.
     function permissionless() internal pure returns (string[] memory l) {
-        l = new string[](12);
+        l = new string[](13);
         (l[0], l[1], l[2]) = ("Registry.register()", "Scores.seat(address)", "Scores.unseat(address)");
         (l[3], l[4]) = ("Claims.mintRoundShares(uint256)", "RoundClock.initializeRound()");
         l[5] = "Broker.redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)";
         (l[6], l[7]) = ("Buyback.buy()", "Buyback.poke()");
         (l[8], l[9]) = ("TestPool.mint(address)", "TestPool.swap(uint256,uint256,address,bytes)");
         (l[10], l[11]) = ("RoundClock.initialize()", "Proxy.fallback()");
+        l[12] = "Broker.releaseFeePots(address,uint256[])";
     }
 
     /// The parameter authority's calls, and the upgrade and pause keys'
@@ -82,13 +86,14 @@ contract RotationTest is RewardsFixture {
         l[8] = "Upgrades.setStop(uint8)";
     }
 
-    /// A caller fixed at deployment, or open on a test token: the mints;
-    /// and the draw of the network share, by the executor group 10 names
-    /// for the round.
+    /// A caller fixed at deployment, or open on a test token: the mints,
+    /// and the Broker's one initialisation, by Upgrades or the proxy's
+    /// creation; and the draw of the network share, by the executor group 10
+    /// names for the round.
     function restricted() internal pure returns (string[] memory l) {
-        l = new string[](3);
+        l = new string[](4);
         (l[0], l[1]) = ("TestLPT.mint(address,uint256)", "MockUSDC.mint(address,uint256)");
-        l[2] = "Broker.drawNetwork(uint256,address)";
+        (l[2], l[3]) = ("Broker.drawNetwork(uint256,address)", "Broker.initializeFeeShares(address)");
     }
 
     function lists() internal pure returns (string[][6] memory all, string[6] memory names) {
@@ -297,6 +302,9 @@ contract RotationTest is RewardsFixture {
             return (address(broker), abi.encodeCall(Broker.requestRelease, (n, 1)));
         }
         if (eq(fn, "Broker.release(address)")) return (address(broker), abi.encodeCall(Broker.release, (n)));
+        if (eq(fn, "Broker.withdrawFees(address,uint256[])")) {
+            return (address(broker), abi.encodeCall(Broker.withdrawFees, (n, rounds)));
+        }
         if (eq(fn, "TestLPT.approve(address,uint256)")) {
             return (address(lpt), abi.encodeCall(TestLPT.approve, (n, 1e18)));
         }
@@ -321,7 +329,7 @@ contract RotationTest is RewardsFixture {
 
     /// What N's own address holds and has approved, and what K2 holds.
     function holdings(address n, address q, address k) internal view returns (uint256[] memory h) {
-        h = new uint256[](24);
+        h = new uint256[](25);
         h[0] = ledger.stayingOf(n, n);
         h[1] = ledger.inTransferOf(n, n, q);
         (h[2], h[3]) = ledger.unbondedOf(n);
@@ -343,11 +351,14 @@ contract RotationTest is RewardsFixture {
         h[21] = usdc.balanceOf(k);
         (h[22],,) = broker.earmarkOf(k, n);
         h[23] = lpt.totalSupply();
+        (, w) = broker.feePartOf(n, n, 3);
+        h[24] = w ? 1 : 0;
     }
 
     /// N's own address holds something real for every holder-funds entry:
     /// a bond to N, a transfer of part of it to Q in flight, an unbond ready
-    /// and one waiting, both its parts of round 3 unwithdrawn, a deposit, an
+    /// and one waiting, its two parts of round 3 and its part of N's fee pot
+    /// of round 3 unwithdrawn, a deposit, an
     /// earmark for N with a release ready, LPT and USDC, and approvals left
     /// to the ledger and the Broker. Then N rotates to K2. K2, now acting for
     /// N, calls every holder-funds function aimed at those holdings: nothing
@@ -378,6 +389,18 @@ contract RotationTest is RewardsFixture {
             unchanged(list[i], before, holdings(n, q, k));
         }
         moveOwn(n, q, part, vpart);
+        moveOwnFees(n);
+    }
+
+    /// N's own address withdraws its part of N's fee pot of round 3.
+    function moveOwnFees(address n) internal {
+        (uint256 fees,) = broker.feePartOf(n, n, 3);
+        require(fees > 0, "N's part of its fee pot of round 3");
+        uint256 usdcBefore = usdc.balanceOf(n);
+        uint256[] memory r3 = new uint256[](1);
+        r3[0] = 3;
+        expectDone(as_(n, address(broker), abi.encodeCall(Broker.withdrawFees, (n, r3))), "N's fee part");
+        expectEq(usdc.balanceOf(n) - usdcBefore, fees, "N is paid its fee part");
     }
 
     /// The holdings of the holder-funds test, then N rotates to K2.
@@ -393,6 +416,7 @@ contract RotationTest is RewardsFixture {
         expectDone(as_(n, address(usdc), abi.encodeCall(MockUSDC.approve, (address(broker), 6 * ONE))), "N approves");
         expectDone(as_(n, address(broker), abi.encodeCall(Broker.fund, (2 * ONE, n, 3 * ONE))), "N funds");
         expectDone(fund("P", 10 * ONE, address(0), 0), "P funds");
+        expectDone(as_(n, address(broker), abi.encodeCall(Broker.setFeeShare, (n, ONE / 2))), "N shares its fees");
         toRound(2);
         expectDone(as_(n, address(validatorSet), abi.encodeCall(Scores.optIn, (n))), "N opts in");
         toRound(3);

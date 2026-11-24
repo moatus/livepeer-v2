@@ -210,7 +210,7 @@ def not_run(kind, value, tb):
 sys.excepthook = not_run
 
 PAIRS = [("Controller", "IController"), ("Registry", "IRegistry"), ("RoundClock", "IRoundClock"),
-         ("Broker", "INetworkShareTicketBroker"), ("MockUSDC", "IMockUSDC"), ("StakeLedger", "IStakeLedger"),
+         ("Broker", "IFeeShareTicketBroker"), ("MockUSDC", "IMockUSDC"), ("StakeLedger", "IStakeLedger"),
          ("TestLPT", "IBurnableTestLPT"), ("Claims", "IClaims"), ("Scores", "IScores"),
          ("Buyback", "IBuyback"), ("TestPool", "ITestPool"), ("Parameters", "IParameters"),
          ("Upgrades", "IUpgrades")]

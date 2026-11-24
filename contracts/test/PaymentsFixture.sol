@@ -47,11 +47,17 @@ abstract contract PaymentsFixture {
         newUpgrades();
     }
 
-    /// The five contracts, the Broker given `parameters`, the address the
-    /// caller then creates Parameters at with newParameters. Eight
-    /// creations: the clock's code and proxy, MockUSDC, the Registry's and
-    /// the Broker's code and proxy, and the Controller.
     function deployBase(address parameters) internal {
+        deployBase(parameters, address(0));
+    }
+
+    /// The five contracts, the Broker given `parameters`, the address the
+    /// caller then creates Parameters at with newParameters, and, unless it
+    /// is address(0), `stakeLedger`, the address the caller then creates
+    /// StakeLedger's proxy at, by its initialisation at the proxy's
+    /// creation. Eight creations: the clock's code and proxy, MockUSDC, the
+    /// Registry's and the Broker's code and proxy, and the Controller.
+    function deployBase(address parameters, address stakeLedger) internal {
         vm.roll(100);
         delete proxies;
         delete sides;
@@ -63,9 +69,13 @@ abstract contract PaymentsFixture {
         // The Registry's code and proxy, the Broker's code, then its proxy.
         address next = ahead(3);
         registry = Registry(behind(address(new Registry(clock, next)), "", IUpgrades.Side.BOTH));
+        bytes memory init =
+            stakeLedger == address(0) ? bytes("") : abi.encodeCall(Broker.initializeFeeShares, (stakeLedger));
         broker = Broker(
             behind(
-                address(new Broker(usdc, registry, clock, Parameters(parameters), upgradesAt)), "", IUpgrades.Side.USDC
+                address(new Broker(usdc, registry, clock, Parameters(parameters), upgradesAt)),
+                init,
+                IUpgrades.Side.USDC
             )
         );
         require(address(broker) == next, "Broker at the address the Registry was given");
@@ -283,7 +293,7 @@ abstract contract PaymentsFixture {
     /// The stable code a call was refused with: a custom error's name, or
     /// the kept revert text.
     function code(bytes memory ret) internal pure returns (string memory) {
-        string[32] memory codes = [
+        string[33] memory codes = [
             "NOT_REGISTERED",
             "TICKET_EXPIRED",
             "TICKET_USED",
@@ -315,7 +325,8 @@ abstract contract PaymentsFixture {
             "STOPPED",
             "ALREADY_STARTED",
             "NOT_STOPPED",
-            "KEY_INVALID"
+            "KEY_INVALID",
+            "ALREADY_INITIALIZED"
         ];
         if (ret.length == 4) {
             for (uint256 i = 0; i < codes.length; i++) {

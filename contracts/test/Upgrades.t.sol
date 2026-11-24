@@ -75,6 +75,13 @@ contract UpgradesTest is RewardsFixture {
         replay("upgrades-keys");
     }
 
+    /// Rulebook v7's one upgrades case, read from v7's examples; the list of
+    /// the cases v7 adds is in FeeShare.t.sol.
+    function test_upgrades_fee_stops() external {
+        loadVectors("october-main-text-v7");
+        replay("upgrades-fee-stops");
+    }
+
     function test_every_upgrades_case_is_run() external view {
         string[6] memory ran = [
             "upgrades-broker-fix",
@@ -376,6 +383,12 @@ contract UpgradesTest is RewardsFixture {
             data = abi.encodeCall(Broker.redeemWinningTicket, (t, sig, rand));
         } else if (eq(fn, "Broker.drawNetwork")) {
             data = abi.encodeCall(Broker.drawNetwork, (0, caller));
+        } else if (eq(fn, "Broker.withdrawFees")) {
+            data = abi.encodeCall(Broker.withdrawFees, (n, rounds));
+        } else if (eq(fn, "Broker.releaseFeePots")) {
+            data = abi.encodeCall(Broker.releaseFeePots, (n, rounds));
+        } else if (eq(fn, "Broker.setFeeShare")) {
+            data = abi.encodeCall(Broker.setFeeShare, (n, 1_000_000));
         } else if (eq(fn, "StakeLedger.bond")) {
             data = abi.encodeCall(StakeLedger.bond, (n, 1));
         } else if (eq(fn, "StakeLedger.unbond")) {

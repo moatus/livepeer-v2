@@ -49,7 +49,7 @@ M = [
     (R, "    mapping(address => bool) private registered;", "    mapping(address => bool) private registered;\n    uint256 public count;"),
     (R, "        registered[msg.sender] = true;", "        registered[msg.sender] = true;\n        count++;"),
     (B, "        uint256 fromEarmark = e.amount;", "        uint256 fromEarmark = Counted(address(registry)).count() > 100 ? 0 : e.amount;"),
-    (B, "contract Broker is INetworkShareTicketBroker {", "interface Counted { function count() external view returns (uint256); }\n\ncontract Broker is INetworkShareTicketBroker {")], "test_ledger_reserve"),
+    (B, "contract Broker is IFeeShareTicketBroker {", "interface Counted { function count() external view returns (uint256); }\n\ncontract Broker is IFeeShareTicketBroker {")], "test_ledger_reserve"),
  ("round started one block early", [(C, "block.number < startBlock + ROUND_LENGTH", "block.number < startBlock + ROUND_LENGTH - 1")], "test_round_starts_after_round_length"),
  ("round counted from blocks (skips rounds)", [(C, "        _start(round + 1);", "        _start(round + (block.number - startBlock) / ROUND_LENGTH);")], "test_ticket_signed_in_a_long_round_is_paid"),
  ("zero-address check removed", [(B, "        if (t.recipient == address(0) || t.sender == address(0)) revert TICKET_INVALID();\n", "")], "test_zero_"),
