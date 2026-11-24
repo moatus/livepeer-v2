@@ -46,6 +46,9 @@ cases (`ledger-case.json`, `validators-case.json` and
 node, the keeper, `lp2-fund`, `lp2-stake` and the scripted validators send
 every transaction; the demo itself only registers nodes, gives out test
 LPT and mines empty blocks where it would otherwise wait for the chain.
+Last, the treasury, which each round paid its treasury amount, sends half
+of what it holds to another address in a transfer its own key signs, and
+the balances before and after are printed.
 
 What it does not show: a validator's score is the script's choice, not a
 judgment of work, and the set changes only when someone calls Scores (here

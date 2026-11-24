@@ -279,8 +279,7 @@ def setup() -> None:
     for role, who in (("upgrader", "Upgrader"), ("pauser", "Pauser")):
         c.sh(["cast", "wallet", "import", "-k", str(OUTSIDE / "keys"), "--private-key", KEY[who],
               "--unsafe-password", (OUTSIDE / "pw").read_text(), role])
-    treasury = "0x" + os.urandom(20).hex()
-    ADDR["Treasury"], NAMES[treasury.lower()] = treasury, "Treasury"
+    c.new_key("Treasury")   # the treasury, whose key the run holds
 
 
 def hand_to_command(first_block: int) -> None:

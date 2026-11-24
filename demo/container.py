@@ -346,8 +346,7 @@ def main() -> int:
         new_key(who)
         if who != "deployer":
             light.KEYS[who] = rewards.KEYS[who] = keystore(who, pw)
-    ADDR["Treasury"] = "0x" + os.urandom(20).hex()
-    NAMES[ADDR["Treasury"].lower()] = "Treasury"
+    new_key("Treasury")   # the treasury, whose key the run holds
     first_block = block_number()
     bb.deploy_full()
     send(KEY["deployer"], C["TestLPT"], "transfer(address,uint256)", ADDR["F"], light.FAUCET_LPT)

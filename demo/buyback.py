@@ -331,8 +331,7 @@ def main() -> int:
     start_chain()
     for n in ("deployer", "P", "N", "Trader", "Keeper", "G", "Anyone"):
         new_key(n)
-    treasury = "0x" + os.urandom(20).hex()
-    ADDR["Treasury"], NAMES[treasury.lower()] = treasury, "Treasury"
+    new_key("Treasury")   # the treasury, whose key the run holds
     deploy_full()
     send(KEY["N"], C["Registry"], "register()")
     send(KEY["deployer"], C["TestLPT"], "transfer(address,uint256)", C["Buyback"], DONATION)

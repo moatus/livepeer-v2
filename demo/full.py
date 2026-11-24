@@ -222,8 +222,7 @@ def main():
         c.new_key(who)
     for who in ("N", "H", "P", "G", "Keeper", "K1", "K2", "V1", "V2", "V3"):
         rewards.KEYS[who] = c.keystore(who, pw)
-    treasury = "0x" + os.urandom(20).hex()
-    ADDR["Treasury"], NAMES[treasury.lower()] = treasury, "Treasury"
+    c.new_key("Treasury")   # the treasury, whose key the run holds
     first_block = c.block_number()
     bb.deploy_full()
     vector = c.CASES["ledger-authority"]

@@ -209,8 +209,8 @@
     },
     {
       "stand_in": "Treasury address",
-      "for": "The treasury (R-10)",
-      "value": "An address the run makes up and whose key nobody holds, fixed in Claims at deployment; it receives each round's treasury amount and what the validator division leaves"
+      "for": "The treasury (R-10), and the votes that decide what it pays out",
+      "value": "An address named at deployment and fixed in Claims; it receives each round's treasury amount and what the validator division leaves, and what it pays out is what its key signs. Here a key the run makes and throws away"
     },
     {
       "stand_in": "Scripted validators",

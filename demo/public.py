@@ -211,9 +211,10 @@ def new_role_key(who: str) -> str:
     return made["address"]
 
 
-def open_state(deployment: str = "rewards") -> int:
+def open_state(deployment: str = "rewards", treasury: str | None = None) -> int:
     """Check the chain and the keys, then load or start the run's state of
-    the requested deployment. Returns the chain id."""
+    the requested deployment. Returns the chain id. A new state's treasury
+    is `treasury`, or, when none is given, an address the run makes up."""
     global STATE_DIR
     url = os.environ.get("LP2_RPC_URL", "")
     if not url:
@@ -288,7 +289,7 @@ def open_state(deployment: str = "rewards") -> int:
             save()
         rewards.KEYS[who] = private(STATE_DIR / "keys" / who / who)
     if "Treasury" not in STATE["accounts"]:
-        STATE["accounts"]["Treasury"] = "0x" + os.urandom(20).hex()
+        STATE["accounts"]["Treasury"] = treasury or "0x" + os.urandom(20).hex()
     STATE["accounts"]["deployer"] = deployer
     for who, addr in STATE["accounts"].items():
         ADDR[who] = addr
@@ -545,6 +546,8 @@ def write_manifest(chain_id: int, more: dict | None = None) -> None:
     m["keys"] = {"authority": f"0x{call(C['Parameters'], 'authority()'):040x}",
                  "upgrader": f"0x{call(C['Upgrades'], 'upgrader()'):040x}",
                  "pauser": f"0x{call(C['Upgrades'], 'pauser()'):040x}"}
+    if "treasury" in d["template"].get("keys", {}):   # the full system's: the team holds its key
+        m["keys"]["treasury"] = ADDR["Treasury"]
     m["deployment"] = {"deployed": True, "chain_id": chain_id, "deployed_at_block": common.FROM_BLOCK,
                        "deployer": STATE["deployer"], "source_commit": d["source_commit"],
                        "accounts": {k: ADDR[k] for k in ROLES}, "treasury": ADDR["Treasury"],

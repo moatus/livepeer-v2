@@ -635,15 +635,14 @@ def main() -> int:
     people = ["deployer", "N", "M", "K", "L", "W", "O", "D", "E", "F", "H", "P", "P2", *VALIDATORS, "Keeper", "Anyone"]
     for who in people:
         new_key(who)
-    treasury = "0x" + os.urandom(20).hex()
-    ADDR["Treasury"], NAMES[treasury.lower()] = treasury, "Treasury"
+    new_key("Treasury")   # the treasury, whose key the run holds
     for who in people:
         if who not in ("deployer", "W"):
             KEYS[who] = keystore(who, pw)
     deploy_rewards()
     (common.RUN / "addresses.json").write_text(json.dumps({"contracts": C, "implementations": common.IMPL, "accounts": dict(ADDR)}, indent=1))
     say(f"  local chain on {common.RPC} (chain id {MANIFEST['chain']['chain_id']}); throwaway keys for nodes N, M, K and L, N's payout W,")
-    say("  holders O, D, E, F and H, payers P and P2, validators V1 to V4, the keeper and an anyone; the treasury is an address with no key")
+    say("  holders O, D, E, F and H, payers P and P2, validators V1 to V4, the keeper, an anyone and the treasury")
     say("  contracts: " + ", ".join(f"{k} {v}" for k, v in C.items()))
     check("RoundClock.roundLength() equals the shared examples' round length", call(C["RoundClock"], "roundLength()"),
           int(PARAMS["round_length_blocks"]))
@@ -926,7 +925,32 @@ def main() -> int:
 
     check_explorer(ordered, calc)
     check_restart()
+    treasury_pays_out()
     return finish(started, "one reward cycle and the scripted validators, every refusal seen, every figure read from the chain equals the calculator's.")
+
+
+def treasury_pays_out() -> None:
+    """The treasury, paid each round's treasury amount (R-10), sends half of
+    what it holds to an address, signed with its own key: the stand-in for
+    a payout the treasury's votes decide. After every figure is reconciled,
+    so the ledger case and the explorer read the treasury as it was paid."""
+    say("\n16. The treasury pays out: a transfer its key signs")
+    balances = lambda: (call(C["TestLPT"], "balanceOf(address)", a("Treasury")),  # noqa: E731
+                        call(C["TestLPT"], "balanceOf(address)", a("Grantee")))
+    common.made_up("Grantee")
+    held, before = balances()
+    paid = held // 2
+    say(f"  in round {current_round()} the treasury holds {lpt(held)} LPT, the rounds' treasury amounts and what their "
+        f"validator divisions left; the grantee, an address, holds {lpt(before)}")
+    r = send(KEY["Treasury"], C["TestLPT"], "transfer(address,uint256)", a("Grantee"), paid)
+    after = balances()
+    say(f"  the treasury sends {lpt(paid)} LPT to the grantee in block {int(r['blockNumber'], 16)}, from {r['from']}")
+    say(f"  {'':<24}{'treasury':>28}{'grantee':>28}")
+    say(f"  {'before':<24}{lpt(held):>28}{lpt(before):>28}")
+    say(f"  {'after':<24}{lpt(after[0]):>28}{lpt(after[1]):>28}")
+    check("the treasury held LPT from its round amounts", held > 0, True)
+    check("the transfer was signed by the treasury's key", r["from"].lower(), a("Treasury").lower())
+    check("the balances after: the treasury less the payout, the grantee plus it", after, (held - paid, before + paid))
 
 
 # The validator reward example: four nodes' claims of rewards earned in one round.

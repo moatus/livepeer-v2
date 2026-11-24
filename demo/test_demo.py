@@ -279,7 +279,7 @@ PAYMENTS_STAND_INS = (["local chain"], ["mockusdc"], ["--wei-per-usd 1000000"], 
 # the genesis supply's name).
 REWARDS_STAND_INS = {"test lpt": ["testlpt.sol", "only claims"],
                     "genesis supply of 10,000,000 test lpt": ["outside every round's issuance"],
-                    "treasury address": ["nobody holds"],
+                    "treasury address": ["key the run makes", "pays out"],
                     "scripted validators": ["programs/validators", "v1, v2 and v3", "and v4 with 6,000", "holder h"],
                     # N = 3 is named as its own stand-in.
                     "validatorsetsize 3": ["at most 3"]}
@@ -621,7 +621,7 @@ class PublicFull(unittest.TestCase):
     def env(self, **set_):
         keys = ("LP2_RPC_URL", "LP2_DEPLOYER_KEYSTORE", "LP2_DEPLOYER_PASSWORD_FILE", "LP2_AUTHORITY_KEYSTORE",
                 "LP2_AUTHORITY_PASSWORD_FILE", "LP2_STATE_DIR", "LP2_UPGRADER_KEYSTORE", "LP2_UPGRADER_PASSWORD_FILE",
-                "LP2_PAUSER_KEYSTORE", "LP2_PAUSER_PASSWORD_FILE")
+                "LP2_PAUSER_KEYSTORE", "LP2_PAUSER_PASSWORD_FILE", "LP2_TREASURY_KEYSTORE", "LP2_TREASURY_PASSWORD_FILE")
         env = {k: v for k, v in os.environ.items() if k not in keys}
         return mock.patch.dict(os.environ, {**env, **set_}, clear=True)
 
@@ -653,6 +653,24 @@ class PublicFull(unittest.TestCase):
                 self.full_run.main()
         self.assertIn("LP2_UPGRADER_KEYSTORE is not set", str(e.exception))
         self.assertFalse(state.exists(), "nothing is made before the upgrade key's keystore is checked")
+
+    def test_the_full_run_refuses_to_start_without_the_treasury_keystore(self):
+        import public
+        key, pw = self.dir / "deployer.json", self.dir / "deployer.pw"
+        key.write_text("{}")
+        pw.write_text("x")
+        state = self.dir / "state"
+        given = dict(LP2_RPC_URL="http://127.0.0.1:1", LP2_DEPLOYER_KEYSTORE=str(key),
+                     LP2_DEPLOYER_PASSWORD_FILE=str(pw), LP2_STATE_DIR=str(state))
+        real = public.keystore_address
+        held = {"UPGRADER": "0x" + "b2" * 20, "PAUSER": "0x" + "c3" * 20}
+        given_keys = lambda var, what: (held[var], key, pw) if var in held else real(var, what)  # noqa: E731
+        with self.env(**given), mock.patch.object(self.full_run, "authority", lambda: "0x" + "a1" * 20), \
+                mock.patch.object(public, "keystore_address", given_keys):
+            with self.assertRaises(common.NotRun) as e:
+                self.full_run.main()
+        self.assertIn("LP2_TREASURY_KEYSTORE is not set", str(e.exception))
+        self.assertFalse(state.exists(), "nothing is made before the treasury's keystore is checked")
 
     def test_serve_refuses_a_state_directory_no_run_handed_over(self):
         with self.env(LP2_STATE_DIR=str(self.dir)):

@@ -231,12 +231,15 @@ As for the rewards run, and also:
 | `LP2_UPGRADER_PASSWORD_FILE` | A file that holds its password, outside the repository |
 | `LP2_PAUSER_KEYSTORE` | S's keystore file, the pause key, outside the repository, made the same way. `Upgrades` names it at deployment; it sets a stop and does nothing else. The run reads only its address |
 | `LP2_PAUSER_PASSWORD_FILE` | A file that holds its password, outside the repository |
+| `LP2_TREASURY_KEYSTORE` | T's keystore file, the treasury, outside the repository, made the same way. `Claims` names it at deployment and pays it each round's treasury amount (R-10); the team sends the treasury's payouts with it. The run reads only its address |
+| `LP2_TREASURY_PASSWORD_FILE` | A file that holds its password, outside the repository |
 | `LP2_SENDER_URL` | The sender's public URL, where operators' nodes join: `deployment.json` names it. An origin (`http://` or `https://`, a host and an optional port), not the RPC endpoint. Required on a public chain, where its host must resolve only to public addresses. On a local chain it is by default the sender's loopback address |
 
-The run refuses to start without the first six, before it makes or sends
-anything, and refuses an upgrade or pause key that is G's, the deployer's
-or the other one: the authority, U and S are three different keys. A
-state directory records all three, and a run given another is refused. On
+The run refuses to start without the first eight, before it makes or sends
+anything, and refuses an upgrade key, pause key or treasury that is G's,
+the deployer's or another of them: the authority, U, S and T are four
+different keys. A state directory records all four, and a run given
+another is refused. On
 a public chain it refuses to start without `LP2_SENDER_URL`, before it
 sends anything, and says why it refuses one. G sends one transaction, the
 announcement, so it needs gas money of its own. `LP2_ROLE_GAS_WEI` applies
@@ -320,10 +323,10 @@ handover, and `public-run.log` keeps them.
 
 ### Against Arbitrum Sepolia
 
-Before the run, make four keys, the deployer, G, U and S, each
-for the testnet alone, and funds the deployer and G from a faucet. U needs
+Before the run, make five keys, the deployer, G, U, S and T, each
+for the testnet alone, and fund the deployer and G from a faucet. U needs
 gas money only for an upgrade (`demo/public-run upgrade` deploys the new
-code with it), and S only to set a stop. Then:
+code with it), S only to set a stop, and T only to pay out. Then:
 
 ```sh
 export LP2_RPC_URL=...                       # an Arbitrum Sepolia endpoint
@@ -335,6 +338,8 @@ export LP2_UPGRADER_KEYSTORE=~/lp2-testnet/upgrader.json
 export LP2_UPGRADER_PASSWORD_FILE=~/lp2-testnet/upgrader.pw
 export LP2_PAUSER_KEYSTORE=~/lp2-testnet/pauser.json
 export LP2_PAUSER_PASSWORD_FILE=~/lp2-testnet/pauser.pw
+export LP2_TREASURY_KEYSTORE=~/lp2-testnet/treasury.json
+export LP2_TREASURY_PASSWORD_FILE=~/lp2-testnet/treasury.pw
 export LP2_STATE_DIR=~/lp2-testnet/full
 export LP2_SENDER_URL=https://...             # where operators' nodes will reach the sender
 demo/public-run full

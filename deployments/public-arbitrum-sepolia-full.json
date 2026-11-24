@@ -91,14 +91,15 @@
       "contract": "Upgrades",
       "source": "contracts/src/authority/Upgrades.sol",
       "node_name": "none: the admin of every proxy, which the Broker, StakeLedger, Claims and the Buyback ask whether their side is stopped",
-      "checks": "deployed last, at the address every proxy names as its admin; each proxy's ERC-1967 admin slot is Upgrades and its implementation slot the code deployed for it; clock() is the RoundClock's proxy; upgrader() and pauser() are U and S, the keys below, and Upgrades refuses to be deployed with one address as both; demo/public-run full refuses, before it sends anything, an authority, upgrade key and pause key that are not three different keys",
+      "checks": "deployed last, at the address every proxy names as its admin; each proxy's ERC-1967 admin slot is Upgrades and its implementation slot the code deployed for it; clock() is the RoundClock's proxy; upgrader() and pauser() are U and S, the keys below, and Upgrades refuses to be deployed with one address as both; demo/public-run full refuses, before it sends anything, an authority, upgrade key, pause key and treasury that are not four different keys",
       "address": null
     }
   ],
   "keys": {
     "authority": "G, Parameters' one authority: a key the owner makes for the testnet alone and gives demo/public-run full as a keystore outside the repository. The run's copy names its address",
     "upgrader": "U, the upgrade key: a key the owner makes for the testnet alone and gives demo/public-run full as a keystore outside the repository, which reads its address only; demo/public-run upgrade and lift send with it. The run's copy names its address",
-    "pauser": "S, the pause key: a key the owner makes for the testnet alone and gives demo/public-run full as a keystore outside the repository, which reads its address only; demo/public-run stop sends with it. The run's copy names its address"
+    "pauser": "S, the pause key: a key the owner makes for the testnet alone and gives demo/public-run full as a keystore outside the repository, which reads its address only; demo/public-run stop sends with it. The run's copy names its address",
+    "treasury": "T, the treasury: a key the owner makes for the testnet alone and gives demo/public-run full as a keystore outside the repository, which reads its address only; Claims pays the treasury to it, and the team sends the treasury's payouts with it. The run's copy names its address"
   },
   "node": {
     "source": "https://github.com/livepeer/node",
@@ -255,8 +256,8 @@
     },
     {
       "stand_in": "Treasury address",
-      "for": "The treasury (R-10)",
-      "value": "An address the run makes up and whose key nobody holds, fixed in Claims at deployment; it receives each round's treasury amount and what the validator division leaves"
+      "for": "The treasury (R-10), and the votes that decide what it pays out",
+      "value": "An address named at deployment and fixed in Claims; it receives each round's treasury amount and what the validator division leaves, and what it pays out is what its key signs. Here T, a key the owner makes for the testnet alone and gives demo/public-run full as a keystore outside the repository, which reads its address only; the team sends the treasury's payouts with it"
     },
     {
       "stand_in": "Scripted validators",

@@ -346,8 +346,7 @@ def main() -> int:
         new_key(who)
         if who != "deployer":
             KEYS[who] = keystore(who, pw)
-    ADDR["Treasury"] = "0x" + os.urandom(20).hex()
-    common.NAMES[ADDR["Treasury"].lower()] = "Treasury"
+    new_key("Treasury")   # the treasury, whose key the run holds
     deploy_rewards()
     send(KEY["deployer"], C["TestLPT"], "transfer(address,uint256)", ADDR["F"], FAUCET_LPT)
     for n in ("N", "M", "S", "X"):

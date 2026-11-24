@@ -142,17 +142,23 @@ def main() -> int:
     g = authority()
     # The upgrade key U and the pause key S (R-27): named in Upgrades at
     # deployment; demo/public-run upgrade, stop and lift send with them. The
-    # run reads their addresses only and sends nothing with them.
+    # treasury T: fixed in Claims at deployment (R-10); the team pays out
+    # what it holds with its key. The run reads their addresses only and
+    # sends nothing with them.
     u = public.keystore_address("UPGRADER", "The upgrade key's keystore")[0]
     s = public.keystore_address("PAUSER", "The pause key's keystore")[0]
-    if len({g.lower(), u.lower(), s.lower()}) != 3:
-        raise NotRun("the authority, the upgrade key and the pause key must be three different keys. Nothing was sent")
+    t = public.keystore_address("TREASURY", "The treasury's keystore")[0]
+    if len({g.lower(), u.lower(), s.lower(), t.lower()}) != 4:
+        raise NotRun("the authority, the upgrade key, the pause key and the treasury must be four different keys. "
+                     "Nothing was sent")
     public.ROLES = ROLES
-    chain_id = public.open_state(deployment="full")
+    chain_id = public.open_state(deployment="full", treasury=t)
     sender_url(chain_id)   # the handover's deployment.json names it: checked before anything is sent
     state = public.STATE
-    if state["deployer"].lower() in (u.lower(), s.lower()):
-        raise NotRun("the upgrade key or the pause key is the deployer's key. Nothing was sent")
+    if state["deployer"].lower() in (u.lower(), s.lower(), t.lower()):
+        raise NotRun("the upgrade key, the pause key or the treasury is the deployer's key. Nothing was sent")
+    if state["accounts"]["Treasury"].lower() != t.lower():
+        raise NotRun(f"this state directory's treasury is {state['accounts']['Treasury']}, not {t}. Nothing was sent")
     for field, got in (("authority", g), ("upgrader", u), ("pauser", s)):
         if state.get(field, got).lower() != got.lower():
             raise NotRun(f"this state directory's {field} is {state[field]}, not {got}. Nothing was sent")
@@ -167,7 +173,7 @@ def main() -> int:
     say("Public run, full system: the buyback buys and burns test LPT, and an announced parameter change counts seven "
         "rounds later, in real time; then the deployment is handed over to services without the deployer's key")
     say(f"  chain id {chain_id}, {public.ALLOWED_CHAINS[chain_id]}; state directory outside the repository")
-    say(f"  deployer {state['deployer']}; authority G {g}; upgrade key U {u}; pause key S {s}; N {ADDR['N']}, "
+    say(f"  deployer {state['deployer']}; authority G {g}; upgrade key U {u}; pause key S {s}; treasury T {t}; N {ADDR['N']}, "
         f"P {ADDR['P']}, V {ADDR['V']}, keeper {ADDR['Keeper']}, faucet {ADDR['Faucet']}")
 
     if all(n in state["done"] for n in ("buy", "change before", "change from")):
@@ -195,7 +201,7 @@ def main() -> int:
     say("\n2. Deploying full system (round 1 starts with the round clock)")
     deploy()
     say("  contracts: " + ", ".join(f"{k} {v}" for k, v in C.items()))
-    say(f"  from block {common.FROM_BLOCK}; treasury {ADDR['Treasury']} (no key); Parameters' authority G {g}")
+    say(f"  from block {common.FROM_BLOCK}; treasury T {ADDR['Treasury']}; Parameters' authority G {g}")
     gas = int(os.environ.get("LP2_ROLE_GAS_WEI", "3000000000000000"))
     for who in ROLES:
         public.step(f"gas money to {who}", lambda who=who: public.ksend("deployer", ADDR[who], value=gas) and None)
