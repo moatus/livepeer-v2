@@ -91,7 +91,7 @@ BOUGHT_CLAIMED = "BoughtClaimed(address,uint256,uint256,uint256)"     # paid, cu
 UNPAID_BURNED = c.UNPAID_BURNED
 ANNOUNCED = "Announced(uint256,uint256[],uint256)"
 POOL_STEPS: list[tuple[dict, str, dict]] = []   # the buyback case's steps: receipt, action, fields
-FULL_BURN: list[dict] = []   # the receipt of each buy that burned all it got
+LAST_FULL_BURN: list[dict] = []   # the receipt of the last buy that burned all it got
 
 
 # --- rounds, tickets and buys -------------------------------------------------
@@ -169,7 +169,7 @@ def full_burn(b: dict) -> None:
     m = b["moved"]
     c.check(f"round {b['round']}: the buy burned all it got; nothing reached Claims or the treasury",
             (b["bought"]["burned_wei"], b["credited"], m["Claims"], m["Treasury"]), (b["bought"]["lpt_out_wei"], None, 0, 0))
-    FULL_BURN.append(b["receipt"])
+    LAST_FULL_BURN[:] = [b["receipt"]]
 
 
 def split(b: dict) -> None:
@@ -378,7 +378,7 @@ def run(started: float) -> int:
             b = buy()
             full_burn(b)
             c.check(f"round {r}: boughtOf is all 0", c.words(C["Claims"], "boughtOf(uint256)", r), [0, 0, 0, 0])
-    last_full = FULL_BURN[-1]
+    last_full = LAST_FULL_BURN[0]
 
     c.say(f"\n4. From round S = {s}: the split")
     c.say(f"  round {s - 1}: the shares of rounds 1 to {s - 2} minted, late, as anyone may")
@@ -443,7 +443,7 @@ def run(started: float) -> int:
     c.scan(ordered, ["Claims", "Parameters", "StakeLedger"])
     c.write_case("buyback-split-run", ordered, views, members)
     buyback_case(last_full, genesis)
-    measurements(s, bought_rounds)
+    measurements(s)
     return c.finish(started, f"a system deployed from {BASE_COMMIT[:12]} took the split by three upgrades with every "
                              "view the same across each apply; each buy burned, sent the treasury and handed Claims "
                              "its amounts, the claims and the share mints paid them out, and the closing burns "
@@ -477,7 +477,7 @@ def buyback_case(last: dict, genesis: int) -> None:
     c.check("the calculator reproduces the buys' case", done.returncode, 0)
 
 
-def measurements(s: int, bought_rounds: list[int]) -> None:
+def measurements(s: int) -> None:
     """Per round, N's fees, its emission paid, N(R), paid(R) and what the
     closing burn burned; and what N earned for its equal work in a round
     with a buy and one without."""
@@ -499,5 +499,6 @@ def measurements(s: int, bought_rounds: list[int]) -> None:
         c.say(f"    round {r} ({what}): {bb.usdc(c.call(C['Broker'], 'feesOf(uint256,address)', r, n) // 2)} USDC kept "
               f"of its fees, and {c.lpt(whole)} LPT claimed: {c.lpt(emission.get(r, 0))} emission and "
               f"{c.lpt(bought_paid.get(r, 0))} bought")
-    c.check("N's claim with a buy paid more than its claim for the same work without one",
+    c.check("N's claim for its work in the buy round paid a bought part; its claim for the same work in the round "
+            "with no buy paid none",
             bought_paid.get(s, 0) > 0 and bought_paid.get(s + 1, 0) == 0, True)

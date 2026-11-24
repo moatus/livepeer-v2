@@ -36,6 +36,7 @@ type fakeChain struct {
 	moveAt uint64             // the round movedTo is in force from; 0 never
 	none   bool               // group 10 is address 0
 	bought map[uint64]*bought // what Claims was handed in each round; nil: a Claims with no boughtOf
+	closes map[uint64]uint64  // a round's d + 21 where its reward delay is not 7
 }
 
 // bought is a round's N(R), paid(R) and whether its closing burn has run
@@ -78,7 +79,11 @@ func (f *fakeChain) Try(_ context.Context, at common.Address, method string, arg
 		return "", nil
 	case at == claimsAt && method == "burnUnpaid" && f.bought != nil:
 		r := args[0].(*big.Int).Uint64()
-		if f.round-r <= closesAfter {
+		after := uint64(closesAfter)
+		if c, ok := f.closes[r]; ok {
+			after = c
+		}
+		if f.round-r <= after {
 			return "CLAIM_TOO_EARLY", nil
 		}
 		if b := f.bought[r]; b != nil && b.burned {
@@ -341,5 +346,35 @@ func TestAgainstAClaimsWithNoClosingBurnItOnlyMints(t *testing.T) {
 	}
 	if n := strings.Count(out, "answers no boughtOf"); n != 1 {
 		t.Fatalf("logged it %d times, want once:\n%s", n, out)
+	}
+}
+
+// Each round's window closes by its own reward delay. After the delay is
+// shortened, round 11's (delay 79: closes after 100 rounds) is still open
+// in round 42 while round 12's (delay 7) has closed: round 12 is burned at
+// once, and round 11 when its own window closes, in round 112. Each once.
+func TestALaterWindowClosingFirstIsNotHeldUp(t *testing.T) {
+	minted := map[uint64]bool{}
+	for r := uint64(1); r < 200; r++ {
+		minted[r] = true
+	}
+	f := &fakeChain{round: 42, minted: minted, closes: map[uint64]uint64{11: 100},
+		bought: map[uint64]*bought{11: {nodes: 4}, 12: {nodes: 6}}}
+	k := newKeeper(f, claimsAt)
+	tick(t, k)
+	tick(t, k)
+	if want := []string{"burn 12"}; !slices.Equal(f.sent, want) {
+		t.Fatalf("round 42: sent %v, want %v", f.sent, want)
+	}
+	f.round = 111
+	tick(t, k)
+	if want := []string{"burn 12"}; !slices.Equal(f.sent, want) {
+		t.Fatalf("round 111: sent %v, want %v", f.sent, want)
+	}
+	f.round = 112
+	tick(t, k)
+	tick(t, k)
+	if want := []string{"burn 12", "burn 11"}; !slices.Equal(f.sent, want) {
+		t.Fatalf("round 112: sent %v, want %v", f.sent, want)
 	}
 }

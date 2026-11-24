@@ -15,8 +15,9 @@
 // once a round's claim window has closed, what its claims did not pay of
 // what was bought for its nodes is burned. It sends the burn only for a
 // round with something left to burn whose burn has not run, and only
-// when the call would succeed, so a round whose window is still open
-// (CLAIM_TOO_EARLY) waits, with every later round, for a later tick.
+// when the call would succeed: a round whose window is still open
+// (CLAIM_TOO_EARLY) waits for a later tick, and a later round whose own
+// window has already closed, by a shorter reward delay, is not held up.
 // Anyone may make the burn, once, and it never expires. Against a Claims
 // that has no closing burn (code from before it) it logs that once and
 // sends nothing.
@@ -137,12 +138,13 @@ func main() {
 }
 
 type keeper struct {
-	ops    chainOps
-	clock  common.Address
-	claims common.Address // zero: payments, no shares to mint
-	next   uint64         // the first round whose shares it has not seen minted
-	burnAt uint64         // the first round whose closing burn it has not seen done or needless
-	noBurn bool           // Claims answers no boughtOf: logged once
+	ops     chainOps
+	clock   common.Address
+	claims  common.Address  // zero: payments, no shares to mint
+	next    uint64          // the first round whose shares it has not seen minted
+	burnAt  uint64          // every round below it is burned, or has nothing to burn
+	settled map[uint64]bool // rounds from burnAt on that are burned, or have nothing to burn
+	noBurn  bool            // Claims answers no boughtOf: logged once
 
 	params   common.Address    // zero: no buyback to call
 	executor common.Address    // the executor in force at the last tick
@@ -297,10 +299,15 @@ func (k *keeper) mintDue(ctx context.Context) error {
 }
 
 // burnDue makes the closing burn of each ended round from k.burnAt on that
-// has something left to burn and whose burn has not run, stopping at the
-// first whose window is still open: a later round's closes later. A round
-// that has ended holds all it will ever be bought, and its claims only add
-// to what was paid, so one with nothing left to burn never needs it.
+// has something left to burn and whose window has closed. Each round's
+// window closes by its own reward delay (R-28 rule 4), so a later round's
+// can close before an earlier one's when the delay is shortened: a round
+// whose window is still open (CLAIM_TOO_EARLY) stays pending and is asked
+// again next tick, and the rounds after it are still tried. A round that
+// has ended holds all it will ever be bought, and its claims only add to
+// what was paid, so one with nothing left to burn never needs it; one
+// already burned, by anyone, is refused ALREADY_CLAIMED. k.burnAt moves
+// past each round so settled, and k.settled holds those settled above it.
 func (k *keeper) burnDue(ctx context.Context) error {
 	current, err := k.ops.Uint(ctx, k.clock, "currentRound")
 	if err != nil {
@@ -309,8 +316,20 @@ func (k *keeper) burnDue(ctx context.Context) error {
 	if k.burnAt == 0 {
 		k.burnAt = 1
 	}
-	for ; k.burnAt < current.Uint64(); k.burnAt++ {
-		r := new(big.Int).SetUint64(k.burnAt)
+	if k.settled == nil {
+		k.settled = map[uint64]bool{}
+	}
+	defer func() {
+		for k.settled[k.burnAt] {
+			delete(k.settled, k.burnAt)
+			k.burnAt++
+		}
+	}()
+	for round := k.burnAt; round < current.Uint64(); round++ {
+		if k.settled[round] {
+			continue
+		}
+		r := new(big.Int).SetUint64(round)
 		out, err := k.ops.Call(ctx, k.claims, "boughtOf", r)
 		if err != nil {
 			if !k.noBurn {
@@ -322,6 +341,7 @@ func (k *keeper) burnDue(ctx context.Context) error {
 		k.noBurn = false
 		nodes, paid := out[0].(*big.Int), out[2].(*big.Int)
 		if nodes.Cmp(paid) <= 0 {
+			k.settled[round] = true
 			continue
 		}
 		code, err := k.ops.Try(ctx, k.claims, "burnUnpaid", r)
@@ -330,18 +350,20 @@ func (k *keeper) burnDue(ctx context.Context) error {
 		}
 		switch code {
 		case "CLAIM_TOO_EARLY":
-			return nil
+			continue
 		case "ALREADY_CLAIMED":
+			k.settled[round] = true
 			continue
 		case "":
 		default:
-			return fmt.Errorf("burnUnpaid(%d) refused: %s", k.burnAt, code)
+			return fmt.Errorf("burnUnpaid(%d) refused: %s", round, code)
 		}
 		receipt, err := k.ops.Send(ctx, k.claims, "burnUnpaid", r)
 		if err != nil {
 			return err
 		}
-		log.Printf("burned round %d's unpaid %s wei at block %d", k.burnAt, new(big.Int).Sub(nodes, paid), receipt.BlockNumber)
+		k.settled[round] = true
+		log.Printf("burned round %d's unpaid %s wei at block %d", round, new(big.Int).Sub(nodes, paid), receipt.BlockNumber)
 	}
 	return nil
 }
