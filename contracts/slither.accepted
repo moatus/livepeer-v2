@@ -19,14 +19,18 @@ calls-loop: Claims._part(uint256,address,address,uint256) has external calls ins
     The calls are views on StakeLedger, fixed at deployment; the loop is over the rounds the caller lists, so a long list costs only the caller.
 calls-loop: Claims._part(uint256,address,address,uint256) has external calls inside a loop: RewardMath.partOf(pot,ledger.bondAt(holder,node,round),ledger.stakeAt(node,round)) | Calls stack containing the loop: | Claims.withdrawValidatorParts(address,uint256[])
     The calls are views on StakeLedger, fixed at deployment; the loop is over the rounds the caller lists, so a long list costs only the caller.
-calls-loop: Claims._payMember(address,uint256,uint256,uint256,uint256,uint256) has external calls inside a loop: cut = RewardMath.cutOf(paid,ledger.cutAt(m,round)) | Calls stack containing the loop: | Claims.mintRoundShares(uint256)
+calls-loop: Claims._payMember(address,uint256,uint256,uint256,uint256,uint256) has external calls inside a loop: cut = RewardMath.cutOf(paid,ledger.cutAt(m,round)) | Calls stack containing the loop: | Claims.mintRoundShares(uint256) | Claims._mintShares(uint256,address[],uint256[],uint256)
     A view on StakeLedger, fixed at deployment, once per member of the round, at most the validator set size, which only rises and never past 33 (R-25).
-calls-loop: Claims._payMember(address,uint256,uint256,uint256,uint256,uint256) has external calls inside a loop: lpt.mint(payout,cut) | Calls stack containing the loop: | Claims.mintRoundShares(uint256)
+calls-loop: Claims._payMember(address,uint256,uint256,uint256,uint256,uint256) has external calls inside a loop: lpt.mint(payout,cut) | Calls stack containing the loop: | Claims.mintRoundShares(uint256) | Claims._mintShares(uint256,address[],uint256[],uint256)
     TestLPT, fixed at deployment, mints without calling the recipient; once per member of the round, at most the validator set size, which only rises and never past 33 (R-25).
-calls-loop: Claims._payMember(address,uint256,uint256,uint256,uint256,uint256) has external calls inside a loop: payout = registry.payoutOf(m) | Calls stack containing the loop: | Claims.mintRoundShares(uint256)
+calls-loop: Claims._payMember(address,uint256,uint256,uint256,uint256,uint256) has external calls inside a loop: payout = registry.payoutOf(m) | Calls stack containing the loop: | Claims.mintRoundShares(uint256) | Claims._mintShares(uint256,address[],uint256[],uint256)
     A view on Registry, fixed at deployment, once per member of the round, at most the validator set size, which only rises and never past 33 (R-25).
 calls-loop: Claims.mintRoundShares(uint256) has external calls inside a loop: stakes[i] = ledger.stakeAt(members[i],round)
     A view on StakeLedger, fixed at deployment, once per member of the round, at most the validator set size, which only rises and never past 33 (R-25).
+calls-loop: Claims._divideBought(uint256,address[],uint256[],uint256) has external calls inside a loop: cuts[i] = RewardMath.cutOf(paid,ledger.cutAt(m,round)) | Calls stack containing the loop: | Claims.mintRoundShares(uint256)
+    A view on StakeLedger, fixed at deployment, once per member of the round, at most the validator set size, which only rises and never past 33 (R-25).
+calls-loop: Claims._moveBought(address[],uint256[],uint256) has external calls inside a loop: require(bool,string)(lpt.transfer(registry.payoutOf(members[i]),cuts[i]),transfer failed) | Calls stack containing the loop: | Claims.mintRoundShares(uint256)
+    A view on Registry and a transfer of TestLPT, both fixed at deployment, the transfer calling no recipient; once per member of the round, at most the validator set size, which only rises and never past 33 (R-25). Each member's share of V is recorded before the loop, which moves LPT only.
 calls-loop: Scores._seat(address,uint256) has external calls inside a loop: s = ledger.stakeAt(next[j],r) | Calls stack containing the loop: | Scores.optIn(address)
     A view on StakeLedger, fixed at deployment, over the seats, at most the validator set size, which only rises and never past 33 (R-25).
 calls-loop: Scores._seat(address,uint256) has external calls inside a loop: s = ledger.stakeAt(next[j],r) | Calls stack containing the loop: | Scores.seat(address)

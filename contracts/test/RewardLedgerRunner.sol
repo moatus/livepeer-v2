@@ -351,9 +351,10 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
                 seen++;
             } else if (topic == IClaims.ValidatorPaid.selector) {
                 require(k < members.length, "ValidatorPaid for more than the members");
-                whole[k] = paidFromLog(logs[i], r, members[k]);
-                sh.paid += whole[k][0];
-                sh.pots += whole[k][2];
+                uint256[3] memory e = paidFromLog(logs[i], r, members[k]);
+                (whole[k][0], whole[k][1], whole[k][2]) = (whole[k][0] + e[0], whole[k][1] + e[1], whole[k][2] + e[2]);
+                sh.paid += e[0];
+                sh.pots += e[2];
                 paidRound.push(r);
                 paidMember.push(members[k]);
                 k++;

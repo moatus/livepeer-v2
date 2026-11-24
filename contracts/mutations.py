@@ -138,7 +138,7 @@ M = [
  ("pay: validator amount also minted whole to the treasury", [(CL, "lpt.mint(treasury, toTreasury + (validatorAmount - paidOut));", "lpt.mint(treasury, toTreasury + validatorAmount);")], "test_pay_weighted"),
  ("pay: no stake among the members divides by 0", [(RM, "        if (totalStake == 0) return 0;\n", "")], "test_pay_no_stake"),
  ("pay: pots not minted to Claims", [(CL, "        if (pots > 0) lpt.mint(address(this), pots);\n", "")], "test_pay_weighted"),
- ("pay: pot recorded as the whole pay", [(CL, "(v.paid, v.pot) = (paid, pot);", "(v.paid, v.pot) = (paid, paid);")], "test_pay_split"),
+ ("pay: pot recorded as the whole pay", [(CL, "(v.paid, v.pot) = (v.paid + paid, v.pot + pot);", "(v.paid, v.pot) = (v.paid + paid, v.pot + paid);")], "test_pay_split"),
  ("pay: no ValidatorPaid for a member paid 0", [(CL, "        emit IClaims.ValidatorPaid(round, m, payout, paid, cut, pot);", "        if (paid > 0) emit IClaims.ValidatorPaid(round, m, payout, paid, cut, pot);")], "test_pay_no_stake"),
  ("pay: validatorPayOf gives the pot as the cut", [(CL, "return (v.paid, v.paid - v.pot, v.pot);", "return (v.paid, v.pot, v.pot);")], "test_pay_split"),
  ("vparts: paid from the claim's pot", [(CL, "amount += _part(validatorPays[node][round].pot, msg.sender, node, round);", "amount += _part(entitlements[node][round].pot, msg.sender, node, round);")], "test_both_parts_of_a_round"),

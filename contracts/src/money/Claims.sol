@@ -164,39 +164,50 @@ contract Claims is IClaims {
         uint256 score = IScoreSource(address(uint160(params.valuesAt(SCORE_SOURCE, now_)[0]))).scoreOf(node);
         if (score > MAX_SCORE) revert IClaims.SCORE_OUT_OF_RANGE();
 
-        // R-08 with the earning round's fees and stake, both fixed since it
-        // ended, and its ceiling and node share. A round with zero total fees
-        // or zero total stake pays its nodes 0, and the claim closes at 0.
-        // So does a node with no stake at the start of the round (R-24).
-        // R-28: the same ratio divides N(R), the nodes' amount of what was
-        // bought in the round, apart: P_b, with a share of 10^6.
-        uint256 paid = 0;
-        uint256 boughtPaid = 0;
-        uint256 totalFee = broker.totalFees(round);
-        uint256 totalStake = ledger.totalStakeAt(round);
-        if (totalFee != 0 && totalStake != 0) {
-            uint256 fee = broker.feesOf(round, node);
-            uint256 stake = ledger.stakeAt(node, round);
-            paid = RewardMath.nodeReward(
-                _ceiling(round), params.valuesAt(EMISSION, round)[0], fee, totalFee, stake, totalStake, score
-            );
-            uint256 nodes = bought[round].nodes;
-            if (nodes != 0) boughtPaid = RewardMath.nodeReward(nodes, ONE, fee, totalFee, stake, totalStake, score);
-        }
+        (uint256 paid, uint256 boughtPaid) = _rewards(node, round, score);
         // R-24: the cut as at the start of the earning round, of each part.
         uint256 rate = ledger.cutAt(node, round);
         uint256 cut = RewardMath.cutOf(paid, rate);
         uint256 boughtCut = RewardMath.cutOf(boughtPaid, rate);
         // One pot of (round, node), and the whole paid (R-28 rule 3).
         (e.claimed, e.paid, e.pot) = (true, paid + boughtPaid, paid - cut + boughtPaid - boughtCut);
-        if (boughtPaid > 0) bought[round].paid += boughtPaid;
 
         address payout = registry.payoutOf(node);
         emit IClaims.Claimed(node, round, payout, score, paid, cut, paid - cut);
-        if (boughtPaid > 0) emit IClaims.BoughtClaimed(node, round, boughtPaid, boughtCut);
+        if (boughtPaid > 0) _payBought(node, round, payout, boughtPaid, boughtCut);
         if (cut > 0) lpt.mint(payout, cut);
         if (paid - cut > 0) lpt.mint(address(this), paid - cut);
+    }
+
+    /// R-28 rule 3: P_b counted in paid(round), and its cut transferred to
+    /// the payout; the rest, already held here, is in the claim's pot.
+    function _payBought(address node, uint256 round, address payout, uint256 boughtPaid, uint256 boughtCut) private {
+        bought[round].paid += boughtPaid;
+        emit IClaims.BoughtClaimed(node, round, boughtPaid, boughtCut);
         if (boughtCut > 0) require(lpt.transfer(payout, boughtCut), "transfer failed");
+    }
+
+    /// R-08 with the earning round's fees and stake, both fixed since it
+    /// ended, and its ceiling and node share. A round with zero total fees
+    /// or zero total stake pays its nodes 0, and the claim closes at 0. So
+    /// does a node with no stake at the start of the round (R-24). R-28: the
+    /// same ratio divides N(round), the nodes' amount of what was bought in
+    /// the round, apart: P_b, with a share of 10^6.
+    function _rewards(address node, uint256 round, uint256 score)
+        private
+        view
+        returns (uint256 paid, uint256 boughtPaid)
+    {
+        uint256 totalFee = broker.totalFees(round);
+        uint256 totalStake = ledger.totalStakeAt(round);
+        if (totalFee == 0 || totalStake == 0) return (0, 0);
+        uint256 fee = broker.feesOf(round, node);
+        uint256 stake = ledger.stakeAt(node, round);
+        paid = RewardMath.nodeReward(
+            _ceiling(round), params.valuesAt(EMISSION, round)[0], fee, totalFee, stake, totalStake, score
+        );
+        uint256 nodes = bought[round].nodes;
+        if (nodes != 0) boughtPaid = RewardMath.nodeReward(nodes, ONE, fee, totalFee, stake, totalStake, score);
     }
 
     /// The caller's parts of `node`'s claims for `rounds`, transferred out of
@@ -238,13 +249,6 @@ contract Claims is IClaims {
         if (round >= clock.currentRound()) revert IClaims.CLAIM_TOO_EARLY();
         if (minted[round]) revert IClaims.ALREADY_CLAIMED();
         minted[round] = true;
-        // The round's own ceiling and shares (R-07, R-25).
-        uint256 c = _ceiling(round);
-        uint256[] memory shares = params.valuesAt(EMISSION, round);
-        uint256 validatorAmount = RewardMath.amountOf(c, shares[1]);
-        uint256 toTreasury = RewardMath.amountOf(c, shares[2]);
-        emit IClaims.RoundSharesMinted(round, validatorAmount, toTreasury);
-
         address[] memory members = validators.membersAt(round);
         uint256[] memory stakes = new uint256[](members.length);
         uint256 totalStake = 0;
@@ -252,6 +256,22 @@ contract Claims is IClaims {
             stakes[i] = ledger.stakeAt(members[i], round);
             totalStake += stakes[i];
         }
+        // R-28 rule 5 is recorded before anything moves; its LPT moves last.
+        (uint256[] memory boughtCuts, uint256 boughtLeft) = _divideBought(round, members, stakes, totalStake);
+        _mintShares(round, members, stakes, totalStake);
+        _moveBought(members, boughtCuts, boughtLeft);
+    }
+
+    /// R-10's two amounts for `round`, minted: each member's R-14 pay, its
+    /// cut to its payout and its pot to Claims, and the treasury amount with
+    /// what the division leaves to the treasury.
+    function _mintShares(uint256 round, address[] memory members, uint256[] memory stakes, uint256 totalStake) private {
+        // The round's own ceiling and shares (R-07, R-25).
+        uint256 c = _ceiling(round);
+        uint256[] memory shares = params.valuesAt(EMISSION, round);
+        uint256 validatorAmount = RewardMath.amountOf(c, shares[1]);
+        uint256 toTreasury = RewardMath.amountOf(c, shares[2]);
+        emit IClaims.RoundSharesMinted(round, validatorAmount, toTreasury);
         uint256 paidOut = 0;
         uint256 pots = 0;
         for (uint256 i = 0; i < members.length; i++) {
@@ -263,7 +283,6 @@ contract Claims is IClaims {
         // The sum of the floors is at most the validator amount (R-14), so
         // this never underflows: the remainder is what the division left.
         lpt.mint(treasury, toTreasury + (validatorAmount - paidOut));
-        _payBought(round, members, stakes, totalStake);
     }
 
     /// R-14's pay of member `m` of `round`, split as R-24 splits a claim
@@ -277,8 +296,9 @@ contract Claims is IClaims {
         paid = RewardMath.validatorPayOf(c, share, stake, totalStake);
         uint256 cut = RewardMath.cutOf(paid, ledger.cutAt(m, round));
         pot = paid - cut;
+        // Added to what V(round) paid the member (_divideBought): one pot.
         ValidatorPay storage v = validatorPays[m][round];
-        (v.paid, v.pot) = (paid, pot);
+        (v.paid, v.pot) = (v.paid + paid, v.pot + pot);
         address payout = registry.payoutOf(m);
         emit IClaims.ValidatorPaid(round, m, payout, paid, cut, pot);
         if (cut > 0) lpt.mint(payout, cut);
@@ -287,25 +307,36 @@ contract Claims is IClaims {
     /// R-28 rule 5: V(round), what was bought and not burned for the
     /// validators in the round, divided among the same members by the same
     /// stakes, q_m = floor(V x s_m / S), each split by the member's cut at
-    /// the start of the round: the cut transferred to its payout, read now,
-    /// and the rest, already held here, added to its one validator pot. What
-    /// the division leaves, or all of V with no members or no stake among
-    /// them, is transferred to the treasury.
-    function _payBought(uint256 round, address[] memory members, uint256[] memory stakes, uint256 totalStake) private {
-        uint256 amount = bought[round].validators;
-        if (amount == 0) return;
-        uint256 paidOut = 0;
+    /// the start of the round; the rest of q_m, already held here, is the
+    /// member's validator pot, to which the emission's is added. Returns each
+    /// member's cut and what the division leaves, or all of V with no
+    /// members or no stake among them, for _moveBought; nothing moves here.
+    function _divideBought(uint256 round, address[] memory members, uint256[] memory stakes, uint256 totalStake)
+        private
+        returns (uint256[] memory cuts, uint256 left)
+    {
+        cuts = new uint256[](members.length);
+        left = bought[round].validators;
+        if (left == 0) return (cuts, 0);
+        uint256 amount = left;
         for (uint256 i = 0; i < members.length; i++) {
             address m = members[i];
             uint256 paid = RewardMath.validatorPayOf(amount, ONE, stakes[i], totalStake);
-            uint256 cut = RewardMath.cutOf(paid, ledger.cutAt(m, round));
+            cuts[i] = RewardMath.cutOf(paid, ledger.cutAt(m, round));
             ValidatorPay storage v = validatorPays[m][round];
-            (v.paid, v.pot) = (v.paid + paid, v.pot + paid - cut);
-            paidOut += paid;
-            emit IClaims.ValidatorBoughtPaid(round, m, paid, cut);
-            if (cut > 0) require(lpt.transfer(registry.payoutOf(m), cut), "transfer failed");
+            (v.paid, v.pot) = (paid, paid - cuts[i]);
+            left -= paid;
+            emit IClaims.ValidatorBoughtPaid(round, m, paid, cuts[i]);
         }
-        if (amount - paidOut > 0) require(lpt.transfer(treasury, amount - paidOut), "transfer failed");
+    }
+
+    /// Each member's cut of V(round) to its payout, read now, and what the
+    /// division left to the treasury, by transfer.
+    function _moveBought(address[] memory members, uint256[] memory cuts, uint256 left) private {
+        for (uint256 i = 0; i < members.length; i++) {
+            if (cuts[i] > 0) require(lpt.transfer(registry.payoutOf(members[i]), cuts[i]), "transfer failed");
+        }
+        if (left > 0) require(lpt.transfer(treasury, left), "transfer failed");
     }
 
     /// The caller's parts of `node`'s validator pots for `rounds`,
