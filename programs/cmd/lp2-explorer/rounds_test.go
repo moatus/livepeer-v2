@@ -317,6 +317,63 @@ func TestRoundsAreReadOnceNewestFirst(t *testing.T) {
 	t.Logf("%d lines before the kill, %d after one cycle more", len(held), len(lineRounds(t, dir)))
 }
 
+// A bought round whose executor in force cannot be read gets no line: it
+// stays catching up, the rounds before it still get theirs, and it is read
+// again next cycle. Once its line is written it holds the executor, so a
+// restart sends no view of any group, and no stake, for any round in
+// rounds.jsonl.
+func TestABoughtRoundWhoseExecutorFailsIsStoredOnlyWhole(t *testing.T) {
+	const now, boughtIn = 40, 35
+	f := newFake()
+	f.round = now
+	nodes := []common.Address{common.HexToAddress("0xb1"), common.HexToAddress("0xb2")}
+	for _, a := range nodes {
+		f.logs = append(f.logs, registered(a, 101))
+	}
+	for r := uint64(1); r <= now; r++ {
+		f.logs = append(f.logs, started(r, 200+r*10))
+	}
+	f.logs = append(f.logs, bought(executorAt, boughtIn, 200+boughtIn*10+5, 1))
+	f.head = 200 + now*10 + 9
+	f.executorFails = map[uint64]bool{boughtIn: true}
+	cfg := testConfig
+	cfg.node = nil
+	dir := t.TempDir()
+	c := newCounting(f)
+	e := explorerIn(t, dir, c, cfg)
+	e.cycle(context.Background())
+	held := lineRounds(t, dir)
+	if slices.Contains(held, boughtIn) || !slices.Contains(held, boughtIn-1) || !slices.Contains(held, 1) {
+		t.Fatalf("with round %d's executor failing, the lines are of rounds %v", boughtIn, held)
+	}
+	if doc := getJSON(t, handler(e), fmt.Sprintf("/rounds/%d.json", boughtIn)); !strings.Contains(fmt.Sprint(doc["unavailable"]), catchingUp) {
+		t.Errorf("round %d, its line not read, is not catching up: %v", boughtIn, doc["unavailable"])
+	}
+
+	f.executorFails = nil
+	e.cycle(context.Background())
+	if l, _ := e.ix.Line(boughtIn); l == nil || l.Values[index.ExecutorGroup.Name] == nil {
+		t.Fatalf("read again, round %d has no line holding its executor", boughtIn)
+	}
+	held = lineRounds(t, dir)
+	e.ix.Close()
+
+	c2 := newCounting(f)
+	e2 := explorerIn(t, dir, c2, cfg)
+	e2.cycle(context.Background())
+	for _, r := range held {
+		// Round 1's one view is the index's, not a line's: once a start it
+		// reads the deployment's executor, valuesAt(10, 1).
+		allowed := 0
+		if r == 1 {
+			allowed = 1
+		}
+		if k := c2.in(r, r); k != allowed {
+			t.Errorf("started again, it sent %d views of round %d, already in rounds.jsonl", k, r)
+		}
+	}
+}
+
 // A request holding the snapshot of one branch never reads a line of the
 // branch that replaced it: after a rollback the index has written round
 // 2's line again with another stake, and the round's page from the old

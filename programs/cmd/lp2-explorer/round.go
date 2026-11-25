@@ -338,7 +338,10 @@ func (e *explorer) lineBudget() int {
 // 6 request elements a round, and for a round with a buy its executor in
 // force (group 10), one more, until the cycle's budget is spent. A round
 // has ended once the index has read the next one's start, so its nodes
-// and fees are known.
+// and fees are known. A line is written whole or not at all: a bought
+// round whose executor is not read gets no line, stays catching up and is
+// read again next cycle, so a stored line is never read again after a
+// restart. The rounds before it do not wait on it.
 func (e *explorer) readLines(ctx context.Context, hash common.Hash) error {
 	t := e.ix.Totals()
 	if t.Now < 2 {
@@ -384,20 +387,21 @@ func (e *explorer) readLines(ctx context.Context, hash common.Hash) error {
 			vs = append(vs, stakes[i])
 		}
 		e.call(ctx, at(hash), vs...)
+		used += cost
 		for _, v := range vs {
 			if v.err != nil && v != executor {
 				return fmt.Errorf("%s: %w", v.what, v.err)
 			}
+		}
+		if executor != nil && executor.err != nil {
+			continue // the snapshot, reading it too, gives the reason
 		}
 		line := index.RoundLine{Round: r, Values: map[string][]*big.Int{}, TotalStake: totalStake.out[0].(*big.Int),
 			Stake: map[common.Address]*big.Int{}}
 		for i, g := range index.LineGroups {
 			line.Values[g.Name] = groups[i].out[0].([]*big.Int)
 		}
-		// An executor not read leaves the line without it, for the
-		// snapshot to read as it reads any round's: the rest of the line,
-		// and the rounds after it, do not wait on it.
-		if executor != nil && executor.err == nil {
+		if executor != nil {
 			line.Values[index.ExecutorGroup.Name] = executor.out[0].([]*big.Int)
 		}
 		for i, n := range nodes {
@@ -408,7 +412,6 @@ func (e *explorer) readLines(ctx context.Context, hash common.Hash) error {
 		if err := e.ix.WriteLine(line); err != nil {
 			return err
 		}
-		used += cost
 		wrote++
 	}
 	return nil
