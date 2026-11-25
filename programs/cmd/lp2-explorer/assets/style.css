@@ -260,6 +260,7 @@ dl.facts dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .chart { display: block; width: 100%; height: 120px; padding: 16px 20px 0; }
 .chart rect { fill: var(--green-fill); }
 .axis { display: flex; justify-content: space-between; padding: 4px 20px 12px; color: var(--subtle-foreground); font-size: 11px; }
+.axis > div { display: flex; justify-content: space-between; }
 /* The fee flow: each stage a bar of its parts, with a legend of figures. */
 .flow { padding: 4px 20px 8px; }
 .stage { padding: 14px 0; border-top: 1px solid var(--hairline); }

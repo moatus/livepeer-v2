@@ -17,7 +17,7 @@
 {{split .Segs}}<ul class="legend">{{range .Segs}}<li><span class="sw {{.Class}}"></span><span class="lk">{{.Label}}</span><span class="lv">{{$.Seg . .All}}</span>{{with $.Doc.FeeFlow.LastRound}}<span class="ls">round {{.Round}}: {{end}}{{if $.Doc.FeeFlow.LastRound}}{{if .Last}}{{$.Seg . .Last}}{{else}}not by round{{end}}</span>{{end}}</li>{{end}}</ul></div>
 {{end}}{{else}}<p class="empty">{{$.Missing}}</p>{{end}}</div></section>
 <section><div class="head"><h2>LPT minted and burned each round</h2><p>{{with $.Doc.Minted.From}}Rounds {{.}} to {{$.Num $.Doc.Minted.To}}{{else}}The last {{48}} ended rounds{{end}}: each mint and burn in the round its transaction ran in. Minted above, burned below, each on its own scale; a bar's title gives its figures.</p></div>
-<div class="card">{{if $.Doc.Minted.Minted}}{{minted $.Doc.Minted.Minted}}<div class="axis"><span>Round {{$.Num $.Doc.Minted.From}}</span><span>Round {{$.Num $.Doc.Minted.To}}</span></div>
+<div class="card">{{if $.Doc.Minted.Minted}}{{minted $.Doc.Minted.Minted}}
 <ul class="legend inline"><li><span class="sw node"></span>Minted to nodes, by their claims</li><li><span class="sw validators"></span>To the validators</li><li><span class="sw treasury"></span>To the treasury</li><li><span class="sw burned"></span>Burned</li></ul>
 {{else}}<p class="empty">{{if $.Read}}No round has ended yet{{else}}{{$.Missing}}{{end}}</p>{{end}}</div></section>
 <section><div class="head"><h2>Validator set</h2><p>The validators this round, and the buyback executor in force.</p></div>

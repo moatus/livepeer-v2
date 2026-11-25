@@ -29,8 +29,9 @@ type snapshot struct {
 	block, time   uint64
 	unavailable   []string
 	network       NetworkDoc
-	fees          []RoundFlow // every round's fees, oldest first
-	buys          []Buy       // every buy counted, in chain order
+	fees          []RoundFlow     // every round's fees, oldest first
+	buys          []Buy           // every buy counted, in chain order
+	unread        map[uint64]bool // rounds with a buy whose executor in force was not read
 	orchestrators []NodeRow
 	nodes         map[common.Address]*NodeDoc
 	apps          []AppRow
@@ -282,11 +283,20 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 			r.add(members.what, members.err)
 		}
 	}
+	// A buy whose round's executor was not read may or may not count:
+	// its round is unread, and every figure it would be in is null.
 	var buys []Buy
+	unread := map[uint64]bool{}
 	for _, b := range t.Buys {
-		v := inForce[b.Round]
-		named := asAddress(r.first(v))
-		if named == nil || *named != b.Executor {
+		if unread[b.Round] {
+			continue
+		}
+		named := asAddress(r.first(inForce[b.Round]))
+		if named == nil {
+			unread[b.Round] = true
+			continue
+		}
+		if *named != b.Executor {
 			continue // not the executor in force for its round
 		}
 		buys = append(buys, Buy{Round: b.Round, Block: b.Block, Tx: b.Tx, Executor: b.Executor,
@@ -300,15 +310,19 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		fees = append(fees, RoundFlow{Round: k, Flow: sumFlows(t.Fees[k])})
 	}
 	slices.SortFunc(fees, func(a, b RoundFlow) int { return int(a.Round) - int(b.Round) })
-	s.fees, s.buys = fees, buys
+	s.fees, s.buys, s.unread = fees, buys, unread
 	net.TotalFees = feesOf(t, now, nil)
-	economy(net, t, buys, now, r.first(burnNow), burnLast, r)
-	latest := make([]Buy, 0, keepBuys)
-	for i := len(buys) - 1; i >= 0 && len(latest) < keepBuys; i-- {
-		latest = append(latest, buys[i])
+	economy(net, t, buys, unread, now, r.first(burnNow), burnLast, r)
+	var latestBuys *[]Buy
+	if len(unread) == 0 {
+		latest := make([]Buy, 0, keepBuys)
+		for i := len(buys) - 1; i >= 0 && len(latest) < keepBuys; i-- {
+			latest = append(latest, buys[i])
+		}
+		latestBuys = &latest
 	}
 	testnet := Testnet{Round: &now, RoundStartBlock: net.RoundStartBlock, RoundStartTime: startTime,
-		TotalFees: net.TotalFees, Validators: validators, Executor: net.Executor, Buys: &latest}
+		TotalFees: net.TotalFees, Validators: validators, Executor: net.Executor, Buys: latestBuys}
 
 	// The nodes.
 	for _, n := range nodes {
@@ -447,9 +461,13 @@ const chartRounds = 48
 // economy sets the Network page's headline, fee flow and chart from the
 // index's events, the counted buys, and the views read: LPT's supply and
 // the network share held, set already, and the burn shares. Every stage
-// is a sum of events; none is worked out from a rule.
-func economy(net *NetworkDoc, t *index.Totals, buys []Buy, now uint64, burnNow *big.Int, burnLast *view, r *reasons) {
+// is a sum of events; none is worked out from a rule. A figure a buy of
+// an unread round would be in is null: never a sum that may miss it.
+func economy(net *NetworkDoc, t *index.Totals, buys []Buy, unread map[uint64]bool, now uint64, burnNow *big.Int, burnLast *view, r *reasons) {
 	all := flowIn(t, buys, nil)
+	if len(unread) > 0 {
+		all.Spent, all.Bought, all.Burned = nil, nil, nil
+	}
 	all.BurnPPM = newInt(burnNow)
 	net.FeeFlow.AllTime = &AllTimeFlow{FeeFlow: all, Held: net.NetworkHeld}
 	h := &net.Headline
@@ -457,20 +475,31 @@ func economy(net *NetworkDoc, t *index.Totals, buys []Buy, now uint64, burnNow *
 	if now > 1 {
 		last := now - 1
 		f := flowIn(t, buys, &last)
+		if unread[last] {
+			f.Spent, f.Bought, f.Burned = nil, nil, nil
+		}
 		f.BurnPPM = newInt(r.first(burnLast))
 		net.FeeFlow.LastRound = &RoundFeeFlow{Round: last, FeeFlow: f}
 		h.FeesLastRound = f.Fees
 	}
 
-	// Minted and burned, in all and by the round each ran in.
+	// Minted and burned, in all, and by the round each ran in for the
+	// charted rounds, the last chartRounds ended.
 	minted, burned := new(big.Int), new(big.Int)
 	type ran struct{ nodes, validators, treasury, burned big.Int }
-	byRound := map[uint64]*ran{}
+	var chart []ran
+	var from, to uint64
+	if now > 1 {
+		to = now - 1
+		from = firstOf(to, chartRounds)
+		chart = make([]ran, to-from+1)
+	}
+	var none ran // where a round outside the chart is summed, and dropped
 	in := func(k uint64) *ran {
-		if byRound[k] == nil {
-			byRound[k] = &ran{}
+		if k < from || k > to || chart == nil {
+			return &none
 		}
-		return byRound[k]
+		return &chart[k-from]
 	}
 	for _, claims := range t.Claims {
 		for _, c := range claims {
@@ -496,18 +525,22 @@ func economy(net *NetworkDoc, t *index.Totals, buys []Buy, now uint64, burnNow *
 		x := in(u.RanIn)
 		x.burned.Add(&x.burned, u.Amount)
 	}
-	h.Minted, h.Burned, h.Net = newInt(minted), newInt(burned), newInt(new(big.Int).Sub(minted, burned))
+	h.Minted = newInt(minted)
+	if len(unread) == 0 {
+		h.Burned, h.Net = newInt(burned), newInt(new(big.Int).Sub(minted, burned))
+	}
 
 	net.Minted.Minted = []MintedRound{}
-	if now > 1 {
-		to := now - 1
-		from := max(1, int64(to)-chartRounds+1)
-		f := uint64(from)
-		net.Minted.From, net.Minted.To = &f, &to
-		for k := f; k <= to; k++ {
-			x := in(k)
-			net.Minted.Minted = append(net.Minted.Minted, MintedRound{Round: k, Nodes: newInt(&x.nodes),
-				Validators: newInt(&x.validators), Treasury: newInt(&x.treasury), Burned: newInt(&x.burned)})
+	if chart != nil {
+		net.Minted.From, net.Minted.To = &from, &to
+		for i := range chart {
+			k, x := from+uint64(i), &chart[i]
+			m := MintedRound{Round: k, Nodes: newInt(&x.nodes), Validators: newInt(&x.validators),
+				Treasury: newInt(&x.treasury), Burned: newInt(&x.burned)}
+			if unread[k] {
+				m.Burned = nil
+			}
+			net.Minted.Minted = append(net.Minted.Minted, m)
 		}
 	}
 }

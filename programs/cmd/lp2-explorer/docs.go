@@ -120,7 +120,10 @@ type NetworkDoc struct {
 // may be negative. Supply is LPT's totalSupply at the block. In round 1
 // no round has ended: the last round's fees are null, and so is
 // FeeFlows.LastRound, which is not a figure that failed to be read and is
-// not listed in "unavailable".
+// not listed in "unavailable". A buy whose round's executor in force was
+// not read may or may not count: every figure it would be in (burned and
+// net here, the buy stages of a flow, a charted round's burn, a list of
+// buys holding its round) is null until it is read, its reason listed.
 type Headline struct {
 	FeesLastRound *Int `json:"fees_last_round_usdc_micro"`
 	Fees          *Int `json:"fees_usdc_micro"`
@@ -198,7 +201,8 @@ type MintedRound struct {
 // RoundsDoc is /rounds.json: lists keyed by round, from and to (the
 // newest rounds by default, ?from=A&to=B for others): every round's fees
 // with its node and network amounts, and every buy of the executor in
-// force for its round, oldest first.
+// force for its round, oldest first: null while a round of the window has
+// a buy whose executor in force was not read.
 type RoundsDoc struct {
 	Head
 	From        *uint64      `json:"from"`

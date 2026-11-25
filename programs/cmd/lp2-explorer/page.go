@@ -169,13 +169,16 @@ type flowRow struct {
 }
 
 // split draws a stage as one bar, each part as wide as its share of the
-// parts' sum in all, its figure in its title.
+// parts' sum in all, its figure in its title. While a part is not read
+// the bar is drawn empty: the others' widths would overstate them.
 func split(segs []flowSeg) template.HTML {
 	sum := new(big.Int)
 	for _, g := range segs {
-		if g.All != nil {
-			sum.Add(sum, g.All.big())
+		if g.All == nil {
+			sum = nil
+			break
 		}
+		sum.Add(sum, g.All.big())
 	}
 	var b strings.Builder
 	b.WriteString(`<svg class="split" viewBox="0 0 1000 14" preserveAspectRatio="none" role="img" aria-label="`)
@@ -220,7 +223,8 @@ func nilBig(n *Int) *big.Int {
 // mintedChart is LPT minted and burned in each charted round, drawn on
 // the server: minted above, stacked by who it went to, and burned below on
 // a scale of its own; a slot for each of chartRounds, so a short history
-// keeps the bars' width. Each bar's title gives its round and figures.
+// keeps the bars' width, and the captions under the slots it fills. Each
+// bar's title gives its round and figures; a burn not read has no bar.
 func mintedChart(rows []MintedRound) template.HTML {
 	if len(rows) == 0 {
 		return ""
@@ -232,11 +236,17 @@ func mintedChart(rows []MintedRound) template.HTML {
 		if m.Cmp(topMint) > 0 {
 			topMint = m
 		}
-		if r.Burned.big().Cmp(topBurn) > 0 {
+		if r.Burned != nil && r.Burned.big().Cmp(topBurn) > 0 {
 			topBurn = r.Burned.big()
 		}
 	}
-	lpt := func(n *Int) string { v, _ := roundUnits(n.big(), 18, readPlaces); return v }
+	lpt := func(n *Int) string {
+		if n == nil {
+			return "not read"
+		}
+		v, _ := roundUnits(n.big(), 18, readPlaces)
+		return v
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `<svg class="minted" viewBox="0 0 %d 150" preserveAspectRatio="none" role="img" aria-label="LPT minted and burned per round">`, chartRounds*10)
 	b.WriteString(fmt.Sprintf(`<line class="base" x1="0" y1="100" x2="%d" y2="100"/>`, chartRounds*10))
@@ -256,13 +266,15 @@ func mintedChart(rows []MintedRound) template.HTML {
 				fmt.Fprintf(&b, `<rect class="%s" x="%.0f" y="%.2f" width="8" height="%.2f"/>`, part.class, x, y, h)
 			}
 		}
-		if h := 46 * share(r.Burned.big(), topBurn); h > 0 {
+		if h := 46 * share(nilBig(r.Burned), topBurn); h > 0 {
 			fmt.Fprintf(&b, `<rect class="burned" x="%.0f" y="102" width="8" height="%.2f"/>`, x, h)
 		}
 		// A slot whose round has neither still carries its title.
 		fmt.Fprintf(&b, `<rect class="slot" x="%.0f" y="0" width="10" height="150"/></g>`, x-1)
 	}
 	b.WriteString(`</svg>`)
+	fmt.Fprintf(&b, `<div class="axis"><div style="width:%.4f%%"><span>Round %d</span><span>Round %d</span></div></div>`,
+		100*float64(len(rows))/chartRounds, rows[0].Round, rows[len(rows)-1].Round)
 	return template.HTML(b.String())
 }
 

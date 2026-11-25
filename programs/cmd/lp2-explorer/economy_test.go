@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -261,6 +264,13 @@ func TestTheNetworkDocumentIsBounded(t *testing.T) {
 		if l := doc.FeeFlow.LastRound; l == nil || l.Fees.big().Int64() != 100_000_000 {
 			t.Errorf("round %d: the last round's fees are not every node's: %+v", c.round, l)
 		}
+		// The captions sit under the slots the rounds fill, the last under
+		// the last round's: at round 30, 29 of 48.
+		caption := fmt.Sprintf(`width:%.4f%%"><span>Round %d</span><span>Round %d</span>`,
+			100*float64(c.charted)/48, *doc.Minted.From, *doc.Minted.To)
+		if !strings.Contains(get(t, handler(e), "/network"), caption) {
+			t.Errorf("round %d: the chart's captions are not under its %d rounds", c.round, c.charted)
+		}
 		if c.round == 700 {
 			t.Logf("/network.json at 100 nodes and round 700: %d bytes", len(body))
 		}
@@ -309,4 +319,113 @@ func httpGet(h http.Handler, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 	return w
+}
+
+// A buy whose round's executor in force was not read may or may not
+// count: every figure it would be in is null, its reason listed, and every
+// other figure stays read. Buys in rounds 3, 7 and 11 (the last ended),
+// each burning 2: with round 7's read failing, the headline's burned and
+// net, the all-time flow's buy stages, round 7's charted burn, a
+// /rounds.json window holding round 7 and the node page's latest buys are
+// null, never a sum without it; with round 11's failing, the last round's
+// buy stages too. With every read answered, every figure is there.
+func TestAnUnreadExecutorLeavesItsBuysFiguresNull(t *testing.T) {
+	str := func(n *Int) string {
+		if n == nil {
+			return "null"
+		}
+		return n.big().String()
+	}
+	for _, c := range []struct {
+		fails                                      uint64
+		burned, net, allBurned, lastBurned, chart7 string
+		latest                                     bool
+	}{
+		{7, "null", "null", "null", "2", "null", false},
+		{11, "null", "null", "null", "null", "2", false},
+		{0, "6", "54", "6", "2", "2", true},
+	} {
+		f := newFake()
+		f.executorFails = map[uint64]bool{c.fails: true}
+		f.logs = []types.Log{started(1, 101), registered(nodeAt, 110), settled(150, 7, nodeAt, 1_000, 500, 500),
+			bought(executorAt, 3, 300, 1), bought(executorAt, 7, 700, 1), bought(executorAt, 11, 900, 1),
+			event(claimsAt, "RoundSharesMinted", 910, u(7), n(10), n(50)), started(12, 950)}
+		e := newTestExplorer(t, f, testConfig)
+		h := handler(e)
+		e.cycle(context.Background())
+		doc := e.served().networkDoc()
+		hd, all, last := doc.Headline, doc.FeeFlow.AllTime, doc.FeeFlow.LastRound
+		ok := len(doc.Unavailable) == 0
+		if c.fails != 0 {
+			ok = len(doc.Unavailable) == 1 &&
+				strings.HasPrefix(doc.Unavailable[0], fmt.Sprintf("round %d's buyback executor: ", c.fails))
+		}
+		if !ok {
+			t.Errorf("round %d failing: unavailable %v", c.fails, doc.Unavailable)
+		}
+		var chart7 string
+		for _, r := range doc.Minted.Minted {
+			if r.Round == 7 {
+				chart7 = str(r.Burned)
+			}
+		}
+		got := []string{str(hd.Burned), str(hd.Net), str(all.Burned), str(last.Burned), chart7}
+		want := []string{c.burned, c.net, c.allBurned, c.lastBurned, c.chart7}
+		if !slices.Equal(got, want) {
+			t.Errorf("round %d failing: burned, net, all-time burned, last round burned, round 7 charted: %v, want %v",
+				c.fails, got, want)
+		}
+		if c.fails != 0 && (all.Spent != nil || all.Bought != nil) {
+			t.Errorf("round %d failing: all-time spent %s, bought %s", c.fails, str(all.Spent), str(all.Bought))
+		}
+		// Figures no buy is in stay read.
+		if str(hd.Minted) != "60" || str(hd.Fees) != "1000" || hd.Supply == nil || str(all.Fees) != "1000" ||
+			str(all.NotBurned) != "0" || last.Fees == nil {
+			t.Errorf("round %d failing: a figure no buy is in is gone: %+v, %+v", c.fails, hd, all.FeeFlow)
+		}
+		window, early := getJSON(t, h, "/rounds.json"), getJSON(t, h, "/rounds.json?from=1&to=5")
+		if (window["buys"] != nil) != c.latest || window["fees_by_round"] == nil {
+			t.Errorf("round %d failing: /rounds.json buys %v, fees %v", c.fails, window["buys"], window["fees_by_round"])
+		}
+		if b, _ := early["buys"].([]any); len(b) != 1 {
+			t.Errorf("round %d failing: rounds 1 to 5, without the unread round, list %v", c.fails, early["buys"])
+		}
+		if latest := getJSON(t, h, nodePath)["testnet"].(map[string]any)["buys"]; (latest != nil) != c.latest {
+			t.Errorf("round %d failing: the node page's latest buys %v", c.fails, latest)
+		}
+		if page := get(t, h, "/network"); !strings.Contains(page, "LPT burned, all-time") {
+			t.Errorf("round %d failing: the Network page did not draw", c.fails)
+		}
+	}
+}
+
+// A single-ended window counts listRounds from or to its one end in
+// unsigned rounds, from round 1 at the least and the largest round at the
+// most, across the signed boundary too; never wrapping.
+func TestASingleEndedWindowNeverWraps(t *testing.T) {
+	const top = math.MaxUint64
+	for _, c := range []struct {
+		q        string
+		from, to uint64
+	}{
+		{"to=9223372036854775831", 9223372036854775808, 9223372036854775831},
+		{"to=9223372036854775807", 9223372036854775784, 9223372036854775807},
+		{"to=18446744073709551615", top - 23, top},
+		{"to=23", 1, 23},
+		{"to=24", 1, 24},
+		{"to=25", 2, 25},
+		{"from=9223372036854775800", 9223372036854775800, 9223372036854775823},
+		{"from=18446744073709551615", top, top},
+		{"from=18446744073709551600", 18446744073709551600, top},
+		{"from=18446744073709551592", 18446744073709551592, top},
+	} {
+		q, _ := url.ParseQuery(c.q)
+		from, to, err := window(q, 300)
+		if err != nil || from != c.from || to != c.to {
+			t.Errorf("%s: %d to %d, %v; want %d to %d", c.q, from, to, err, c.from, c.to)
+		}
+	}
+	if from, to, err := window(url.Values{}, 9223372036854775900); err != nil || to-from+1 != 24 {
+		t.Errorf("default past the signed boundary: %d to %d, %v", from, to, err)
+	}
 }

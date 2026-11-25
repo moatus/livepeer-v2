@@ -64,12 +64,14 @@ type fakeChain struct {
 	round    uint64
 	chainID  uint64
 	executor func(round uint64) common.Address // valuesAt(10, round)
-	score    map[common.Address]int64
-	deposit  [2]int64 // earmarkOf(payer, 0): the amount and its pending release
-	logs     []types.Log
-	down     bool
-	revert   map[common.Address]bool // calls to these contracts fail
-	requests int                     // request elements answered
+	// executorFails are the rounds whose valuesAt(10, round) fails.
+	executorFails map[uint64]bool
+	score         map[common.Address]int64
+	deposit       [2]int64 // earmarkOf(payer, 0): the amount and its pending release
+	logs          []types.Log
+	down          bool
+	revert        map[common.Address]bool // calls to these contracts fail
+	requests      int                     // request elements answered
 	// claimedOnly is a round each node's entitlement says is claimed, with
 	// no Claimed event among the logs.
 	claimedOnly map[common.Address]uint64
@@ -205,6 +207,9 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 		case groupScoreSource:
 			out = []any{[]*big.Int{new(big.Int).SetBytes(scoresAt.Bytes())}}
 		case groupExecutor:
+			if f.executorFails[args[1].(*big.Int).Uint64()] {
+				return nil, errors.New("execution reverted")
+			}
 			out = []any{[]*big.Int{new(big.Int).SetBytes(f.executor(args[1].(*big.Int).Uint64()).Bytes())}}
 		case groupRewardDelay:
 			out = []any{[]*big.Int{n(7)}}

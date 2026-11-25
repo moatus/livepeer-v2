@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -322,7 +323,8 @@ const (
 )
 
 // window is the rounds a request asks for, from and to: ?from=A&to=B,
-// either alone giving listRounds from or to it, neither the newest
+// either alone giving listRounds from or to it (from round 1 at the
+// least, to the largest round at the most), neither the newest
 // listRounds to newest. A span over maxRounds, from after to, or a round
 // that is not a whole number above 0 is refused with its reason.
 func window(q url.Values, newest uint64) (from, to uint64, err error) {
@@ -348,11 +350,15 @@ func window(q url.Values, newest uint64) (from, to uint64, err error) {
 	switch {
 	case !hasFrom && !hasTo:
 		to = max(newest, 1)
-		from = uint64(max(1, int64(to)-listRounds+1))
+		from = firstOf(to, listRounds)
 	case !hasTo:
-		to = from + listRounds - 1
+		// The end stops at the largest round rather than wrap past it.
+		to = from + (listRounds - 1)
+		if to < from {
+			to = math.MaxUint64
+		}
 	case !hasFrom:
-		from = uint64(max(1, int64(to)-listRounds+1))
+		from = firstOf(to, listRounds)
 	}
 	if from > to {
 		return 0, 0, fmt.Errorf("from %d is after to %d", from, to)
@@ -361,6 +367,15 @@ func window(q url.Values, newest uint64) (from, to uint64, err error) {
 		return 0, 0, fmt.Errorf("rounds %d to %d are %d rounds; at most %d are listed at once", from, to, to-from+1, maxRounds)
 	}
 	return from, to, nil
+}
+
+// firstOf is the first of the count rounds that end at round to, or 1
+// when fewer than count precede it.
+func firstOf(to, count uint64) uint64 {
+	if to < count {
+		return 1
+	}
+	return to - count + 1
 }
 
 // roundsDoc is /rounds.json for the rounds q asks for, or the reason it
@@ -385,13 +400,19 @@ func (v served) roundsDoc(q url.Values) (RoundsDoc, error) {
 			fees = append(fees, f)
 		}
 	}
+	doc.FeesByRound = &fees
+	for k := range v.snap.unread {
+		if k >= from && k <= to {
+			return doc, nil // a buy of the window may be missing: no list
+		}
+	}
 	buys := []Buy{}
 	for _, b := range v.snap.buys {
 		if b.Round >= from && b.Round <= to {
 			buys = append(buys, b)
 		}
 	}
-	doc.FeesByRound, doc.Buys = &fees, &buys
+	doc.Buys = &buys
 	return doc, nil
 }
 
