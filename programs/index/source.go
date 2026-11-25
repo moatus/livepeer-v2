@@ -73,6 +73,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// PerSecond is the most request elements sent in one second.
+func (s *Source) PerSecond() int { return s.perSecond }
+
 // Send sends the requests. what names them for Seen.
 func (s *Source) Send(ctx context.Context, what string, reqs []rpc.BatchElem) {
 	size := min(maxBatch, s.perSecond)

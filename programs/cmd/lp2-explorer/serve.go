@@ -46,10 +46,11 @@ const (
 	stepContracts = "the contracts the Controller names"
 	stepIndex     = "the index"
 	stepSnapshot  = "the snapshot"
+	stepRounds    = "the ended rounds' values and stakes"
 	stepLabels    = "the labels file"
 )
 
-var steps = []string{stepNewest, stepContracts, stepIndex, stepSnapshot, stepLabels}
+var steps = []string{stepNewest, stepContracts, stepIndex, stepRounds, stepSnapshot, stepLabels}
 
 // explorer runs the loop that reads the chain, and serves what the loop
 // last published: HTTP requests never wait on the chain and never read it.
@@ -69,6 +70,13 @@ type explorer struct {
 	times     map[uint64]uint64 // block times read
 	labels    labels
 	rollbacks int // the index's rollbacks this loop has seen
+	// lines are the lines of rounds.jsonl the snapshot reads, kept while
+	// their rounds are recent; checks each ended round's check.
+	lines  map[uint64]*index.RoundLine
+	checks map[uint64]checkMemo
+	// linesPerCycle, when set, is the request elements a cycle spends on
+	// rounds.jsonl's lines; otherwise a cycle's worth at the provider's rate.
+	linesPerCycle int
 
 	mu       sync.Mutex
 	rpc      RPCState
@@ -79,7 +87,8 @@ type explorer struct {
 
 func newExplorer(cfg config, src *index.Source, ix *index.Index) *explorer {
 	e := &explorer{cfg: cfg, src: src, ix: ix, every: cycleEvery, now: time.Now, stop: func(err error) { fail(err) },
-		kept: map[string][]any{}, times: map[uint64]uint64{}, labels: labels{path: cfg.labels}, failed: map[string]string{}}
+		kept: map[string][]any{}, times: map[uint64]uint64{}, labels: labels{path: cfg.labels}, failed: map[string]string{},
+		lines: map[uint64]*index.RoundLine{}, checks: map[uint64]checkMemo{}}
 	e.rpc.Provider = provider(cfg.rpcURL)
 	e.progress = Progress{FirstBlock: ix.First(), ResumedFrom: ix.ResumedFrom(), PageBlocks: ix.PageBlocks}
 	if through, _, ok := ix.Through(); ok {
@@ -204,7 +213,11 @@ func (e *explorer) cycle(ctx context.Context) {
 	if e.ix.Rollbacks() != e.rollbacks {
 		// Everything derived from the chain goes with the branch it came from.
 		e.rollbacks, e.kept, e.times = e.ix.Rollbacks(), map[string][]any{}, map[uint64]uint64{}
+		e.lines, e.checks = map[uint64]*index.RoundLine{}, map[uint64]checkMemo{}
 	}
+	// The ended rounds' lines first, so the snapshot takes what they hold
+	// from them; a failure leaves the rest for the next cycle.
+	e.note(stepRounds, e.readLines(ctx, hash))
 	s, err := e.read(ctx, through, hash)
 	e.note(stepSnapshot, err)
 	if err != nil {
@@ -521,6 +534,29 @@ func handler(e *explorer) http.Handler {
 		doc, err := e.served().roundsDoc(r.URL.Query())
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, doc)
+	})
+	mux.HandleFunc("GET /rounds/{file}", func(w http.ResponseWriter, r *http.Request) {
+		file, json := strings.CutSuffix(r.PathValue("file"), ".json")
+		round, err := strconv.ParseUint(file, 10, 64)
+		if err != nil || round == 0 {
+			why := fmt.Sprintf("%q is not a round: a round is a whole number above 0", file)
+			if json {
+				notFound(w, why)
+			} else {
+				e.missing(w, e.frame(e.served(), "Not found", "network", "/network.json"), why+".")
+			}
+			return
+		}
+		if !json {
+			e.roundPage(w, round)
+			return
+		}
+		doc, found, reason := e.roundOf(e.served(), round)
+		if !found {
+			notFound(w, reason)
 			return
 		}
 		writeJSON(w, http.StatusOK, doc)

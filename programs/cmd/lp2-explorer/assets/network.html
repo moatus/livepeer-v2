@@ -1,9 +1,10 @@
 {{define "content"}}<div class="title"><h1>Network</h1><p class="sub">The economy at a glance, every figure read at one block.</p></div>
-<section>
+{{with $.Doc.ComputedCheck}}{{if .Disagreeing}}<div class="card alarm" role="alert"><strong>{{if eq (len .Disagreeing) 1}}A round disagrees{{else}}{{len .Disagreeing}} rounds disagree{{end}} with the chain:</strong> {{range $i, $r := .Disagreeing}}{{if $i}}, {{end}}<a href="/rounds/{{$r}}">round {{$r}}</a>{{end}}. A payment the chain recorded is not the rulebook's figure from the explorer's inputs, so the round's computed figures are withheld.</div>
+{{end}}{{end}}<section>
 <div class="hero">
 <div class="card round">{{with $.Clock}}{{ring 96 8 .Progress}}<div><div class="big">Round {{.Round}}</div><div class="s">{{.Into}} of {{.Length}} blocks into the round</div>{{else}}{{ring 96 8 0}}<div><div class="big">Round {{$.Num $.Doc.Round}}</div>{{end}}<div class="s">It started at block {{$.Num $.Doc.RoundStartBlock}}, {{$.When $.Doc.RoundStartTime}}</div><div class="s">Fees this round {{$.USDC $.Doc.TotalFees}} · total stake {{$.LPT $.Doc.TotalStake}}</div></div></div>
 <div class="kpis three">
-<div><span class="k">Fees, last ended round</span><span class="v">{{$.USDC $.Doc.Headline.FeesLastRound}}</span><span class="s">{{with $.Doc.FeeFlow.LastRound}}Round {{.Round}}, paid by apps{{else}}No round has ended yet{{end}}</span></div>
+<div><span class="k">Fees, last ended round</span><span class="v">{{$.USDC $.Doc.Headline.FeesLastRound}}</span><span class="s">{{with $.Doc.FeeFlow.LastRound}}<a href="/rounds/{{.Round}}">Round {{.Round}}</a>, paid by apps{{else}}No round has ended yet{{end}}</span></div>
 <div><span class="k">Fees, all-time</span><span class="v">{{$.USDC $.Doc.Headline.Fees}}</span><span class="s">Paid by apps</span></div>
 <div><span class="k">LPT supply now</span><span class="v">{{$.LPT $.Doc.Headline.Supply}}</span><span class="s">Test LPT's total supply</span></div>
 <div><span class="k">LPT minted, all-time</span><span class="v">{{$.LPT $.Doc.Headline.Minted}}</span><span class="s">To nodes, validators and the treasury</span></div>
@@ -27,5 +28,5 @@
 {{end}}{{else}}<tr><td colspan="2" class="empty">{{$.Missing}}</td></tr>
 {{end}}<tr><th>Buyback executor in force</th><td>{{with $.Who $.Doc.Executor}}{{template "address" .}}{{else}}{{$.Missing}}{{end}}</td></tr>
 </table></div></section>
-<p class="dim note">Fees by round and every buy are in <a href="/rounds.json">/rounds.json</a>.</p>
+<p class="dim note">Fees by round and every buy are in <a href="/rounds.json">/rounds.json</a>.{{with $.Doc.ComputedCheck}} Each ended round's computed figures, checked against its payments on chain: {{.Matched}} rounds agree, {{.Unchecked}} have no payment that constrains them yet{{if .CatchingUp}}, {{.CatchingUp}} are still being read{{end}}.{{end}}</p>
 {{end}}

@@ -36,6 +36,7 @@ type snapshot struct {
 	nodes         map[common.Address]*NodeDoc
 	apps          []AppRow
 	payers        map[common.Address]*AppDoc
+	rounds        map[uint64]*roundFacts // what each round's events give
 }
 
 // errLeft is a snapshot whose block left the chain while it was read: it
@@ -121,8 +122,23 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	burnNow := &view{what: "the burn share this round", to: e.cfg.params, method: "valuesAt",
 		args: []any{big.NewInt(groupBuyback), rn}, keep: always}
 	vs = []*view{executor, source, totalStake, burnNow}
+	// What an ended round's line of rounds.jsonl holds is taken from it,
+	// never read again: its stakes, its reward delay and its burn share.
+	for k := range e.lines {
+		if k+recentRounds+1 < now {
+			delete(e.lines, k)
+		}
+	}
+	lineOf := func(k uint64) *index.RoundLine {
+		if k >= now {
+			return nil
+		}
+		return e.recentLine(k)
+	}
 	var burnLast *view
-	if now > 1 {
+	if l := lineOf(now - 1); now > 1 && l != nil {
+		burnLast = &view{what: fmt.Sprintf("round %d's burn share", now-1), out: []any{l.Values["buyback_cuts"]}}
+	} else if now > 1 {
 		burnLast = &view{what: fmt.Sprintf("round %d's burn share", now-1), to: e.cfg.params, method: "valuesAt",
 			args: []any{big.NewInt(groupBuyback), new(big.Int).SetUint64(now - 1)}, keep: always}
 		vs = append(vs, burnLast)
@@ -130,6 +146,11 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	delays := map[uint64]*view{}
 	delay := func(n uint64) *view {
 		if v, ok := delays[n]; ok {
+			return v
+		}
+		if l := lineOf(n); l != nil {
+			v := &view{what: fmt.Sprintf("round %d's reward delay", n), out: []any{l.Values["reward_delay"]}}
+			delays[n] = v
 			return v
 		}
 		v := &view{what: fmt.Sprintf("round %d's reward delay", n), to: e.cfg.params, method: "valuesAt",
@@ -166,7 +187,15 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 			kn := new(big.Int).SetUint64(k)
 			row := rowViews{round: k, stake: &view{what: fmt.Sprintf("round %d's stake of %s", k, n.Hex()), to: e.cfg.ledger,
 				method: "stakeAt", args: []any{n, kn}, keep: always}}
-			vs = append(vs, row.stake)
+			if l := lineOf(k); l != nil {
+				st, ok := l.Stake[n]
+				if !ok {
+					st = new(big.Int)
+				}
+				row.stake.out = []any{st}
+			} else {
+				vs = append(vs, row.stake)
+			}
 			delay(k)
 			if _, ok := t.Claims[n][k]; ok {
 				row.part = partView(c.Claims, n, k)
@@ -311,6 +340,8 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	}
 	slices.SortFunc(fees, func(a, b RoundFlow) int { return int(a.Round) - int(b.Round) })
 	s.fees, s.buys, s.unread = fees, buys, unread
+	s.rounds = factsOf(t, buys, unread)
+	net.ComputedCheck = e.computedCheck(now, s.rounds)
 	net.TotalFees = feesOf(t, now, nil)
 	economy(net, t, buys, unread, now, r.first(burnNow), burnLast, r)
 	var latestBuys *[]Buy

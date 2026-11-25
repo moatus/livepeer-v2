@@ -1,0 +1,37 @@
+{{define "content"}}{{$d := $.Doc}}{{$c := $d.Computed}}<div class="title"><h1>Round {{$d.Round}}</h1>
+<p class="sub">How the round's rewards were divided. {{if $d.Previous}}<a href="/rounds/{{$d.Previous}}">‹ Round {{$d.Previous}}</a>{{end}}{{if and $d.Previous $d.Next}} · {{end}}{{if $d.Next}}<a href="/rounds/{{$d.Next}}">Round {{$d.Next}} ›</a>{{end}}</p></div>
+{{if $.Disagrees}}<div class="card alarm" role="alert"><strong>This round disagrees with the chain.</strong> A payment the chain recorded for it is not the rulebook's figure from the explorer's inputs, so its computed figures are withheld.</div>
+{{end}}<section>
+<div class="kpis three">
+<div><span class="k">Fees in the round</span><span class="v">{{$.USDC $d.Fees}}</span><span class="s">Paid by apps (FeeSettled)</span></div>
+<div><span class="k">Total stake</span><span class="v">{{$.LPT $d.TotalStake}}</span><span class="s">At the round's start</span></div>
+<div><span class="k">Ceiling {{template "mark" $}}</span><span class="v">{{if $c}}{{$.LPT $c.Ceiling}}{{else}}{{$.Missing}}{{end}}</span><span class="s">The most that can be minted for the round (R-05)</span></div>
+<div><span class="k">Minted for the round</span><span class="v">{{$.LPT $d.Minted}}</span><span class="s">Its claims, and its validators' and treasury's amounts</span></div>
+<div><span class="k">Never minted {{template "mark" $}}</span><span class="v">{{if $c}}{{$.LPT $c.NeverMinted}}{{else}}{{$.Missing}}{{end}}</span><span class="s">{{if $c}}{{if $c.Final}}Final: the claim window has closed{{else}}Not final until the claim window closes{{end}}{{else}}The ceiling less what was minted for it{{end}}</span></div>
+<div><span class="k">Checked against the chain</span><span class="v">{{if $c}}{{$c.Check.State}}{{else}}{{$.Missing}}{{end}}</span><span class="s">{{if $c}}{{$c.Check.ClaimsCompared}} claims above score 0, {{$c.Check.ZeroScoreClaims}} at score 0{{if $c.Check.SharesCompared}}, the share mint{{end}}{{end}}</span></div>
+</div>
+</section>
+<section><div class="head"><h2>The smaller share sets the reward</h2><p>A node's reward share is the smaller of its share of the round's fees and its share of the stake (R-08); its score then scales what its claim pays. Each dot is a node: across, its share of the stake; up, its share of the fees. Above the line its stake caps it, below it its fees. The first {{8}} are named; each dot's title gives its figures.</p></div>
+<div class="card">{{with $d.Nodes}}{{scatter (deref .)}}{{end}}
+<table><tr><th>Node</th><th class="n">Fees</th><th class="n">Fee share</th><th class="n">Stake</th><th class="n">Stake share</th><th>Which binds</th><th class="n">Eligible {{template "mark" $}}</th><th class="n">Score</th><th class="n">Paid</th><th>Reward</th></tr>
+{{with $d.Nodes}}{{range deref .}}{{$n := .}}<tr><td>{{template "who" .Named}}</td><td class="n">{{$.USDC .Fees}}</td><td class="n">{{$.Share .FeeShare}}</td><td class="n">{{$.LPT .Stake}}</td><td class="n">{{$.Share .StakeShare}}</td><td>{{$.Binds .Binds}}</td><td class="n">{{with .Computed}}{{if .Eligible}}<span title="{{$.NodeMark $n}}">{{$.LPT .Eligible}}</span>{{else}}{{$.Missing}}{{end}}{{else}}{{$.Missing}}{{end}}</td><td class="n">{{with .Claim}}{{$.Score .Score}}{{end}}</td><td class="n">{{with .Claim}}{{$.LPT .Paid}}{{end}}</td><td>{{if .State}}{{str .State}}{{else}}{{$.Missing}}{{end}}</td></tr>
+{{else}}<tr><td colspan="10" class="empty">No node had fees or stake in the round</td></tr>
+{{end}}{{else}}<tr><td colspan="10" class="empty">{{$.Missing}}</td></tr>
+{{end}}</table></div></section>
+<section><div class="head"><h2>Where the round's budget went</h2><p>The round's ceiling, part by part: what each node's claim minted, the validators' and the treasury's amounts (R-10), and what was never minted (R-09): withheld by a score below 1, capped by stake and rounding, expired unclaimed, and not claimed yet. Each part's title gives its figure.</p></div>
+<div class="card">{{if $.Budget}}<div class="budget" role="img" aria-label="Where the round's ceiling went">{{range $.Budget}}<span class="seg {{.Class}}" style="width:{{.Width}}" title="{{.Label}}: {{$.Plain .Amount}} LPT"></span>{{end}}</div>
+<ul class="legend inline">{{range $.Budget}}<li><span class="sw {{.Class}}"></span><span class="lk">{{.Label}}</span> <span class="lv">{{$.LPT .Amount}}</span></li>{{end}}</ul>
+{{else}}<p class="empty">{{if $c}}{{if $c.Ceiling}}Drawn once the round's shares are minted{{else}}{{$.Missing}}{{end}}{{else}}{{$.Missing}}{{end}}</p>{{end}}</div></section>
+<section><div class="head"><h2>Its buy and its claims</h2><p>The round's buy of LPT (Bought), what it did not burn and where that went (BoughtCredited, R-28), and each node's claim of the round (Claimed, BoughtClaimed).</p></div>
+<div class="card"><dl class="facts">
+<dt>Bought</dt><dd>{{with $d.Buy}}{{$.LPT .LPTBought}} for {{$.USDC .USDCIn}}, {{$.LPT .Burned}} burned{{else}}none{{end}}</dd>
+<dt>Not burned</dt><dd>{{with $d.Bought}}{{$.LPT .NotBurned}}: {{$.LPT .ToTreasury}} to the treasury, {{$.LPT .ToValidators}} to the validators, {{$.LPT .ToNodes}} to the nodes, of which {{$.LPT .NodesPaid}} paid and {{$.LPT .NodesBurned}} burned unpaid{{else}}none{{end}}</dd>
+<dt>Share mint</dt><dd>{{with $d.Shares}}{{$.LPT .Validators}} to the validators and {{$.LPT .Treasury}} to the treasury, in round {{.InRound}}{{else}}not yet{{end}}</dd>
+</dl>
+<table><tr><th>Node</th><th class="n">Claimed in round</th><th class="n">Score</th><th class="n">Paid</th><th class="n">Cut</th><th class="n">Holders' pot</th><th class="n">Bought part</th></tr>
+{{range $.Claims}}<tr><td>{{template "who" .Named}}</td>{{with .Claim}}<td class="n">{{.InRound}}</td><td class="n">{{$.Score .Score}}</td><td class="n">{{$.LPT .Paid}}</td><td class="n">{{$.LPT .Cut}}</td><td class="n">{{$.LPT .Pot}}</td><td class="n">{{if .BoughtPaid}}{{$.LPT .BoughtPaid}}{{else}}none{{end}}</td>{{end}}</tr>
+{{else}}<tr><td colspan="7" class="empty">{{if $.Read}}No claim of the round yet{{else}}{{$.Missing}}{{end}}</td></tr>
+{{end}}</table></div></section>
+<p class="dim note">Three figures are computed from the rulebook rather than read: the ceiling (R-05), each node's eligible reward (R-08, at score 1) and what was never minted (R-09). Each is marked; its title says whether the round's payments on chain agree with it or nothing has checked it yet. Values and stakes are the chain's views for the round, kept by the index. The JSON is <a href="/rounds/{{$d.Round}}.json">/rounds/{{$d.Round}}.json</a>.</p>
+{{end}}
+{{define "mark"}}{{if and .Doc.Computed (not .Disagrees)}}<span class="computed{{if .Unchecked}} unchecked{{end}}" title="{{.Mark}}">computed{{if .Unchecked}}, unchecked{{end}}</span>{{end}}{{end}}

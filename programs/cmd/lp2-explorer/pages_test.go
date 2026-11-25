@@ -22,8 +22,10 @@ import (
 	"lp2core/programs/index"
 )
 
-// htmlPaths are the pages: / and the five, one node's and one payer's.
-var htmlPaths = []string{"/", "/network", "/orchestrators", "/orchestrators/" + nodeAt.Hex(), "/apps", "/apps/" + payerAt.Hex()}
+// htmlPaths are the pages: / and the five, one node's and one payer's,
+// and three rounds': the first, one ended and the current one (12).
+var htmlPaths = []string{"/", "/network", "/orchestrators", "/orchestrators/" + nodeAt.Hex(), "/apps", "/apps/" + payerAt.Hex(),
+	"/rounds/1", "/rounds/2", "/rounds/12"}
 
 // bannered says whether page shows the banner: the failure's category, the
 // pointer to the instructions for getting an RPC URL, and the provider by

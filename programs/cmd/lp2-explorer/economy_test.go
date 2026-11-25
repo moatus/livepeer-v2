@@ -234,6 +234,7 @@ func TestTheNetworkDocumentIsBounded(t *testing.T) {
 		}
 		f.head = 200 + c.round*10 + 9
 		e := newTestExplorer(t, f, cfg)
+		e.linesPerCycle = 1 // the rounds' lines are another test's
 		e.cycle(context.Background())
 		tt := e.ix.Totals()
 		for r := uint64(1); r <= c.round; r++ {

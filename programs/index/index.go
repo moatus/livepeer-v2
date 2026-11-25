@@ -21,7 +21,9 @@
 // is refused, never rebuilt. A file of format 1, which knew fewer events,
 // is emptied to its first line and read again from the first block once
 // its deployment is known to be the same (Begin): the index is derived
-// from the chain, so nothing is lost.
+// from the chain, so nothing is lost. A second file, rounds.jsonl, holds
+// what each ended round fixes that only views give (rounds.go); it is
+// emptied whenever events.jsonl is.
 package index
 
 import (
@@ -81,7 +83,9 @@ type Index struct {
 	path       string
 	file, lock *os.File
 	header     *Header
-	headerEnd  int64 // the file's length with its first line alone
+	headerLine []byte // the first line, as written: rounds.jsonl's too
+	headerEnd  int64  // the file's length with its first line alone
+	rounds     *rounds
 	// old is a file of the format rebuilt, read no further than its first
 	// line: Begin empties it once the deployment is known to be its own.
 	old bool
@@ -128,8 +132,22 @@ func Open(dir string, first, pageBlocks uint64) (*Index, error) {
 		lock.Close()
 		return nil, err
 	}
-	ix := &Index{path: path, file: f, lock: lock, first: first, PageBlocks: max(pageBlocks, 1)}
+	rs, err := openRounds(filepath.Join(dir, RoundsFileName))
+	if err != nil {
+		f.Close()
+		lock.Close()
+		return nil, err
+	}
+	ix := &Index{path: path, file: f, lock: lock, rounds: rs, first: first, PageBlocks: max(pageBlocks, 1)}
 	if err := ix.load(); err != nil {
+		ix.Close()
+		return nil, err
+	}
+	var head []byte
+	if !ix.old {
+		head = ix.headerLine
+	}
+	if err := rs.load(head); err != nil {
 		ix.Close()
 		return nil, err
 	}
@@ -139,6 +157,7 @@ func Open(dir string, first, pageBlocks uint64) (*Index, error) {
 // Close releases the file and the lock.
 func (ix *Index) Close() {
 	ix.file.Close()
+	ix.rounds.file.Close()
 	ix.lock.Close()
 }
 
@@ -146,7 +165,7 @@ func (ix *Index) Close() {
 // checkpoint. A line that cannot be read before the last checkpoint is an
 // error; what follows the last checkpoint is cut off.
 func (ix *Index) load() error {
-	ix.seen, ix.totals, ix.through, ix.header, ix.headerEnd = map[key]bool{}, newTotals(), nil, nil, 0
+	ix.seen, ix.totals, ix.through, ix.header, ix.headerLine, ix.headerEnd = map[key]bool{}, newTotals(), nil, nil, nil, 0
 	if _, err := ix.file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -175,7 +194,7 @@ func (ix *Index) load() error {
 			if h.Format != Format && h.Format != rebuilt {
 				return fmt.Errorf("%w: %s is in format %d; this reader reads format %d: use a new folder", ErrFormat, ix.path, h.Format, Format)
 			}
-			ix.header, ix.headerEnd, keep = &h, offset, offset
+			ix.header, ix.headerLine, ix.headerEnd, keep = &h, bytes.Clone(line), offset, offset
 			if h.Format == rebuilt {
 				// Nothing after the first line is read: Begin empties it.
 				ix.old = true
@@ -268,7 +287,7 @@ func (ix *Index) Begin(h Header) error {
 		if _, err := ix.file.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		ix.header, ix.old = nil, false
+		ix.header, ix.headerLine, ix.old = nil, nil, false
 		if err := ix.Begin(h); err != nil {
 			return err
 		}
@@ -278,11 +297,12 @@ func (ix *Index) Begin(h Header) error {
 	if err != nil {
 		return err
 	}
-	if err := ix.write(append(line, '\n')); err != nil {
+	line = append(line, '\n')
+	if err := ix.write(line); err != nil {
 		return err
 	}
-	ix.header, ix.headerEnd = &h, int64(len(line)+1)
-	return nil
+	ix.header, ix.headerLine, ix.headerEnd = &h, line, int64(len(line))
+	return ix.rounds.empty(line)
 }
 
 func (ix *Index) write(b []byte) error {
@@ -328,7 +348,7 @@ func (ix *Index) reset() error {
 	}
 	ix.seen, ix.totals, ix.through, ix.resumed, ix.deployed = map[key]bool{}, newTotals(), nil, nil, nil
 	ix.rollbacks++
-	return nil
+	return ix.rounds.empty(ix.headerLine)
 }
 
 // Totals is the sums of every event committed. The caller does not

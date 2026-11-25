@@ -213,6 +213,12 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 			out = []any{[]*big.Int{new(big.Int).SetBytes(f.executor(args[1].(*big.Int).Uint64()).Bytes())}}
 		case groupRewardDelay:
 			out = []any{[]*big.Int{n(7)}}
+		case 1:
+			out = []any{[]*big.Int{n(500_000), n(500_000)}}
+		case 2:
+			out = []any{[]*big.Int{n(940_000), n(10_000), n(50_000)}}
+		case 3:
+			out = []any{[]*big.Int{n(0), n(840), n(1)}}
 		case groupBuyback:
 			out = []any{[]*big.Int{n(f.burn), n(0), n(0)}}
 		}

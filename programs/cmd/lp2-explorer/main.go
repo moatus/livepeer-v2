@@ -34,6 +34,9 @@
 //	/apps.json                      every payer: deposit now and its pending release,
 //	                                funded and released in all, fees, node and network amounts
 //	/apps/<address>.json            one payer: fees by round and by node
+//	/rounds/<R>.json                one round, 1 to the current: each node's fee and stake shares,
+//	                                which binds, its eligible reward, score and payment; what was
+//	                                minted and never minted for it; its buy and its claims
 //
 // Each starts with the block every figure on it is read at and that
 // block's time, the RPC provider's state (by scheme and host only), the
@@ -44,7 +47,7 @@
 // carries as a key is shown (chain.Redact); nor at start.
 //
 // Each JSON but /rounds.json has its page at the same path without ".json" (/network,
-// /orchestrators, /apps, one node's, one payer's): HTML with no
+// /orchestrators, /apps, one node's, one payer's, one round's): HTML with no
 // JavaScript, which the browser loads again every 15 seconds, drawn on
 // the server from what the loop last published, its stylesheet and
 // templates embedded in the binary (assets/), loading nothing from
@@ -70,6 +73,18 @@
 // Stake and cut are StakeLedger's for the round (R-15), read once a round.
 // A buy counts only if its emitter is the executor Parameters names for the
 // buy's round (R-25 group 10, R-16).
+//
+// What a round fixes that only views give (R-25's groups 1, 2, 3, 4 and 8
+// for the round, and each node's stake at its start) is read once per
+// ended round, newest first, a cycle's worth of requests at a time, into
+// the index's rounds.jsonl, and never read again. Three figures are
+// computed from the rulebook rather than read: a round's ceiling (R-05,
+// with EmissionBase, R-06, the one constant), each node's eligible reward
+// (R-08) and what was never minted for the round (R-09). Every Claimed and
+// RoundSharesMinted of a round is compared with them: a round where one
+// differs shows none of them, a banner naming it on its page and on
+// Network; a round where no payment constrains them yet shows them marked
+// unchecked. /network.json counts the ended rounds by that check.
 //
 // The Controller names the Registry, the round clock and the Broker. It
 // names no other contract, so Parameters, StakeLedger, Claims, the mock

@@ -454,13 +454,18 @@ def explorer_at(path: str, block: int, seconds: float = 90) -> dict:
 def explorer_docs(block: int, port: int | None = None, seconds: float = 90) -> dict[str, dict]:
     """The explorer's six kinds of document, every one read at one block,
     `block` or later: /network.json, /orchestrators.json, /apps.json, each
-    node's and payer's own, by path with the address in lower case, and
-    /rounds.json from round 1 to the round read, as "/rounds.json"."""
+    node's and payer's own, by path with the address in lower case,
+    /rounds.json from round 1 to the round read, as "/rounds.json", and,
+    once round 2 has ended, round 2's page with its values and stakes read."""
     def read() -> dict[str, dict] | None:
         docs = {p: explorer_json(p, port) for p in ("/network.json", "/orchestrators.json", "/apps.json")}
         if any(d is None or d["block"] is None or d["block"] < block for d in docs.values()):
             return None
         docs["/rounds.json"] = explorer_json(f"/rounds.json?from=1&to={max(1, docs['/network.json']['round'] or 1)}", port)
+        if (docs["/network.json"]["round"] or 0) > 2:
+            docs["/rounds/2.json"] = explorer_json("/rounds/2.json", port)
+            if docs["/rounds/2.json"] is None or docs["/rounds/2.json"]["values"] is None:
+                return None  # its line of rounds.jsonl is still being read
         for row in docs["/orchestrators.json"]["orchestrators"]:
             docs[f"/orchestrators/{row['address'].lower()}.json"] = explorer_json(f"/orchestrators/{row['address']}.json", port)
         for row in docs["/apps.json"]["apps"]:
@@ -566,7 +571,39 @@ def check_explorer(ordered: list[dict], calc: dict) -> None:
     check(f"explorer: all fees in every round equal totalFees at block {block}",
           {r: v for r, v in totals.items() if v},
           {r["round"]: int(r["fees_usdc_micro"]) for r in docs["/rounds.json"]["fees_by_round"]})
+    check_round_page(docs["/rounds/2.json"], paid_by_round[2])
     check_against_views("at the end")
+
+
+def check_round_page(doc: dict, paid: dict) -> None:
+    """Round 2's page against ledger-cycle's round 2: the ceiling, each
+    node's eligible reward (the calculator's payment at score 1 for the
+    run's fees and stakes), what each score withheld, what was never
+    minted, and the round's check: both claims above score 0 and the share
+    mint compared, and K's claim at score 0 counted apart."""
+    say("  round 2's page, /rounds/2.json, against ledger-cycle's round 2:")
+    c = doc["computed"] or {}
+    want = CYCLE["expected"]
+    ceiling = int(CASES["ceiling-1"]["expected"]["ceiling_wei"])
+    eligible = {n: int(v) for n, v in calculate("round", round_inputs(2, {}))["paid_wei"].items() if int(v)}
+    nodes = {name(n["address"]): n for n in doc["nodes"]}
+    inputs = [n for n in round_inputs(2, {})["nodes"] if n["node"] in nodes]
+    fees, stakes = sum(int(n["fees_micro_usdc"]) for n in inputs), sum(int(n["stake_wei"]) for n in inputs)
+    binds = {n["node"]: "none" if not fees or not stakes else
+             "fees" if int(n["fees_micro_usdc"]) * stakes <= int(n["stake_wei"]) * fees else "stake" for n in inputs}
+    beside("round 2: which share binds each node (fees on a tie, as K's)", {n: r["binds"] for n, r in nodes.items()}, binds)
+    beside("round 2's ceiling (computed)", int(c.get("ceiling_wei") or 0), ceiling, lpt)
+    beside("round 2: each node's eligible reward (computed)",
+           {n: int(r["computed"]["eligible_wei"] or 0) for n, r in nodes.items() if int(r["computed"]["eligible_wei"] or 0)},
+           eligible, lambda v: ", ".join(f"{n} {lpt(x)}" for n, x in sorted(v.items())))
+    beside("round 2: what each claim's score withheld (computed)",
+           {n: int(r["computed"]["withheld_by_score_wei"]) for n, r in nodes.items() if r["claim"]},
+           {n: eligible[n] - int(paid[n]) for n in ("N", "M", "K")},
+           lambda v: ", ".join(f"{n} {lpt(x)}" for n, x in sorted(v.items())))
+    beside("round 2: never minted (computed), C(1) less what was minted for it", int(c.get("never_minted_wei") or 0),
+           ceiling - int(want["minted_for_round_wei"]["2"]), lpt)
+    check("round 2's check: both claims above score 0 and the share mint agree with the chain, K's at score 0 counted apart",
+          c.get("check"), {"state": "matched", "claims_compared": 2, "zero_score_claims": 1, "shares_compared": True})
 
 
 def check_restart() -> None:

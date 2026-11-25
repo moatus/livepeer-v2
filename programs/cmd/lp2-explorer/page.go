@@ -96,6 +96,8 @@ var funcs = template.FuncMap{
 	"bars":    bars,
 	"split":   split,
 	"minted":  mintedChart,
+	"scatter": scatter,
+	"deref":   func(n *[]RoundNode) []RoundNode { return *n },
 }
 
 // ring is the round clock: a circle whose arc is how far through the
@@ -281,7 +283,7 @@ func mintedChart(rows []MintedRound) template.HTML {
 // The pages, each its content in the frame every page shares.
 var pages = func() map[string]*template.Template {
 	m := map[string]*template.Template{}
-	for _, name := range []string{"network", "orchestrators", "node", "apps", "app", "missing"} {
+	for _, name := range []string{"network", "orchestrators", "node", "apps", "app", "round", "missing"} {
 		m[name] = template.Must(template.New(name).Funcs(funcs).ParseFS(assets, "assets/frame.html", "assets/"+name+".html"))
 	}
 	return m

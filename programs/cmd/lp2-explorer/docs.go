@@ -111,6 +111,7 @@ type NetworkDoc struct {
 	Headline        Headline        `json:"headline"`
 	FeeFlow         FeeFlows        `json:"fee_flow"`
 	Minted          MintedRounds    `json:"rounds"`
+	ComputedCheck   *ComputedCheck  `json:"computed_check"`
 }
 
 // Headline is the economy in six figures. Fees are FeeSettled's gross: in
@@ -376,4 +377,159 @@ func rewardState(n, now, d uint64, claimed bool) (state string, from, until uint
 		return stateClaimable, from, until
 	}
 	return stateExpired, from, until
+}
+
+// RoundDoc is /rounds/<R>.json: how round R's rewards were divided. What
+// R fixes and only views give (its parameter values and stakes) is from
+// the index's rounds.jsonl; fees, claims, share mints and buys are sums of
+// events. Three figures are computed from the rulebook and sit under
+// "computed" (RoundComputed). Values and stakes are null until the
+// round has ended and its line is read ("catching up").
+type RoundDoc struct {
+	Head
+	Round      uint64         `json:"round"`
+	Ended      *bool          `json:"ended"`
+	Previous   *uint64        `json:"previous"`
+	Next       *uint64        `json:"next"`
+	Values     *RoundValues   `json:"values"`
+	Fees       *Int           `json:"fees_usdc_micro"`
+	TotalStake *Int           `json:"total_stake_wei"`
+	Shares     *SharesMinted  `json:"shares_minted"`
+	Minted     *Int           `json:"minted_wei"`
+	Buy        *RoundBuy      `json:"buy"`
+	Bought     *RoundBought   `json:"bought"`
+	Nodes      *[]RoundNode   `json:"nodes"`
+	Computed   *RoundComputed `json:"computed"`
+}
+
+// RoundValues is valuesAt of R-25's groups 1, 2, 3, 4 and 8 for the round.
+type RoundValues struct {
+	Fee         []*Int `json:"fee"`
+	Emission    []*Int `json:"emission"`
+	Schedule    []*Int `json:"schedule"`
+	RewardDelay []*Int `json:"reward_delay"`
+	BuybackCuts []*Int `json:"buyback_cuts"`
+}
+
+// SharesMinted is the round's RoundSharesMinted (R-10) and the round the
+// mint ran in.
+type SharesMinted struct {
+	Validators *Int   `json:"validators_wei"`
+	Treasury   *Int   `json:"treasury_wei"`
+	InRound    uint64 `json:"in_round"`
+}
+
+// RoundBuy is the sum of the round's buys by the executor in force for it
+// (Bought).
+type RoundBuy struct {
+	Buys      int  `json:"buys"`
+	USDCIn    *Int `json:"usdc_in_micro"`
+	LPTBought *Int `json:"lpt_bought_wei"`
+	Burned    *Int `json:"burned_wei"`
+}
+
+// RoundBought is what was bought in the round and not burned (R-28): its
+// hand-over to Claims and split (BoughtCredited), what the nodes' claims
+// paid of the nodes' part (BoughtClaimed) and what its closing burn burned
+// (UnpaidBurned, null until it runs).
+type RoundBought struct {
+	NotBurned    *Int `json:"not_burned_wei"`
+	ToTreasury   *Int `json:"to_treasury_wei"`
+	ToValidators *Int `json:"to_validators_wei"`
+	ToNodes      *Int `json:"to_nodes_wei"`
+	NodesPaid    *Int `json:"nodes_paid_wei"`
+	NodesBurned  *Int `json:"nodes_burned_wei"`
+}
+
+// RoundNode is one node in the round: its fees (FeeSettled) and stake
+// (rounds.jsonl), its two shares in millionths, floored, and which binds
+// (R-08: fees when fee × totalStake ≤ stake × totalFee, stake otherwise,
+// none when either total is 0, null until the stakes are read); where its
+// reward stands, its claim (Claimed, and BoughtClaimed's part), and its
+// computed eligible reward and the part its claim's score withheld.
+type RoundNode struct {
+	Named
+	Fees       *Int          `json:"fees_usdc_micro"`
+	Stake      *Int          `json:"stake_wei"`
+	FeeShare   *Int          `json:"fee_share_ppm"`
+	StakeShare *Int          `json:"stake_share_ppm"`
+	Binds      *string       `json:"binds"`
+	State      *string       `json:"state"`
+	Claim      *RoundClaim   `json:"claim"`
+	Computed   *NodeComputed `json:"computed"`
+}
+
+// RoundClaim is a node's Claimed event of the round, the round it ran in,
+// and the bought part it paid (BoughtClaimed, null with none).
+type RoundClaim struct {
+	InRound    uint64 `json:"in_round"`
+	Score      *Int   `json:"score"`
+	Paid       *Int   `json:"paid_wei"`
+	Cut        *Int   `json:"cut_wei"`
+	Pot        *Int   `json:"pot_wei"`
+	BoughtPaid *Int   `json:"bought_paid_wei"`
+}
+
+// NodeComputed is a node's eligible reward, R-08's one division at score
+// 10^6, and what its claim's score withheld of it (null before a claim).
+type NodeComputed struct {
+	Eligible *Int `json:"eligible_wei"`
+	Withheld *Int `json:"withheld_by_score_wei"`
+}
+
+// RoundComputed is the round's computed figures: the ceiling (R-05); the
+// nodes' part of it, the ceiling less the validators' and treasury's
+// amounts minted; the nodes' eligible rewards summed; and what was never
+// minted (R-09), the ceiling less what was minted for the round, split
+// into capped (the nodes' part less the eligible rewards: the stake cap
+// and R-08's rounding), withheld by score, expired and unclaimed (the
+// eligible rewards of nodes whose window closed unclaimed, and of those
+// still to claim). Final once the round's claim window has closed and its
+// shares are minted. Check is how the round's payments on chain compare.
+// A figure is null with its reason in "unavailable": every one while the
+// round disagrees with the chain, and what was never minted while the
+// shares are not minted.
+type RoundComputed struct {
+	Ceiling     *Int  `json:"ceiling_wei"`
+	NodePart    *Int  `json:"node_part_wei"`
+	Eligible    *Int  `json:"eligible_wei"`
+	Capped      *Int  `json:"capped_wei"`
+	Withheld    *Int  `json:"withheld_by_score_wei"`
+	Unclaimed   *Int  `json:"unclaimed_wei"`
+	Expired     *Int  `json:"expired_wei"`
+	NeverMinted *Int  `json:"never_minted_wei"`
+	Final       bool  `json:"final"`
+	Check       Check `json:"check"`
+}
+
+// Check is how a round's payments on chain compare with the rulebook's
+// figures from the explorer's inputs: every Claimed of the round against
+// R-08's division at its score, and RoundSharesMinted against R-10's two.
+// A claim at score 0 pays 0 whatever the ceiling is, and is counted apart;
+// a share mint constrains nothing when both its shares are 0. State is
+// "disagrees" when any differs, "matched" when a share mint that
+// constrains or a claim above score 0 was compared and all agree, and
+// "unchecked" when nothing that constrains has been observed.
+type Check struct {
+	State           string `json:"state"`
+	ClaimsCompared  int    `json:"claims_compared"`
+	ZeroScoreClaims int    `json:"zero_score_claims"`
+	SharesCompared  bool   `json:"shares_compared"`
+}
+
+// The states of a round's check.
+const (
+	checkMatched   = "matched"
+	checkUnchecked = "unchecked"
+	checkDisagrees = "disagrees"
+)
+
+// ComputedCheck is /network.json's count of ended rounds by their check:
+// matched, unchecked, the rounds that disagree with the chain, and the
+// ended rounds whose values and stakes the index has not read yet.
+type ComputedCheck struct {
+	Matched     int      `json:"matched"`
+	Unchecked   int      `json:"unchecked"`
+	Disagreeing []uint64 `json:"disagreeing_rounds"`
+	CatchingUp  int      `json:"catching_up"`
 }
