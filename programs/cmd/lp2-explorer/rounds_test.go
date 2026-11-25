@@ -202,7 +202,7 @@ func lineRounds(t *testing.T, dir string) []uint64 {
 // sends no stakeAt, totalStakeAt or valuesAt of any group for any round
 // already in the file, round 660's buy executor in force included, and
 // its round pages are those of before.
-// At 100 nodes the scatter labels 8 dots and the budget bar has one
+// At 100 nodes the MFS graph names 8 dots and the budget bar has one
 // "others" segment; the round after the current one is a 404 with its
 // reason.
 func TestRoundsAreReadOnceNewestFirst(t *testing.T) {
@@ -280,7 +280,32 @@ func TestRoundsAreReadOnceNewestFirst(t *testing.T) {
 	page := get(t, h, fmt.Sprintf("/rounds/%d", now-1))
 	if labels, others := strings.Count(page, `<text class="label"`), strings.Count(page, `class="seg node others"`); labels != 8 || others != 1 ||
 		!strings.Contains(page, fmt.Sprintf("Paid to %d others", nodes-8)) {
-		t.Errorf("at %d nodes the scatter labels %d dots and the bar has %d others segments", nodes, labels, others)
+		t.Errorf("at %d nodes the MFS graph names %d dots and the bar has %d others segments", nodes, labels, others)
+	}
+	if !strings.Contains(page, `<svg class="mfs"`) || !strings.Contains(page, mfsTitle) || !strings.Contains(page, "<th class=\"n\">Reward share</th>") {
+		t.Errorf("round %d's page has no MFS graph or no reward share column", now-1)
+	}
+	// Network: the MFS balance second, after the headline, over the 24
+	// rounds read, with its graph, its table of 8 nodes and the others, and
+	// a bar for each round linking to its page.
+	net := get(t, h, "/network")
+	hero, mfs, flow := strings.Index(net, `class="hero"`), strings.Index(net, "MFS balance: how well work and stake match"), strings.Index(net, "Where each dollar of fees goes")
+	if hero < 0 || mfs < hero || flow < mfs {
+		t.Errorf("Network's MFS section is not second: headline at %d, MFS at %d, fee flow at %d", hero, mfs, flow)
+	}
+	for _, want := range []string{`<svg class="mfs"`, `class="balancefig"`, `class="mfstable"`, `<svg class="balance"`,
+		fmt.Sprintf(`<a href="/rounds/%d">`, now-1), fmt.Sprintf("Rounds %d to %d", now-24, now-1), fmt.Sprintf("%d others", nodes-8)} {
+		if !strings.Contains(net, want) {
+			t.Errorf("Network lacks %s", want)
+		}
+	}
+	if labels := strings.Count(net, `<text class="label"`); labels != 8 {
+		t.Errorf("Network's graph names %d nodes, want 8", labels)
+	}
+	m, _ := getJSON(t, h, "/network.json")["mfs"].(map[string]any)
+	if m == nil || m["from"] != float64(now-24) || m["to"] != float64(now-1) || m["balance_ppm"] == nil ||
+		len(m["rounds"].([]any)) != chartRounds || len(m["nodes"].([]any)) != nodes {
+		t.Errorf("/network.json's mfs: %v", m)
 	}
 	if w := httpGet(h, fmt.Sprintf("/rounds/%d.json", now+1)); w.Code != 404 || !strings.Contains(w.Body.String(), "has not started") {
 		t.Errorf("round %d: %d %s", now+1, w.Code, w.Body.String())

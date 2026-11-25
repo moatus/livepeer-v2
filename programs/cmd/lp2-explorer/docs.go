@@ -112,6 +112,41 @@ type NetworkDoc struct {
 	FeeFlow         FeeFlows        `json:"fee_flow"`
 	Minted          MintedRounds    `json:"rounds"`
 	ComputedCheck   *ComputedCheck  `json:"computed_check"`
+	MFS             *MFSBalance     `json:"mfs"`
+}
+
+// MFSBalance is how well the nodes' work matches their stake (R-08): the
+// window (from, to: the first and last of the last 24 ended rounds that had
+// fees and stake, counted of them), its balance, the mean of its rounds'
+// (each the sum of the round's reward shares, a million when every node's
+// fee share is its stake share), and each node's shares over the window
+// taken together: its fees out of all fees over it, its stake summed over
+// its rounds out of the total stake summed the same way, and the smaller.
+// Rounds is each of the last 48 ended rounds' balance, null for one with no
+// fees or no stake or whose stakes are not read. Null when no round of the
+// window had fees and stake.
+type MFSBalance struct {
+	From    uint64         `json:"from"`
+	To      uint64         `json:"to"`
+	Counted int            `json:"rounds_counted"`
+	Balance *Int           `json:"balance_ppm"`
+	Nodes   []MFSNode      `json:"nodes"`
+	Rounds  []RoundBalance `json:"rounds"`
+}
+
+// MFSNode is a node's shares over MFSBalance's window, in millionths,
+// floored.
+type MFSNode struct {
+	Named
+	FeeShare    *Int `json:"fee_share_ppm"`
+	StakeShare  *Int `json:"stake_share_ppm"`
+	RewardShare *Int `json:"reward_share_ppm"`
+}
+
+// RoundBalance is one round's MFS balance.
+type RoundBalance struct {
+	Round   uint64 `json:"round"`
+	Balance *Int   `json:"balance_ppm"`
 }
 
 // Headline is the economy in six figures. Fees are FeeSettled's gross: in
@@ -586,21 +621,24 @@ type RoundBought struct {
 }
 
 // RoundNode is one node in the round: its fees (FeeSettled) and stake
-// (rounds.jsonl), its two shares in millionths, floored, and which binds
-// (R-08: fees when fee × totalStake ≤ stake × totalFee, stake otherwise,
-// none when either total is 0, null until the stakes are read); where its
+// (rounds.jsonl), its two shares in millionths, floored, the smaller of
+// them, its reward share, and which binds (R-08: fees when fee ×
+// totalStake ≤ stake × totalFee, stake otherwise, none when either total
+// is 0, null until the stakes are read); where its
 // reward stands, its claim (Claimed, and BoughtClaimed's part), and its
 // computed eligible reward and the part its claim's score withheld.
 type RoundNode struct {
 	Named
-	Fees       *Int          `json:"fees_usdc_micro"`
-	Stake      *Int          `json:"stake_wei"`
-	FeeShare   *Int          `json:"fee_share_ppm"`
-	StakeShare *Int          `json:"stake_share_ppm"`
-	Binds      *string       `json:"binds"`
-	State      *string       `json:"state"`
-	Claim      *RoundClaim   `json:"claim"`
-	Computed   *NodeComputed `json:"computed"`
+	Fees       *Int `json:"fees_usdc_micro"`
+	Stake      *Int `json:"stake_wei"`
+	FeeShare   *Int `json:"fee_share_ppm"`
+	StakeShare *Int `json:"stake_share_ppm"`
+	// RewardShare is the smaller of the two (R-08), null while either is.
+	RewardShare *Int          `json:"reward_share_ppm"`
+	Binds       *string       `json:"binds"`
+	State       *string       `json:"state"`
+	Claim       *RoundClaim   `json:"claim"`
+	Computed    *NodeComputed `json:"computed"`
 }
 
 // RoundClaim is a node's Claimed event of the round, the round it ran in,

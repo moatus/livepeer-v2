@@ -367,6 +367,7 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	s.rounds = factsOf(t, buys, unread)
 	s.registered, s.linesGen = maps.Clone(t.Registered), e.ix.LinesGeneration()
 	net.ComputedCheck = e.computedCheck(now, s.rounds)
+	net.MFS = e.mfs(now, s.rounds, s.linesGen)
 	s.checks = map[uint64]checkMemo{}
 	for k, m := range e.checks {
 		if k < now {

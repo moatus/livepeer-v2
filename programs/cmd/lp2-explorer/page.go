@@ -91,16 +91,21 @@ var funcs = template.FuncMap{
 		}
 		return *s
 	},
-	"low":         func(b *bool) bool { return b != nil && *b },
-	"claimed":     func(r Round) bool { return r.Claimed != nil && *r.Claimed },
-	"ring":        ring,
-	"bars":        bars,
-	"split":       split,
-	"minted":      mintedChart,
-	"scatter":     scatter,
-	"deref":       func(n *[]RoundNode) []RoundNode { return *n },
-	"claimWindow": func() int { return claimWindow + 1 },
-	"gridRows":    func() int { return gridRows },
+	"low":          func(b *bool) bool { return b != nil && *b },
+	"claimed":      func(r Round) bool { return r.Claimed != nil && *r.Claimed },
+	"ring":         ring,
+	"bars":         bars,
+	"split":        split,
+	"minted":       mintedChart,
+	"mfs":          mfsGraph,
+	"mfsTitle":     func() string { return mfsTitle },
+	"rewardShare":  rewardShare,
+	"balanceChart": balanceChart,
+	"mfsRounds":    func() int { return mfsRounds },
+	"nameOf":       func(n *Named) string { return name(*n) },
+	"deref":        func(n *[]RoundNode) []RoundNode { return *n },
+	"claimWindow":  func() int { return claimWindow + 1 },
+	"gridRows":     func() int { return gridRows },
 }
 
 // ring is the round clock: a circle whose arc is how far through the
@@ -588,6 +593,9 @@ type networkPage struct {
 	Flow       []flowRow
 	Validators []Named
 	Read       bool // the snapshot's lists are there
+	// MFS is the nodes Network's MFS graph draws, MFSRows its table.
+	MFS     []RoundNode
+	MFSRows []mfsRow
 }
 
 // feeFlow is where each dollar of fees went, stage by stage, as rulebook
@@ -719,6 +727,12 @@ func (e *explorer) networkPage(w http.ResponseWriter) {
 		Flow: feeFlow(doc.FeeFlow)}
 	if d := doc.Validators; d != nil {
 		p.Validators = *d
+	}
+	if m := doc.MFS; m != nil {
+		for _, n := range m.Nodes {
+			p.MFS = append(p.MFS, n.node())
+		}
+		p.MFSRows = mfsTable(m.Nodes)
 	}
 	writePage(w, http.StatusOK, "network", p)
 }

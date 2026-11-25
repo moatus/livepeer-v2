@@ -13,6 +13,16 @@
 </div>
 </div>
 </section>
+<section><div class="head"><h2>MFS balance: how well work and stake match</h2><p>{{with $.Doc.MFS}}Rounds {{.From}} to {{.To}}: the {{.Counted}} of the last {{mfsRounds}} ended rounds that had fees and stake.{{else}}The last {{mfsRounds}} ended rounds that had fees and stake.{{end}} A node's reward share is the smaller of its share of the fees and its share of the stake (R-08). A round's balance is the sum of its nodes' reward shares: 100 % when every node's share of the work equals its share of the stake, less as they drift apart.</p></div>
+<div class="card">{{with $.Doc.MFS}}<div class="mfsgrid"><div class="mfswrap"><h3>{{mfsTitle}}</h3>{{mfs $.MFS}}<p class="dim small">The dots are each node's shares over rounds {{.From}} to {{.To}} taken together; the balance is counted round by round.</p></div>
+<div><div class="balancefig"><span class="k">Balance, the mean of the rounds' {{template "balancemark"}}</span><span class="v">{{$.Share .Balance}}</span><span class="s">The rest, {{$.Rest .Balance}} of the nodes' pool, is never minted because of the cap</span></div>
+<p class="formula">reward share = min(fee share, stake share)</p>
+<table class="mfstable"><tr><th>Node</th><th class="n">Fee share</th><th class="n">Stake share</th><th class="n">Reward share</th><th>Capped by</th></tr>
+{{range $.MFSRows}}<tr>{{if .Others}}<td>{{.Label}}</td><td></td><td></td><td class="n">{{$.Short .Reward}}</td><td></td>{{else}}<td><a href="/orchestrators/{{.Named.Address.Hex}}" title="{{.Named.Address.Hex}}">{{nameOf .Named}}</a></td><td class="n {{if .FeeSmaller}}pick{{else}}drop{{end}}">{{$.Short .Fee}}</td><td class="n {{if .StakeSmaller}}pick{{else}}drop{{end}}">{{$.Short .Stake}}</td><td class="n pick">{{$.Short .Reward}}</td><td>{{.Caps}}</td>{{end}}</tr>
+{{end}}<tr class="tot"><td colspan="3">All nodes: the balance, the mean of the rounds'</td><td class="n pick">{{$.Short .Balance}}</td><td></td></tr></table></div></div>
+<div class="head chart-head"><h3>The balance in each round</h3><p>Each of the last {{48}} ended rounds: a bar's height is the round's balance out of 100 %; the dashed line is 100 %, and a round with no fees or no stake leaves a gap. Each bar opens its round's page.</p></div>
+{{balanceChart .Rounds}}
+{{else}}<p class="empty">{{if $.Read}}No ended round of the last {{mfsRounds}} had fees and stake{{else}}{{$.Missing}}{{end}}</p>{{end}}</div></section>
 <section><div class="head"><h2>Where each dollar of fees goes</h2><p>Each stage is the sum of the events that record it. Large figures: all-time. Small: {{with $.Doc.FeeFlow.LastRound}}round {{.Round}}, the last ended round{{else}}the last ended round, once one has{{end}}. Burn share {{with $.Doc.FeeFlow.AllTime}}{{$.PPM .BurnPPM}}{{else}}{{$.Missing}}{{end}} this round{{with $.Doc.FeeFlow.LastRound}}, {{$.PPM .BurnPPM}} in round {{.Round}}{{end}}.</p></div>
 <div class="card flow">{{if $.Read}}{{range $.Flow}}<div class="stage"><div class="stage-head"><h3>{{.Title}}</h3><p>{{.Note}}</p></div>
 {{split .Segs}}<ul class="legend">{{range .Segs}}<li><span class="sw {{.Class}}"></span><span class="lk">{{.Label}}</span><span class="lv">{{$.Seg . .All}}</span>{{with $.Doc.FeeFlow.LastRound}}<span class="ls">round {{.Round}}: {{end}}{{if $.Doc.FeeFlow.LastRound}}{{if .Last}}{{$.Seg . .Last}}{{else}}not by round{{end}}</span>{{end}}</li>{{end}}</ul></div>
@@ -30,3 +40,4 @@
 </table></div></section>
 <p class="dim note">Fees by round, every buy and what each round minted and never minted are on <a href="/rounds">Rounds</a>.{{with $.Doc.ComputedCheck}} Each ended round's computed figures, checked against its payments on chain: {{.Matched}} rounds agree, {{.Unchecked}} have no payment that constrains them yet{{if .CatchingUp}}, {{.CatchingUp}} are still being read{{end}}.{{end}}</p>
 {{end}}
+{{define "balancemark"}}<span class="computed" title="computed from the rulebook (R-08) from the fees and stakes read; no payment on chain checks it directly">computed</span>{{end}}

@@ -324,6 +324,11 @@ func (v served) networkDoc() NetworkDoc {
 			named := all(v.names, *d, func(n *Named) *Named { return n })
 			doc.Validators = &named
 		}
+		if m := doc.MFS; m != nil {
+			c := *m
+			c.Nodes = all(v.names, m.Nodes, func(n *MFSNode) *Named { return &n.Named })
+			doc.MFS = &c
+		}
 	}
 	doc.Head = v.Head
 	return doc

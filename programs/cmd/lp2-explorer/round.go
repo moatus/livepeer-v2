@@ -223,6 +223,7 @@ func roundDoc(round, now uint64, line *index.RoundLine, lineErr error, f *roundF
 	for i := range nodes {
 		st := stakeOf(nodes[i].Address)
 		nodes[i].Stake, nodes[i].StakeShare = newInt(st), newInt(ppmOf(st, totalStake))
+		nodes[i].RewardShare = rewardShare(nodes[i])
 		binds, a, b := binding(nodes[i].Fees.big(), totalFee, st, totalStake)
 		nodes[i].Binds = &binds
 		parts[i] = part{a, b}
