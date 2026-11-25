@@ -1,17 +1,25 @@
-{{define "content"}}<div class="title"><h1>Network</h1><p class="sub">The deployment as the chain has it, every figure read at one block.</p></div>
+{{define "content"}}<div class="title"><h1>Network</h1><p class="sub">The economy at a glance, every figure read at one block.</p></div>
 <section>
 <div class="hero">
-<div class="card round">{{with $.Clock}}{{ring 96 8 .Progress}}<div><div class="big">Round {{.Round}}</div><div class="s">{{.Into}} of {{.Length}} blocks into the round</div>{{else}}{{ring 96 8 0}}<div><div class="big">Round {{$.Num $.Doc.Round}}</div>{{end}}<div class="s">It started at block {{$.Num $.Doc.RoundStartBlock}}, {{$.When $.Doc.RoundStartTime}}</div></div></div>
-<div class="kpis two">
-<div><span class="k">Fees this round</span><span class="v">{{$.USDC $.Doc.TotalFees}}</span><span class="s">Gross of the tickets settled this round</span></div>
-<div><span class="k">Total stake this round</span><span class="v">{{$.LPT $.Doc.TotalStake}}</span></div>
-<div><span class="k">LPT supply</span><span class="v">{{$.LPT $.Doc.LPTSupply}}</span></div>
-<div><span class="k">Network share held</span><span class="v">{{$.USDC $.Doc.NetworkHeld}}</span><span class="s">For the buyback to spend</span></div>
+<div class="card round">{{with $.Clock}}{{ring 96 8 .Progress}}<div><div class="big">Round {{.Round}}</div><div class="s">{{.Into}} of {{.Length}} blocks into the round</div>{{else}}{{ring 96 8 0}}<div><div class="big">Round {{$.Num $.Doc.Round}}</div>{{end}}<div class="s">It started at block {{$.Num $.Doc.RoundStartBlock}}, {{$.When $.Doc.RoundStartTime}}</div><div class="s">Fees this round {{$.USDC $.Doc.TotalFees}} · total stake {{$.LPT $.Doc.TotalStake}}</div></div></div>
+<div class="kpis three">
+<div><span class="k">Fees, last ended round</span><span class="v">{{$.USDC $.Doc.Headline.FeesLastRound}}</span><span class="s">{{with $.Doc.FeeFlow.LastRound}}Round {{.Round}}, paid by apps{{else}}No round has ended yet{{end}}</span></div>
+<div><span class="k">Fees, all-time</span><span class="v">{{$.USDC $.Doc.Headline.Fees}}</span><span class="s">Paid by apps</span></div>
+<div><span class="k">LPT supply now</span><span class="v">{{$.LPT $.Doc.Headline.Supply}}</span><span class="s">Test LPT's total supply</span></div>
+<div><span class="k">LPT minted, all-time</span><span class="v">{{$.LPT $.Doc.Headline.Minted}}</span><span class="s">To nodes, validators and the treasury</span></div>
+<div><span class="k">LPT burned, all-time</span><span class="v">{{$.LPT $.Doc.Headline.Burned}}</span><span class="s">By buys, and what nodes did not earn of what was bought</span></div>
+<div><span class="k">Net change in LPT supply</span><span class="v">{{$.Signed $.Doc.Headline.Net}}</span><span class="s">Minted less burned</span></div>
 </div>
 </div>
 </section>
-<section><div class="head"><h2>Fees per round</h2><p>The gross of each round's settled tickets, and the node and network amounts they were split into.</p></div>
-{{template "fees" ($.FeesTable $.Fees $.Read)}}</section>
+<section><div class="head"><h2>Where each dollar of fees goes</h2><p>Each stage is the sum of the events that record it. Large figures: all-time. Small: {{with $.Doc.FeeFlow.LastRound}}round {{.Round}}, the last ended round{{else}}the last ended round, once one has{{end}}. Burn share {{with $.Doc.FeeFlow.AllTime}}{{$.PPM .BurnPPM}}{{else}}{{$.Missing}}{{end}} this round{{with $.Doc.FeeFlow.LastRound}}, {{$.PPM .BurnPPM}} in round {{.Round}}{{end}}.</p></div>
+<div class="card flow">{{if $.Read}}{{range $.Flow}}<div class="stage"><div class="stage-head"><h3>{{.Title}}</h3><p>{{.Note}}</p></div>
+{{split .Segs}}<ul class="legend">{{range .Segs}}<li><span class="sw {{.Class}}"></span><span class="lk">{{.Label}}</span><span class="lv">{{$.Seg . .All}}</span>{{with $.Doc.FeeFlow.LastRound}}<span class="ls">round {{.Round}}: {{end}}{{if $.Doc.FeeFlow.LastRound}}{{if .Last}}{{$.Seg . .Last}}{{else}}not by round{{end}}</span>{{end}}</li>{{end}}</ul></div>
+{{end}}{{else}}<p class="empty">{{$.Missing}}</p>{{end}}</div></section>
+<section><div class="head"><h2>LPT minted and burned each round</h2><p>{{with $.Doc.Minted.From}}Rounds {{.}} to {{$.Num $.Doc.Minted.To}}{{else}}The last {{48}} ended rounds{{end}}: each mint and burn in the round its transaction ran in. Minted above, burned below, each on its own scale; a bar's title gives its figures.</p></div>
+<div class="card">{{if $.Doc.Minted.Minted}}{{minted $.Doc.Minted.Minted}}<div class="axis"><span>Round {{$.Num $.Doc.Minted.From}}</span><span>Round {{$.Num $.Doc.Minted.To}}</span></div>
+<ul class="legend inline"><li><span class="sw node"></span>Minted to nodes, by their claims</li><li><span class="sw validators"></span>To the validators</li><li><span class="sw treasury"></span>To the treasury</li><li><span class="sw burned"></span>Burned</li></ul>
+{{else}}<p class="empty">{{if $.Read}}No round has ended yet{{else}}{{$.Missing}}{{end}}</p>{{end}}</div></section>
 <section><div class="head"><h2>Validator set</h2><p>The validators this round, and the buyback executor in force.</p></div>
 <div class="card"><table><tr><th>Validator</th><th>Address</th></tr>
 {{if $.Doc.Validators}}{{range $.Validators}}<tr><td>{{template "who" .}}</td><td class="mono">{{.Address.Hex}}</td></tr>
@@ -19,10 +27,5 @@
 {{end}}{{else}}<tr><td colspan="2" class="empty">{{$.Missing}}</td></tr>
 {{end}}<tr><th>Buyback executor in force</th><td>{{with $.Who $.Doc.Executor}}{{template "address" .}}{{else}}{{$.Missing}}{{end}}</td></tr>
 </table></div></section>
-<section><div class="head"><h2>Buys and burns</h2><p>Every buy of the executor in force for its round, newest first.</p></div>
-<div class="card"><table><tr><th>Round</th><th class="n">Block</th><th class="n">USDC spent</th><th class="n">LPT bought</th><th class="n">LPT burned</th><th>Transaction</th></tr>
-{{if $.Read}}{{range $.Buys}}<tr><td>{{.Round}}</td><td class="n">{{.Block}}</td><td class="n">{{$.USDC .USDCIn}}</td><td class="n">{{$.LPT .LPTBought}}</td><td class="n">{{$.LPT .Burned}}</td><td class="mono" title="{{.Tx.Hex}}">{{tx .Tx}}</td></tr>
-{{else}}<tr><td colspan="6" class="empty">None yet</td></tr>
-{{end}}{{else}}<tr><td colspan="6" class="empty">{{$.Missing}}</td></tr>
-{{end}}</table></div></section>
+<p class="dim note">Fees by round and every buy are in <a href="/rounds.json">/rounds.json</a>.</p>
 {{end}}

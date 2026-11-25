@@ -452,13 +452,15 @@ def explorer_at(path: str, block: int, seconds: float = 90) -> dict:
 
 
 def explorer_docs(block: int, port: int | None = None, seconds: float = 90) -> dict[str, dict]:
-    """The explorer's five kinds of document, every one read at one block,
-    `block` or later: /network.json, /orchestrators.json, /apps.json and
-    each node's and payer's own, by path with the address in lower case."""
+    """The explorer's six kinds of document, every one read at one block,
+    `block` or later: /network.json, /orchestrators.json, /apps.json, each
+    node's and payer's own, by path with the address in lower case, and
+    /rounds.json from round 1 to the round read, as "/rounds.json"."""
     def read() -> dict[str, dict] | None:
         docs = {p: explorer_json(p, port) for p in ("/network.json", "/orchestrators.json", "/apps.json")}
         if any(d is None or d["block"] is None or d["block"] < block for d in docs.values()):
             return None
+        docs["/rounds.json"] = explorer_json(f"/rounds.json?from=1&to={max(1, docs['/network.json']['round'] or 1)}", port)
         for row in docs["/orchestrators.json"]["orchestrators"]:
             docs[f"/orchestrators/{row['address'].lower()}.json"] = explorer_json(f"/orchestrators/{row['address']}.json", port)
         for row in docs["/apps.json"]["apps"]:
@@ -510,6 +512,8 @@ def check_explorer(ordered: list[dict], calc: dict) -> None:
     docs = explorer_docs(block_number())
     net, block = docs["/network.json"], docs["/network.json"]["block"]
     check("explorer: no figure unavailable on any document", {p: d["unavailable"] for p, d in docs.items() if d["unavailable"]}, {})
+    check("explorer: /network.json holds neither fees by round nor the buys, which /rounds.json lists",
+          [k for k in ("fees_by_round", "buys") if k in net], [])
     steps = ledgercase.steps(ordered)
     nodes = by_address(docs["/orchestrators.json"]["orchestrators"])
     check("explorer: the registered nodes, from their NodeRegistered events", sorted(nodes), sorted(REGISTERED))
@@ -560,7 +564,8 @@ def check_explorer(ordered: list[dict], calc: dict) -> None:
     check(f"explorer: every node's fees in every round, summed from FeeSettled, equal feesOf at block {block}",
           {k: v for k, v in per_node.items() if v}, shown)
     check(f"explorer: all fees in every round equal totalFees at block {block}",
-          {r: v for r, v in totals.items() if v}, {r["round"]: int(r["fees_usdc_micro"]) for r in net["fees_by_round"]})
+          {r: v for r, v in totals.items() if v},
+          {r["round"]: int(r["fees_usdc_micro"]) for r in docs["/rounds.json"]["fees_by_round"]})
     check_against_views("at the end")
 
 

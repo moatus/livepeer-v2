@@ -73,7 +73,9 @@ type fakeChain struct {
 	// claimedOnly is a round each node's entitlement says is claimed, with
 	// no Claimed event among the logs.
 	claimedOnly map[common.Address]uint64
-	stake       string // every stakeAt
+	stake       string           // every stakeAt
+	burn        int64            // the burn share of every round, R-25's group 8
+	members     []common.Address // membersAt; nil: the one validator
 	// Blocks from fork on have hashes salted by branch: a new branch is a
 	// reorganisation from fork.
 	fork, branch uint64
@@ -81,7 +83,7 @@ type fakeChain struct {
 
 func newFake() *fakeChain {
 	return &fakeChain{head: 1000, round: 12, chainID: 1337, executor: func(uint64) common.Address { return executorAt },
-		stake: "3200000000000000000000", fork: 1 << 31,
+		stake: "3200000000000000000000", fork: 1 << 31, burn: 1_000_000,
 		score: map[common.Address]int64{nodeAt: 500_000}, deposit: [2]int64{3_000_000, 0}, revert: map[common.Address]bool{}}
 }
 
@@ -206,6 +208,8 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 			out = []any{[]*big.Int{new(big.Int).SetBytes(f.executor(args[1].(*big.Int).Uint64()).Bytes())}}
 		case groupRewardDelay:
 			out = []any{[]*big.Int{n(7)}}
+		case groupBuyback:
+			out = []any{[]*big.Int{n(f.burn), n(0), n(0)}}
 		}
 	case to == ledgerAt && m.Name == "stakeAt":
 		out = []any{wei(f.stake)}
@@ -245,6 +249,9 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 		out = []any{n(f.score[args[0].(common.Address)])}
 	case to == scoresAt && m.Name == "membersAt":
 		out = []any{[]common.Address{validatorAt}}
+		if f.members != nil {
+			out = []any{f.members}
+		}
 	default:
 		return hexutil.Bytes{}, nil // an address with no such code answers 0x
 	}
@@ -580,7 +587,7 @@ func TestBuysCountTheExecutorInForce(t *testing.T) {
 	cfg.node = nil
 	buys := func(e *explorer) []int64 {
 		var out []int64
-		for _, b := range getJSON(t, handler(e), "/network.json")["buys"].([]any) {
+		for _, b := range getJSON(t, handler(e), "/rounds.json")["buys"].([]any) {
 			v, _ := strconv.ParseInt(b.(map[string]any)["usdc_in_micro"].(string), 10, 64)
 			out = append(out, v)
 		}

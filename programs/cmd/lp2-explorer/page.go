@@ -94,6 +94,8 @@ var funcs = template.FuncMap{
 	"claimed": func(r Round) bool { return r.Claimed != nil && *r.Claimed },
 	"ring":    ring,
 	"bars":    bars,
+	"split":   split,
+	"minted":  mintedChart,
 }
 
 // ring is the round clock: a circle whose arc is how far through the
@@ -136,6 +138,129 @@ func bars(rows []RoundFlow) template.HTML {
 		}
 		fmt.Fprintf(&b, `<rect x="%d" y="%.2f" width="8" height="%.2f"><title>Round %d: %s USDC</title></rect>`,
 			i*10+1, 100-h, h, r.Round, units(r.Fees.big(), 6))
+	}
+	b.WriteString(`</svg>`)
+	return template.HTML(b.String())
+}
+
+// share is n as a fraction of top, 0 when either is not read or top is 0:
+// for drawing only, never shown as a figure.
+func share(n, top *big.Int) float64 {
+	if n == nil || top == nil || top.Sign() <= 0 || n.Sign() <= 0 {
+		return 0
+	}
+	f, _ := new(big.Rat).SetFrac(n, top).Float64()
+	return f
+}
+
+// flowSeg is one part of a stage of the fee flow: its colour class, what
+// it is, its figure in all and in the last ended round (nil: not read, or
+// for the last round, none has ended), and the token.
+type flowSeg struct {
+	Class, Label string
+	All, Last    *Int
+	LPT          bool
+}
+
+// flowRow is one stage of the fee flow: the whole it divides and its parts.
+type flowRow struct {
+	Title, Note string
+	Segs        []flowSeg
+}
+
+// split draws a stage as one bar, each part as wide as its share of the
+// parts' sum in all, its figure in its title.
+func split(segs []flowSeg) template.HTML {
+	sum := new(big.Int)
+	for _, g := range segs {
+		if g.All != nil {
+			sum.Add(sum, g.All.big())
+		}
+	}
+	var b strings.Builder
+	b.WriteString(`<svg class="split" viewBox="0 0 1000 14" preserveAspectRatio="none" role="img" aria-label="`)
+	for i, g := range segs {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(template.HTMLEscapeString(g.Label))
+	}
+	b.WriteString(`"><rect class="track" x="0" y="0" width="1000" height="14"/>`)
+	x := 0.0
+	for _, g := range segs {
+		w := 1000 * share(nilBig(g.All), sum)
+		if w <= 0 {
+			continue
+		}
+		unit := " USDC"
+		v := ""
+		if g.All != nil {
+			if g.LPT {
+				v, _ = roundUnits(g.All.big(), 18, readPlaces)
+				unit = " LPT"
+			} else {
+				v = units(g.All.big(), 6)
+			}
+		}
+		fmt.Fprintf(&b, `<rect class="%s" x="%.2f" y="0" width="%.2f" height="14"><title>%s: %s%s</title></rect>`,
+			g.Class, x, w, template.HTMLEscapeString(g.Label), v, unit)
+		x += w
+	}
+	b.WriteString(`</svg>`)
+	return template.HTML(b.String())
+}
+
+func nilBig(n *Int) *big.Int {
+	if n == nil {
+		return nil
+	}
+	return n.big()
+}
+
+// mintedChart is LPT minted and burned in each charted round, drawn on
+// the server: minted above, stacked by who it went to, and burned below on
+// a scale of its own; a slot for each of chartRounds, so a short history
+// keeps the bars' width. Each bar's title gives its round and figures.
+func mintedChart(rows []MintedRound) template.HTML {
+	if len(rows) == 0 {
+		return ""
+	}
+	topMint, topBurn := new(big.Int), new(big.Int)
+	for _, r := range rows {
+		m := new(big.Int).Add(r.Nodes.big(), r.Validators.big())
+		m.Add(m, r.Treasury.big())
+		if m.Cmp(topMint) > 0 {
+			topMint = m
+		}
+		if r.Burned.big().Cmp(topBurn) > 0 {
+			topBurn = r.Burned.big()
+		}
+	}
+	lpt := func(n *Int) string { v, _ := roundUnits(n.big(), 18, readPlaces); return v }
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg class="minted" viewBox="0 0 %d 150" preserveAspectRatio="none" role="img" aria-label="LPT minted and burned per round">`, chartRounds*10)
+	b.WriteString(fmt.Sprintf(`<line class="base" x1="0" y1="100" x2="%d" y2="100"/>`, chartRounds*10))
+	for i, r := range rows {
+		x := float64(i*10 + 1)
+		title := fmt.Sprintf("<title>Round %d: minted %s LPT to nodes, %s to validators, %s to the treasury; burned %s LPT</title>",
+			r.Round, lpt(r.Nodes), lpt(r.Validators), lpt(r.Treasury), lpt(r.Burned))
+		y := 100.0
+		fmt.Fprintf(&b, `<g>%s`, title)
+		for _, part := range []struct {
+			class string
+			n     *Int
+		}{{"nodes", r.Nodes}, {"validators", r.Validators}, {"treasury", r.Treasury}} {
+			h := 96 * share(part.n.big(), topMint)
+			if h > 0 {
+				y -= h
+				fmt.Fprintf(&b, `<rect class="%s" x="%.0f" y="%.2f" width="8" height="%.2f"/>`, part.class, x, y, h)
+			}
+		}
+		if h := 46 * share(r.Burned.big(), topBurn); h > 0 {
+			fmt.Fprintf(&b, `<rect class="burned" x="%.0f" y="102" width="8" height="%.2f"/>`, x, h)
+		}
+		// A slot whose round has neither still carries its title.
+		fmt.Fprintf(&b, `<rect class="slot" x="%.0f" y="0" width="10" height="150"/></g>`, x-1)
 	}
 	b.WriteString(`</svg>`)
 	return template.HTML(b.String())
@@ -216,7 +341,27 @@ func roundUnits(n *big.Int, decimals, places int) (string, bool) {
 	return units(q, places), false
 }
 
-func (f frame) USDC(n *Int) string       { return f.figure(n, 6, " USDC") }
+func (f frame) USDC(n *Int) string { return f.figure(n, 6, " USDC") }
+
+// Signed is an LPT figure that may fall below 0, with its sign: "+" when
+// it rose.
+func (f frame) Signed(n *Int) template.HTML {
+	if n != nil && n.big().Sign() > 0 {
+		return "+" + f.LPT(n)
+	}
+	return f.LPT(n)
+}
+
+// Seg is a part of the fee flow, in its token.
+func (f frame) Seg(g flowSeg, n *Int) template.HTML {
+	if g.LPT {
+		return f.LPT(n)
+	}
+	return template.HTML(template.HTMLEscapeString(f.USDC(n)))
+}
+
+// PPM is a share in millionths as a percentage.
+func (f frame) PPM(n *Int) string        { return f.figure(n, 4, "%") }
 func (f frame) LPT(n *Int) template.HTML { return f.rounded(n, " LPT") }
 func (f frame) ETH(n *Int) template.HTML { return f.rounded(n, " ETH") }
 
@@ -423,10 +568,53 @@ func (f frame) FeesTable(rows []RoundFlow, read bool) feesTable {
 type networkPage struct {
 	frame
 	Doc        NetworkDoc
-	Fees       []RoundFlow
-	Buys       []Buy
+	Flow       []flowRow
 	Validators []Named
 	Read       bool // the snapshot's lists are there
+}
+
+// feeFlow is where each dollar of fees went, stage by stage, as rulebook
+// v8 has it (R-16, R-28): the fees split into the node and network
+// amounts; the network amount spent on buys or held; the LPT bought,
+// burned or not; what was not burned, to the treasury, the validators and
+// the nodes; and the nodes' amount, paid through claims or burned once
+// their window closed. Every figure is a sum of events (FeeFlow).
+func feeFlow(d FeeFlows) []flowRow {
+	all := FeeFlow{}
+	var held *Int
+	if d.AllTime != nil {
+		all, held = d.AllTime.FeeFlow, d.AllTime.Held
+	}
+	last := FeeFlow{}
+	if d.LastRound != nil {
+		last = d.LastRound.FeeFlow
+	}
+	waiting := func(f FeeFlow) *Int {
+		if f.ToNodes == nil || f.NodesPaid == nil || f.NodesBurned == nil {
+			return nil
+		}
+		w := new(big.Int).Sub(f.ToNodes.big(), f.NodesPaid.big())
+		return newInt(w.Sub(w, f.NodesBurned.big()))
+	}
+	return []flowRow{
+		{Title: "Fees paid by apps", Note: "Each settled ticket's gross, split into the node's amount and the network's (FeeSettled).",
+			Segs: []flowSeg{{"node", "To the node, in USDC", all.Node, last.Node, false},
+				{"network", "To the network", all.Network, last.Network, false}}},
+		{Title: "The network's amount", Note: "What the buys spent of it (Bought), and what the Broker holds for the next buy (networkHeld, now).",
+			Segs: []flowSeg{{"network", "Spent on LPT at the pool", all.Spent, last.Spent, false},
+				{"held", "Held for a later buy", held, nil, false}}},
+		{Title: "LPT bought", Note: "Burned by the buy, at the burn share of R-25's group 8 for its round, or handed on (Bought).",
+			Segs: []flowSeg{{"burned", "Burned", all.Burned, last.Burned, true},
+				{"kept", "Bought and not burned", all.NotBurned, last.NotBurned, true}}},
+		{Title: "Bought and not burned", Note: "Handed to Claims and split (BoughtCredited, R-28): the treasury's amount at once, the validators' at the round's share mint, the nodes' through their claims.",
+			Segs: []flowSeg{{"treasury", "To the treasury", all.ToTreasury, last.ToTreasury, true},
+				{"validators", "To the validators", all.ToValidators, last.ToValidators, true},
+				{"node", "To the nodes", all.ToNodes, last.ToNodes, true}}},
+		{Title: "The nodes' amount", Note: "Paid through each claim (BoughtClaimed), burned once the round's claim window closed (UnpaidBurned), or still to be claimed or burned.",
+			Segs: []flowSeg{{"node", "Paid to nodes and their holders", all.NodesPaid, last.NodesPaid, true},
+				{"burned", "Burned, not earned", all.NodesBurned, last.NodesBurned, true},
+				{"kept", "Not claimed or burned yet", waiting(all), waiting(last), true}}},
+	}
 }
 
 type orchestratorsPage struct {
@@ -507,14 +695,8 @@ func name(n Named) string {
 func (e *explorer) networkPage(w http.ResponseWriter) {
 	v := e.served()
 	doc := v.networkDoc()
-	p := networkPage{frame: e.frame(v, "Network", "network", "/network.json", crumb{Label: "Network"}), Doc: doc, Read: v.snap != nil}
-	if d := doc.FeesByRound; d != nil {
-		p.Fees = *d
-	}
-	if d := doc.Buys; d != nil {
-		p.Buys = slices.Clone(*d)
-		slices.Reverse(p.Buys)
-	}
+	p := networkPage{frame: e.frame(v, "Network", "network", "/network.json", crumb{Label: "Network"}), Doc: doc, Read: v.snap != nil,
+		Flow: feeFlow(doc.FeeFlow)}
 	if d := doc.Validators; d != nil {
 		p.Validators = *d
 	}

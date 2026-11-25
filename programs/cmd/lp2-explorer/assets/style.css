@@ -52,6 +52,11 @@
   --subtle-foreground: color-mix(in oklch, var(--foreground) 50%, transparent);
   --green-subtle: rgba(24, 121, 78, 0.15);
   --warm-subtle: rgba(245, 158, 11, 0.12);
+  --validators: color-mix(in srgb, var(--green-fill) 40%, var(--panel));
+  --neutral: color-mix(in oklch, var(--foreground) 22%, var(--surface));
+  --burned: #f0616d;
+  --withheld: #a78bfa;
+  --never-minted: #6b6b6b;
 
   --font-sans: "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -76,6 +81,9 @@
     --active: color-mix(in oklch, var(--foreground) 8%, transparent);
     --subtle-foreground: color-mix(in oklch, var(--foreground) 45%, transparent);
     --panel: oklch(0.993 0.001 286);
+    --burned: #c62f3b;
+    --withheld: #7c5cd6;
+    --never-minted: #b8b8b8;
     color-scheme: light;
   }
 }
@@ -252,6 +260,40 @@ dl.facts dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .chart { display: block; width: 100%; height: 120px; padding: 16px 20px 0; }
 .chart rect { fill: var(--green-fill); }
 .axis { display: flex; justify-content: space-between; padding: 4px 20px 12px; color: var(--subtle-foreground); font-size: 11px; }
+/* The fee flow: each stage a bar of its parts, with a legend of figures. */
+.flow { padding: 4px 20px 8px; }
+.stage { padding: 14px 0; border-top: 1px solid var(--hairline); }
+.stage:first-child { border-top: 0; }
+.stage-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.stage-head h3 { font-size: 13px; font-weight: 600; }
+.stage-head p { color: var(--muted-foreground); font-size: 12px; line-height: 16px; }
+.split { display: block; width: 100%; height: 14px; border-radius: 4px; }
+.split .track { fill: color-mix(in oklch, var(--foreground) 6%, transparent); }
+.split .node, .minted .nodes { fill: var(--green-fill); }
+.split .validators, .minted .validators { fill: var(--validators); }
+.split .treasury, .minted .treasury { fill: var(--warm); }
+.split .burned, .minted .burned { fill: var(--burned); }
+.split .network, .split .kept { fill: var(--neutral); }
+.split .held { fill: color-mix(in oklch, var(--foreground) 12%, var(--surface)); }
+.legend { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 24px; font-size: 12px; }
+.legend li { display: flex; align-items: baseline; gap: 6px; }
+.legend .lk { color: var(--muted-foreground); }
+.legend .lv { font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.legend .ls { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.legend.inline { padding: 0 20px 14px; color: var(--muted-foreground); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; align-self: center; }
+.sw.node { background: var(--green-fill); }
+.sw.validators { background: var(--validators); }
+.sw.treasury { background: var(--warm); }
+.sw.burned { background: var(--burned); }
+.sw.network, .sw.kept { background: var(--neutral); }
+.sw.held { background: color-mix(in oklch, var(--foreground) 12%, var(--surface)); }
+.minted { display: block; width: 100%; height: 180px; padding: 16px 20px 0; }
+.minted .base { stroke: var(--hairline); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.minted .slot { fill: transparent; }
+.minted g:hover .slot { fill: var(--hover); }
+p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
+.note { margin-top: 24px; font-size: 12px; }
 .notread li { color: var(--muted-foreground); }
 .notread ul { margin: 0; padding: 12px 20px 12px 36px; }
 
@@ -265,5 +307,7 @@ dl.facts dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .topbar, .banner { padding-left: 40px; padding-right: 40px; }
   .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .kpis.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpis.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .hero:has(.kpis.three) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
 }

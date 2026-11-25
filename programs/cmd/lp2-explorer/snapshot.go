@@ -29,6 +29,8 @@ type snapshot struct {
 	block, time   uint64
 	unavailable   []string
 	network       NetworkDoc
+	fees          []RoundFlow // every round's fees, oldest first
+	buys          []Buy       // every buy counted, in chain order
 	orchestrators []NodeRow
 	nodes         map[common.Address]*NodeDoc
 	apps          []AppRow
@@ -115,7 +117,15 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	source := &view{what: "the score source in force", to: e.cfg.params, method: "valuesAt",
 		args: []any{big.NewInt(groupScoreSource), rn}, keep: always}
 	totalStake := &view{what: "the total stake this round", to: e.cfg.ledger, method: "totalStakeAt", args: []any{rn}, keep: always}
-	vs = []*view{executor, source, totalStake}
+	burnNow := &view{what: "the burn share this round", to: e.cfg.params, method: "valuesAt",
+		args: []any{big.NewInt(groupBuyback), rn}, keep: always}
+	vs = []*view{executor, source, totalStake, burnNow}
+	var burnLast *view
+	if now > 1 {
+		burnLast = &view{what: fmt.Sprintf("round %d's burn share", now-1), to: e.cfg.params, method: "valuesAt",
+			args: []any{big.NewInt(groupBuyback), new(big.Int).SetUint64(now - 1)}, keep: always}
+		vs = append(vs, burnLast)
+	}
 	delays := map[uint64]*view{}
 	delay := func(n uint64) *view {
 		if v, ok := delays[n]; ok {
@@ -285,14 +295,14 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	if buys == nil {
 		buys = []Buy{}
 	}
-	net.Buys = &buys
 	fees := []RoundFlow{}
 	for k := range t.Fees {
 		fees = append(fees, RoundFlow{Round: k, Flow: sumFlows(t.Fees[k])})
 	}
 	slices.SortFunc(fees, func(a, b RoundFlow) int { return int(a.Round) - int(b.Round) })
-	net.FeesByRound = &fees
+	s.fees, s.buys = fees, buys
 	net.TotalFees = feesOf(t, now, nil)
+	economy(net, t, buys, now, r.first(burnNow), burnLast, r)
 	latest := make([]Buy, 0, keepBuys)
 	for i := len(buys) - 1; i >= 0 && len(latest) < keepBuys; i-- {
 		latest = append(latest, buys[i])
@@ -429,6 +439,128 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	}
 	s.unavailable = r.list
 	return s, nil
+}
+
+// chartRounds is how many ended rounds the Network page charts.
+const chartRounds = 48
+
+// economy sets the Network page's headline, fee flow and chart from the
+// index's events, the counted buys, and the views read: LPT's supply and
+// the network share held, set already, and the burn shares. Every stage
+// is a sum of events; none is worked out from a rule.
+func economy(net *NetworkDoc, t *index.Totals, buys []Buy, now uint64, burnNow *big.Int, burnLast *view, r *reasons) {
+	all := flowIn(t, buys, nil)
+	all.BurnPPM = newInt(burnNow)
+	net.FeeFlow.AllTime = &AllTimeFlow{FeeFlow: all, Held: net.NetworkHeld}
+	h := &net.Headline
+	h.Fees, h.Supply = all.Fees, net.LPTSupply
+	if now > 1 {
+		last := now - 1
+		f := flowIn(t, buys, &last)
+		f.BurnPPM = newInt(r.first(burnLast))
+		net.FeeFlow.LastRound = &RoundFeeFlow{Round: last, FeeFlow: f}
+		h.FeesLastRound = f.Fees
+	}
+
+	// Minted and burned, in all and by the round each ran in.
+	minted, burned := new(big.Int), new(big.Int)
+	type ran struct{ nodes, validators, treasury, burned big.Int }
+	byRound := map[uint64]*ran{}
+	in := func(k uint64) *ran {
+		if byRound[k] == nil {
+			byRound[k] = &ran{}
+		}
+		return byRound[k]
+	}
+	for _, claims := range t.Claims {
+		for _, c := range claims {
+			minted.Add(minted, c.Paid)
+			x := in(c.RanIn)
+			x.nodes.Add(&x.nodes, c.Paid)
+		}
+	}
+	for _, sh := range t.Shares {
+		minted.Add(minted, sh.Validators)
+		minted.Add(minted, sh.Treasury)
+		x := in(sh.RanIn)
+		x.validators.Add(&x.validators, sh.Validators)
+		x.treasury.Add(&x.treasury, sh.Treasury)
+	}
+	for _, b := range buys {
+		burned.Add(burned, b.Burned.big())
+		x := in(b.Round)
+		x.burned.Add(&x.burned, b.Burned.big())
+	}
+	for _, u := range t.Unpaid {
+		burned.Add(burned, u.Amount)
+		x := in(u.RanIn)
+		x.burned.Add(&x.burned, u.Amount)
+	}
+	h.Minted, h.Burned, h.Net = newInt(minted), newInt(burned), newInt(new(big.Int).Sub(minted, burned))
+
+	net.Minted.Minted = []MintedRound{}
+	if now > 1 {
+		to := now - 1
+		from := max(1, int64(to)-chartRounds+1)
+		f := uint64(from)
+		net.Minted.From, net.Minted.To = &f, &to
+		for k := f; k <= to; k++ {
+			x := in(k)
+			net.Minted.Minted = append(net.Minted.Minted, MintedRound{Round: k, Nodes: newInt(&x.nodes),
+				Validators: newInt(&x.validators), Treasury: newInt(&x.treasury), Burned: newInt(&x.burned)})
+		}
+	}
+}
+
+// flowIn is the fee flow of one round, by the round each event carries,
+// or with round nil of every round.
+func flowIn(t *index.Totals, buys []Buy, round *uint64) FeeFlow {
+	at := func(k uint64) bool { return round == nil || k == *round }
+	sum := func() *big.Int { return new(big.Int) }
+	fees, node, network := sum(), sum(), sum()
+	for k, m := range t.Fees {
+		if at(k) {
+			for _, f := range m {
+				fees.Add(fees, f.Gross)
+				node.Add(node, f.Node)
+				network.Add(network, f.Network)
+			}
+		}
+	}
+	spent, bought, burned := sum(), sum(), sum()
+	for _, b := range buys {
+		if at(b.Round) {
+			spent.Add(spent, b.USDCIn.big())
+			bought.Add(bought, b.LPTBought.big())
+			burned.Add(burned, b.Burned.big())
+		}
+	}
+	notBurned, treasury, validators, nodes := sum(), sum(), sum(), sum()
+	for k, c := range t.Credits {
+		if at(k) {
+			notBurned.Add(notBurned, c.Amount)
+			treasury.Add(treasury, c.Treasury)
+			validators.Add(validators, c.Validators)
+			nodes.Add(nodes, c.Nodes)
+		}
+	}
+	paid := sum()
+	for _, m := range t.BoughtClaims {
+		for k, c := range m {
+			if at(k) {
+				paid.Add(paid, c.Paid)
+			}
+		}
+	}
+	unpaid := sum()
+	for k, u := range t.Unpaid {
+		if at(k) {
+			unpaid.Add(unpaid, u.Amount)
+		}
+	}
+	return FeeFlow{Fees: newInt(fees), Node: newInt(node), Network: newInt(network), Spent: newInt(spent),
+		Bought: newInt(bought), Burned: newInt(burned), NotBurned: newInt(notBurned), ToTreasury: newInt(treasury),
+		ToValidators: newInt(validators), ToNodes: newInt(nodes), NodesPaid: newInt(paid), NodesBurned: newInt(unpaid)}
 }
 
 // nodeFees is the holders' share of node's USDC half in round now, from

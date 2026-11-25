@@ -6,7 +6,7 @@
 // The file, <dir>/events.jsonl, is JSON lines. The first says what the file
 // belongs to:
 //
-//	{"format":1,"chain_id":…,"controller":"0x…","first_block":…}
+//	{"format":2,"chain_id":…,"controller":"0x…","first_block":…}
 //
 // Then each event the index knows, decoded, with the field names its
 // interface declares, and after each page a checkpoint:
@@ -18,7 +18,10 @@
 // the file is read to its last checkpoint and anything after it (a page cut
 // short by a kill) is dropped. A lock file in the folder refuses a second
 // reader. A file that belongs to another chain, Controller or first block
-// is refused, never rebuilt.
+// is refused, never rebuilt. A file of format 1, which knew fewer events,
+// is emptied to its first line and read again from the first block once
+// its deployment is known to be the same (Begin): the index is derived
+// from the chain, so nothing is lost.
 package index
 
 import (
@@ -42,8 +45,13 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-// Format is the file's format; a reader refuses another.
-const Format = 1
+// Format is the file's format. A reader reads format 1 only to rebuild
+// it, and refuses any other.
+const Format = 2
+
+// rebuilt is the format a reader empties and reads again: it lacked the
+// events of Claims' share mints and of what is bought and not burned.
+const rebuilt = 1
 
 // FileName is the index's file in its folder.
 const FileName = "events.jsonl"
@@ -74,6 +82,9 @@ type Index struct {
 	file, lock *os.File
 	header     *Header
 	headerEnd  int64 // the file's length with its first line alone
+	// old is a file of the format rebuilt, read no further than its first
+	// line: Begin empties it once the deployment is known to be its own.
+	old bool
 
 	seen    map[key]bool
 	totals  *Totals
@@ -161,10 +172,18 @@ func (ix *Index) load() error {
 			if err := json.Unmarshal(line, &h); err != nil {
 				return fmt.Errorf("%s line 1 is not the index's first line: %w", ix.path, err)
 			}
-			if h.Format != Format {
+			if h.Format != Format && h.Format != rebuilt {
 				return fmt.Errorf("%w: %s is in format %d; this reader reads format %d: use a new folder", ErrFormat, ix.path, h.Format, Format)
 			}
 			ix.header, ix.headerEnd, keep = &h, offset, offset
+			if h.Format == rebuilt {
+				// Nothing after the first line is read: Begin empties it.
+				ix.old = true
+				if _, err := ix.file.Seek(0, io.SeekEnd); err != nil {
+					return err
+				}
+				return nil
+			}
 			continue
 		}
 		if bytes.HasPrefix(line, []byte(`{"through"`)) {
@@ -230,12 +249,30 @@ func (ix *Index) Check(controller common.Address, first uint64) error {
 func (ix *Index) Begin(h Header) error {
 	h.Format = Format
 	if ix.header != nil {
-		if *ix.header != h {
+		was := *ix.header
+		was.Format = Format
+		if was != h {
 			return fmt.Errorf("%w: %s holds chain %d, Controller %s from block %d, and this explorer reads chain %d, Controller %s from block %d; give a new folder",
 				ErrDeployment, ix.path, ix.header.ChainID, ix.header.Controller.Hex(), ix.header.FirstBlock,
 				h.ChainID, h.Controller.Hex(), h.FirstBlock)
 		}
-		return nil
+		if !ix.old {
+			return nil
+		}
+		// A file of the format rebuilt, of this deployment: its first line
+		// is written again in this format, and the rest goes by reset, the
+		// path a rollback takes.
+		if err := ix.file.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := ix.file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		ix.header, ix.old = nil, false
+		if err := ix.Begin(h); err != nil {
+			return err
+		}
+		return ix.reset()
 	}
 	line, err := json.Marshal(h)
 	if err != nil {
@@ -334,7 +371,8 @@ func (ix *Index) Watched() []common.Address {
 func emitters(c Contracts) map[string]common.Address {
 	return map[string]common.Address{"NodeRegistered": c.Registry, "Funded": c.Broker, "Released": c.Broker,
 		"FeeSettled": c.Broker, "FeeShared": c.Broker, "FeeShareSet": c.Broker, "FeesWithdrawn": c.Broker,
-		"FeePotsReleased": c.Broker, "Claimed": c.Claims, "RoundStarted": c.Clock, "Announced": c.Parameters,
+		"FeePotsReleased": c.Broker, "Claimed": c.Claims, "RoundSharesMinted": c.Claims, "BoughtCredited": c.Claims,
+		"BoughtClaimed": c.Claims, "UnpaidBurned": c.Claims, "RoundStarted": c.Clock, "Announced": c.Parameters,
 		"Withdrawn": c.Parameters}
 }
 

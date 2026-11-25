@@ -49,6 +49,7 @@ var views = func() abi.ABI {
 // R-25's groups the explorer reads.
 const (
 	groupRewardDelay = 4
+	groupBuyback     = 8 // the burn share, then the cuts of what is not burned
 	groupScoreSource = 6
 	groupExecutor    = 10
 )

@@ -196,11 +196,45 @@ def check_explorer(fixture: dict, calc: dict) -> None:
              **{k: str(int(e["data"][2 + 64 * i:66 + 64 * i], 16)) for i, k in
                 ((1, "usdc_in_micro"), (2, "lpt_bought_wei"), (3, "burned_wei"))}}
             for e in reversed(bought[-5:])]
-    c.check("explorer: the latest buys and burns, as the Bought events have them", net["buys"], want)
-    c.check("explorer: at least one buy burned LPT", any(int(b["burned_wei"]) > 0 for b in net["buys"]), True)
+    c.check("explorer: the node's latest buys and burns, as the Bought events have them", net["buys"], want)
+    rounds = rewards.explorer_at(f"/rounds.json?from=1&to={now}", block)
+    every = [{"round": int(e["topics"][1], 16), "block": int(e["blockNumber"], 16), "tx": e["transactionHash"],
+              "executor": C["Buyback"].lower(),
+              **{k: str(int(e["data"][2 + 64 * i:66 + 64 * i], 16)) for i, k in
+                 ((1, "usdc_in_micro"), (2, "lpt_bought_wei"), (3, "burned_wei"))}}
+             for e in c.logs(C["Buyback"], bb.BOUGHT, rounds["block"])]
+    c.check("explorer: /rounds.json's buys and burns, as the Bought events have them",
+            [{**b, "executor": b["executor"].lower()} for b in rounds["buys"]], every)
+    c.check("explorer: at least one buy burned LPT", any(int(b["burned_wei"]) > 0 for b in rounds["buys"]), True)
+    check_supply()
     page = explorer_get("/") or ""
     c.check("explorer: the page reloads itself, carries no script and shows no figure unavailable",
             ('http-equiv="refresh"' in page, "<script" in page.lower(), "unavailable" in page), (True, False, False))
+
+
+def check_supply() -> None:
+    """/network.json's LPT minted, burned and supply against the run's own
+    reads at the explorer's block: minted is every Claimed's paid and every
+    RoundSharesMinted's two amounts, burned every Bought's burned and every
+    UnpaidBurned's amount, supply totalSupply; and the supply is the
+    genesis supply plus minted less burned."""
+    net = rewards.explorer_at("/network.json", c.block_number())
+    block, head = net["block"], net["headline"]
+    word = lambda e, i: int(e["data"][2 + 64 * i:66 + 64 * i], 16)  # noqa: E731
+    claimed = c.logs(C["Claims"], "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)", block)
+    shares = c.logs(C["Claims"], "RoundSharesMinted(uint256,uint256,uint256)", block)
+    bought = c.logs(C["Buyback"], bb.BOUGHT, block)
+    unpaid = c.logs(C["Claims"], "UnpaidBurned(uint256,uint256)", block)
+    minted = sum(word(e, 2) for e in claimed) + sum(word(e, 0) + word(e, 1) for e in shares)
+    burned = sum(word(e, 3) for e in bought) + sum(word(e, 0) for e in unpaid)
+    supply = c.call(C["TestLPT"], "totalSupply()", block=block)
+    c.say(f"  at block {block}: {len(claimed)} claims and {len(shares)} share mints minted {c.lpt(minted)} LPT; "
+          f"{len(bought)} buys and {len(unpaid)} closing burns burned {c.lpt(burned)}; supply {c.lpt(supply)}")
+    c.check("explorer: /network.json's LPT minted, burned, net and supply, as the run reads them",
+            [int(head[k]) for k in ("lpt_minted_wei", "lpt_burned_wei", "lpt_net_wei", "lpt_supply_wei")],
+            [minted, burned, minted - burned, supply])
+    c.check("the supply is the genesis supply plus what was minted less what was burned",
+            supply, int(c.MANIFEST["lpt"]["genesis_supply_wei"]) + minted - burned)
 
 
 def main():

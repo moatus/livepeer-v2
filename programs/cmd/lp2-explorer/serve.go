@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -312,6 +314,87 @@ func (v served) networkDoc() NetworkDoc {
 	return doc
 }
 
+// The window of a list keyed by round: listRounds by default, the newest,
+// and at most maxRounds.
+const (
+	listRounds = 24
+	maxRounds  = 240
+)
+
+// window is the rounds a request asks for, from and to: ?from=A&to=B,
+// either alone giving listRounds from or to it, neither the newest
+// listRounds to newest. A span over maxRounds, from after to, or a round
+// that is not a whole number above 0 is refused with its reason.
+func window(q url.Values, newest uint64) (from, to uint64, err error) {
+	parse := func(name string) (uint64, bool, error) {
+		v := q.Get(name)
+		if v == "" {
+			return 0, false, nil
+		}
+		n, err := strconv.ParseUint(v, 10, 64)
+		if err != nil || n == 0 {
+			return 0, false, fmt.Errorf("%s=%q is not a round", name, v)
+		}
+		return n, true, nil
+	}
+	from, hasFrom, err := parse("from")
+	if err != nil {
+		return 0, 0, err
+	}
+	to, hasTo, err := parse("to")
+	if err != nil {
+		return 0, 0, err
+	}
+	switch {
+	case !hasFrom && !hasTo:
+		to = max(newest, 1)
+		from = uint64(max(1, int64(to)-listRounds+1))
+	case !hasTo:
+		to = from + listRounds - 1
+	case !hasFrom:
+		from = uint64(max(1, int64(to)-listRounds+1))
+	}
+	if from > to {
+		return 0, 0, fmt.Errorf("from %d is after to %d", from, to)
+	}
+	if to-from+1 > maxRounds {
+		return 0, 0, fmt.Errorf("rounds %d to %d are %d rounds; at most %d are listed at once", from, to, to-from+1, maxRounds)
+	}
+	return from, to, nil
+}
+
+// roundsDoc is /rounds.json for the rounds q asks for, or the reason it
+// refuses them.
+func (v served) roundsDoc(q url.Values) (RoundsDoc, error) {
+	doc := RoundsDoc{Head: v.Head}
+	var newest uint64
+	if v.snap != nil && v.snap.network.Round != nil {
+		newest = *v.snap.network.Round
+	}
+	from, to, err := window(q, newest)
+	if err != nil {
+		return doc, err
+	}
+	if v.snap == nil {
+		return doc, nil
+	}
+	doc.From, doc.To = &from, &to
+	fees := []RoundFlow{}
+	for _, f := range v.snap.fees {
+		if f.Round >= from && f.Round <= to {
+			fees = append(fees, f)
+		}
+	}
+	buys := []Buy{}
+	for _, b := range v.snap.buys {
+		if b.Round >= from && b.Round <= to {
+			buys = append(buys, b)
+		}
+	}
+	doc.FeesByRound, doc.Buys = &fees, &buys
+	return doc, nil
+}
+
 func (v served) orchestratorsDoc() OrchestratorsDoc {
 	doc := OrchestratorsDoc{Head: v.Head}
 	if v.snap != nil {
@@ -412,6 +495,14 @@ func handler(e *explorer) http.Handler {
 	mux.HandleFunc("GET /apps", func(w http.ResponseWriter, r *http.Request) { e.appsPage(w) })
 	mux.HandleFunc("GET /network.json", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, e.served().networkDoc())
+	})
+	mux.HandleFunc("GET /rounds.json", func(w http.ResponseWriter, r *http.Request) {
+		doc, err := e.served().roundsDoc(r.URL.Query())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, doc)
 	})
 	mux.HandleFunc("GET /orchestrators.json", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, e.served().orchestratorsDoc())

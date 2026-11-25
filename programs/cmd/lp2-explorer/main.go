@@ -23,8 +23,11 @@
 // (micro-USDC, wei), and each figure that was not read null, never 0, with
 // the reason in "unavailable":
 //
-//	/network.json                   the round, fees by round, total stake, LPT supply,
-//	                                the network share held, every buy and burn, the validator set
+//	/network.json                   the round, total stake, the validator set, and the economy:
+//	                                fees and LPT minted, burned and supply, where the fees went
+//	                                (fee_flow), LPT minted and burned over the last 48 ended rounds
+//	/rounds.json                    fees by round and every buy and burn, for the newest 24 rounds
+//	                                or ?from=A&to=B, at most 240
 //	/orchestrators.json             every registered node: stake and cut this round,
 //	                                score now, fees this round and in all, claims and LPT paid
 //	/orchestrators/<address>.json   one node: what its page shows, its fees by payer and by round, its claims
@@ -40,7 +43,7 @@
 // naming its scheme and host only (chain.Describe), and nothing the URL
 // carries as a key is shown (chain.Redact); nor at start.
 //
-// Each JSON has its page at the same path without ".json" (/network,
+// Each JSON but /rounds.json has its page at the same path without ".json" (/network,
 // /orchestrators, /apps, one node's, one payer's): HTML with no
 // JavaScript, which the browser loads again every 15 seconds, drawn on
 // the server from what the loop last published, its stylesheet and

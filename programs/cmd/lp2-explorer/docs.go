@@ -92,21 +92,119 @@ type ClaimRow struct {
 	Tx    common.Hash `json:"tx"`
 }
 
-// NetworkDoc is /network.json.
+// NetworkDoc is /network.json: the round, the economy at a glance (the
+// headline, where the fees went, LPT minted and burned over the last
+// ended rounds) and the validator set. Fees by round and the buys are
+// in /rounds.json.
 type NetworkDoc struct {
 	Head
 	Round           *uint64         `json:"round"`
 	RoundStartBlock *uint64         `json:"round_start_block"`
 	RoundStartTime  *uint64         `json:"round_start_time"`
 	RoundLength     *uint64         `json:"round_length_blocks"`
-	FeesByRound     *[]RoundFlow    `json:"fees_by_round"`
 	TotalFees       *Int            `json:"total_fees_usdc_micro"`
 	TotalStake      *Int            `json:"total_stake_wei"`
 	LPTSupply       *Int            `json:"lpt_supply_wei"`
 	NetworkHeld     *Int            `json:"network_held_usdc_micro"`
 	Executor        *common.Address `json:"executor"`
-	Buys            *[]Buy          `json:"buys"`
 	Validators      *[]Named        `json:"validators"`
+	Headline        Headline        `json:"headline"`
+	FeeFlow         FeeFlows        `json:"fee_flow"`
+	Minted          MintedRounds    `json:"rounds"`
+}
+
+// Headline is the economy in six figures. Fees are FeeSettled's gross: in
+// the last ended round, and in all. LPT minted is every Claimed's paid and
+// every RoundSharesMinted's two amounts; burned is every counted buy's
+// burned and every UnpaidBurned's amount; net is minted less burned, and
+// may be negative. Supply is LPT's totalSupply at the block. In round 1
+// no round has ended: the last round's fees are null, and so is
+// FeeFlows.LastRound, which is not a figure that failed to be read and is
+// not listed in "unavailable".
+type Headline struct {
+	FeesLastRound *Int `json:"fees_last_round_usdc_micro"`
+	Fees          *Int `json:"fees_usdc_micro"`
+	Minted        *Int `json:"lpt_minted_wei"`
+	Burned        *Int `json:"lpt_burned_wei"`
+	Net           *Int `json:"lpt_net_wei"`
+	Supply        *Int `json:"lpt_supply_wei"`
+}
+
+// FeeFlow is where fees went, each stage a sum of the events that record
+// it, never worked out from a rule: the fees and their node and network
+// amounts (FeeSettled); what the buys spent, bought and burned (Bought,
+// of the executor in force); what was bought and not burned and its split
+// (BoughtCredited); the bought part nodes' claims paid (BoughtClaimed) and
+// what closing burns burned of the nodes' amount (UnpaidBurned). Each is
+// summed by the round its own event carries. BurnPPM is the burn share of
+// R-25's group 8 in force for the round.
+type FeeFlow struct {
+	Fees         *Int `json:"fees_usdc_micro"`
+	Node         *Int `json:"node_usdc_micro"`
+	Network      *Int `json:"network_usdc_micro"`
+	Spent        *Int `json:"spent_usdc_micro"`
+	Bought       *Int `json:"lpt_bought_wei"`
+	Burned       *Int `json:"lpt_burned_wei"`
+	NotBurned    *Int `json:"not_burned_wei"`
+	ToTreasury   *Int `json:"to_treasury_wei"`
+	ToValidators *Int `json:"to_validators_wei"`
+	ToNodes      *Int `json:"to_nodes_wei"`
+	NodesPaid    *Int `json:"nodes_paid_wei"`
+	NodesBurned  *Int `json:"nodes_burned_wei"`
+	BurnPPM      *Int `json:"burn_ppm"`
+}
+
+// AllTimeFlow is every round's flow, with the network share held now
+// (networkHeld), which no round's events give; its burn share is the
+// current round's.
+type AllTimeFlow struct {
+	FeeFlow
+	Held *Int `json:"network_held_usdc_micro"`
+}
+
+// RoundFeeFlow is one round's flow.
+type RoundFeeFlow struct {
+	Round uint64 `json:"round"`
+	FeeFlow
+}
+
+// FeeFlows is the flow in all, and in the last ended round: null while no
+// round has ended.
+type FeeFlows struct {
+	AllTime   *AllTimeFlow  `json:"all_time"`
+	LastRound *RoundFeeFlow `json:"last_round"`
+}
+
+// MintedRounds is LPT minted and burned in each of the last ended rounds,
+// from and to, oldest first, each placed in the round its transaction ran
+// in (the RoundStarted before it): what claims minted to nodes, the share
+// mints' validators' and treasury's amounts, and what buys and closing
+// burns burned.
+type MintedRounds struct {
+	From   *uint64       `json:"from"`
+	To     *uint64       `json:"to"`
+	Minted []MintedRound `json:"minted"`
+}
+
+// MintedRound is one round of MintedRounds.
+type MintedRound struct {
+	Round      uint64 `json:"round"`
+	Nodes      *Int   `json:"nodes_wei"`
+	Validators *Int   `json:"validators_wei"`
+	Treasury   *Int   `json:"treasury_wei"`
+	Burned     *Int   `json:"burned_wei"`
+}
+
+// RoundsDoc is /rounds.json: lists keyed by round, from and to (the
+// newest rounds by default, ?from=A&to=B for others): every round's fees
+// with its node and network amounts, and every buy of the executor in
+// force for its round, oldest first.
+type RoundsDoc struct {
+	Head
+	From        *uint64      `json:"from"`
+	To          *uint64      `json:"to"`
+	FeesByRound *[]RoundFlow `json:"fees_by_round"`
+	Buys        *[]Buy       `json:"buys"`
 }
 
 // NodeRow is one registered node in /orchestrators.json.

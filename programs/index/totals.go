@@ -31,12 +31,41 @@ type Payer struct {
 }
 
 // Claim is one Claimed event: the round claimed, the score it applied,
-// what it minted, the cut and the pot.
+// what it minted, the cut and the pot, and the round it ran in.
 type Claim struct {
 	Round                 uint64
 	Score, Paid, Cut, Pot *big.Int
 	Block                 uint64
 	Tx                    common.Hash
+	RanIn                 uint64
+}
+
+// Shares is a round's RoundSharesMinted: what was minted for its
+// validators and its treasury (R-10), and the round the mint ran in.
+type Shares struct {
+	Validators, Treasury *big.Int
+	RanIn                uint64
+}
+
+// Credit is the sum of a round's BoughtCredited events: what the executor
+// handed to Claims of what it bought and did not burn, and its split
+// (R-28 rule 2), by the round the hand-over ran in.
+type Credit struct {
+	Amount, Treasury, Validators, Nodes *big.Int
+}
+
+// BoughtClaim is one BoughtClaimed event: the bought part a node's claim
+// of a round paid, its cut, and the round the claim ran in.
+type BoughtClaim struct {
+	Paid, Cut *big.Int
+	RanIn     uint64
+}
+
+// Burn is one UnpaidBurned event: what a round's closing burn burned of
+// what nodes did not earn of it (R-28 rule 4), and the round it ran in.
+type Burn struct {
+	Amount *big.Int
+	RanIn  uint64
 }
 
 // Buy is one Bought event of an address the index watches; it counts only
@@ -44,7 +73,7 @@ type Claim struct {
 // checks against Parameters.
 type Buy struct {
 	Executor                  common.Address
-	Round, Block              uint64
+	Round, Block              uint64 // Round is the event's, the round the buy ran in
 	Tx                        common.Hash
 	USDCIn, LPTBought, Burned *big.Int
 }
@@ -75,6 +104,16 @@ type Totals struct {
 	Claims   map[common.Address]map[uint64]Claim
 	Starts   map[uint64]uint64 // the block each round started in
 	Buys     []Buy
+	// Claims' share mints by the round they are for, what was bought and
+	// handed over by the round of the hand-over, each node's bought part
+	// by the round claimed, and each closing burn by the round it closes.
+	Shares       map[uint64]Shares
+	Credits      map[uint64]*Credit
+	BoughtClaims map[common.Address]map[uint64]BoughtClaim
+	Unpaid       map[uint64]Burn
+	// Now is the round of the last RoundStarted folded: the round an event
+	// folded next ran in (R-18: a round lasts until the next is started).
+	Now uint64
 	// Executors is every value announced for the buyback executor's group;
 	// the deployment's own executor is read apart (Index.Watched).
 	Executors map[common.Address]bool
@@ -122,6 +161,8 @@ func newTotals() *Totals {
 	return &Totals{Registered: map[common.Address]uint64{}, PayerOf: map[common.Address]*Payer{},
 		Fees: map[uint64]map[common.Address]*Flow{}, NodeFees: map[common.Address]*Flow{},
 		Claims: map[common.Address]map[uint64]Claim{}, Starts: map[uint64]uint64{}, Executors: map[common.Address]bool{},
+		Shares: map[uint64]Shares{}, Credits: map[uint64]*Credit{}, BoughtClaims: map[common.Address]map[uint64]BoughtClaim{},
+		Unpaid:    map[uint64]Burn{},
 		FeeShares: map[common.Address]*FeeShare{}, FeePots: map[common.Address]map[uint64]*big.Int{},
 		FeesOut: map[common.Address]map[common.Address]*big.Int{}, Released: map[common.Address]map[common.Address]*big.Int{}}
 }
@@ -180,7 +221,28 @@ func (t *Totals) fold(e *Event) {
 		}
 		r := e.Int("round").Uint64()
 		t.Claims[node][r] = Claim{Round: r, Score: e.Int("score"), Paid: e.Int("paid"), Cut: e.Int("cut"), Pot: e.Int("pot"),
-			Block: e.Block, Tx: e.Tx}
+			Block: e.Block, Tx: e.Tx, RanIn: t.Now}
+	case "RoundSharesMinted":
+		t.Shares[e.Int("round").Uint64()] = Shares{Validators: e.Int("validators"), Treasury: e.Int("treasury"), RanIn: t.Now}
+	case "BoughtCredited":
+		r := e.Int("round").Uint64()
+		c, ok := t.Credits[r]
+		if !ok {
+			c = &Credit{new(big.Int), new(big.Int), new(big.Int), new(big.Int)}
+			t.Credits[r] = c
+		}
+		c.Amount.Add(c.Amount, e.Int("amount"))
+		c.Treasury.Add(c.Treasury, e.Int("treasury"))
+		c.Validators.Add(c.Validators, e.Int("validators"))
+		c.Nodes.Add(c.Nodes, e.Int("nodes"))
+	case "BoughtClaimed":
+		node := e.Addr("node")
+		if t.BoughtClaims[node] == nil {
+			t.BoughtClaims[node] = map[uint64]BoughtClaim{}
+		}
+		t.BoughtClaims[node][e.Int("round").Uint64()] = BoughtClaim{Paid: e.Int("paid"), Cut: e.Int("cut"), RanIn: t.Now}
+	case "UnpaidBurned":
+		t.Unpaid[e.Int("round").Uint64()] = Burn{Amount: e.Int("amount"), RanIn: t.Now}
 	case "FeeShareSet":
 		n, from := e.Addr("node"), e.Int("fromRound").Uint64()
 		s, ok := t.FeeShares[n]
@@ -198,7 +260,9 @@ func (t *Totals) fold(e *Event) {
 	case "FeePotsReleased":
 		addTo(t.Released, e.Addr("node"), e.Addr("payout"), e.Int("amount"))
 	case "RoundStarted":
-		t.Starts[e.Int("round").Uint64()] = e.Block
+		r := e.Int("round").Uint64()
+		t.Starts[r] = e.Block
+		t.Now = max(t.Now, r)
 	case "Announced":
 		if e.Int("group").Cmp(big.NewInt(GroupExecutor)) == 0 {
 			for _, v := range e.Fields["values"].([]*big.Int) {

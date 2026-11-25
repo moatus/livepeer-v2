@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -652,15 +653,85 @@ func TestIndexRefusesAnotherDeployment(t *testing.T) {
 	}
 }
 
+// A file of format 1, which had no reader of Claims' share mints and of
+// what is bought and not burned, is read again from the first block by
+// the path a rollback takes, once its deployment is known to be the same,
+// and ends with a fresh index's figures, those events among them. One of
+// another Controller or chain is refused and stays as it was.
+func TestIndexRebuildsAFormatOneFile(t *testing.T) {
+	f := newChain(&clock{})
+	busy(f)
+	dir := t.TempDir()
+	ix := open(t, dir, 5000)
+	catchUp(t, ix, source(f, 1000), 1000)
+	ix.Close()
+	path := filepath.Join(dir, FileName)
+	whole, _ := os.ReadFile(path)
+	old := bytes.Replace(whole, []byte(`{"format":2,`), []byte(`{"format":1,`), 1)
+	// What a reader of format 1 did not read, in blocks it had read.
+	for _, l := range []types.Log{event(claimsAt, "RoundSharesMinted", 460, n(2), n(10), n(50)),
+		event(claimsAt, "BoughtCredited", 500, n(3), n(8), n(2), n(2), n(4)),
+		event(claimsAt, "BoughtClaimed", 910, nodeA, n(3), n(3), n(1)), event(claimsAt, "UnpaidBurned", 990, n(3), n(1))} {
+		f.add(l)
+	}
+
+	// Another Controller, or another chain: refused, the file unchanged.
+	os.WriteFile(path, old, 0o644)
+	ix, err := Open(dir, 100, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Check(common.HexToAddress("0xc0ffee"), 100); !errors.Is(err, ErrDeployment) {
+		t.Errorf("another Controller: %v", err)
+	}
+	if err := ix.Begin(Header{ChainID: 1, Controller: controller, FirstBlock: 100}); !errors.Is(err, ErrDeployment) {
+		t.Errorf("another chain: %v", err)
+	}
+	ix.Close()
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, old) {
+		t.Fatalf("the refused file changed")
+	}
+
+	// Its own deployment: emptied to a first line of this format, and
+	// read again from the first block.
+	ix, err = Open(dir, 100, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ix.Close)
+	if err := ix.Check(controller, 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Begin(Header{ChainID: 1337, Controller: controller, FirstBlock: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); !bytes.HasPrefix(got, []byte(`{"format":2,`)) || bytes.Count(got, []byte("\n")) != 1 {
+		t.Errorf("not emptied to a first line of format 2:\n%s", got)
+	}
+	if _, _, ok := ix.Through(); ok || ix.ResumedFrom() != nil {
+		t.Errorf("resumes from the old file's checkpoint")
+	}
+	catchUp(t, ix, source(f, 1000), 1000)
+	want := fresh(t, f)
+	if !same(ix.Totals(), want) || len(want.Shares) != 1 || len(want.Credits) != 1 || len(want.BoughtClaims) != 1 || len(want.Unpaid) != 1 {
+		t.Errorf("the rebuilt index's totals differ from a fresh index's, or lack the events format 1 did not read")
+	}
+	ix.Close()
+	reopened := open(t, dir, 5000)
+	if !same(reopened.Totals(), want) {
+		t.Errorf("opened again, the rebuilt file's totals differ")
+	}
+}
+
 // A file in another format is refused, and stays as it was.
 func TestIndexRefusesAnotherFormat(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, FileName)
-	other := []byte(`{"format":2,"chain_id":1337,"controller":"0x00000000000000000000000000000000000000c0","first_block":100}` + "\n" +
+	other := []byte(`{"format":3,"chain_id":1337,"controller":"0x00000000000000000000000000000000000000c0","first_block":100}` + "\n" +
 		`{"through":200,"hash":"0x01"}` + "\n")
 	os.WriteFile(path, other, 0o644)
-	if _, err := Open(dir, 100, 5000); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "format 2") {
-		t.Errorf("format 2: %v", err)
+	if _, err := Open(dir, 100, 5000); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "format 3") {
+		t.Errorf("format 3: %v", err)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(other) {
 		t.Errorf("the refused file changed")
