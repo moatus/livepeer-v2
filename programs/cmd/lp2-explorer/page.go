@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/big"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -90,14 +91,16 @@ var funcs = template.FuncMap{
 		}
 		return *s
 	},
-	"low":     func(b *bool) bool { return b != nil && *b },
-	"claimed": func(r Round) bool { return r.Claimed != nil && *r.Claimed },
-	"ring":    ring,
-	"bars":    bars,
-	"split":   split,
-	"minted":  mintedChart,
-	"scatter": scatter,
-	"deref":   func(n *[]RoundNode) []RoundNode { return *n },
+	"low":         func(b *bool) bool { return b != nil && *b },
+	"claimed":     func(r Round) bool { return r.Claimed != nil && *r.Claimed },
+	"ring":        ring,
+	"bars":        bars,
+	"split":       split,
+	"minted":      mintedChart,
+	"scatter":     scatter,
+	"deref":       func(n *[]RoundNode) []RoundNode { return *n },
+	"claimWindow": func() int { return claimWindow + 1 },
+	"gridRows":    func() int { return gridRows },
 }
 
 // ring is the round clock: a circle whose arc is how far through the
@@ -283,7 +286,7 @@ func mintedChart(rows []MintedRound) template.HTML {
 // The pages, each its content in the frame every page shares.
 var pages = func() map[string]*template.Template {
 	m := map[string]*template.Template{}
-	for _, name := range []string{"network", "orchestrators", "node", "apps", "app", "round", "missing"} {
+	for _, name := range []string{"network", "orchestrators", "node", "apps", "app", "round", "rounds", "missing"} {
 		m[name] = template.Must(template.New(name).Funcs(funcs).ParseFS(assets, "assets/frame.html", "assets/"+name+".html"))
 	}
 	return m
@@ -646,11 +649,14 @@ type nodePage struct {
 	ByPayer                         []NamedFlow
 	Fees                            []RoundFlow
 	Claims                          []ClaimRow
+	ClaimCount                      int
+	Columns                         []GridColumn // the paid-later grid's
 	FeesThisRound, FeesAll, LPTPaid *Int
 }
 
 type appsPage struct {
 	frame
+	Grid                            *AppsGrid
 	Rows                            []AppRow
 	Read                            bool
 	Deposits, Funded, Fees, Network *Int
@@ -733,10 +739,16 @@ func (e *explorer) orchestratorsPage(w http.ResponseWriter) {
 	writePage(w, http.StatusOK, "orchestrators", p)
 }
 
-// nodePage writes a node's page; mine is the page at /.
+// nodePage writes a node's page; mine is the page at /. Its totals are of
+// every round; its lists by round are of the newest window.
 func (e *explorer) nodePage(w http.ResponseWriter, n common.Address, mine bool) {
 	v := e.served()
 	doc, known := v.nodeDoc(n)
+	shown := doc
+	if v.snap != nil && known {
+		from, to, _ := window(url.Values{}, v.newest())
+		shown = windowed(doc, from, to)
+	}
 	title := name(Named{Address: n, Label: doc.Label})
 	crumbs := []crumb{{Label: "Orchestrators", Href: "/orchestrators"}, {Label: title}}
 	nav := "orchestrators"
@@ -748,7 +760,10 @@ func (e *explorer) nodePage(w http.ResponseWriter, n common.Address, mine bool) 
 		e.missing(w, f, "No node is registered at "+n.Hex()+".")
 		return
 	}
-	p := nodePage{frame: f, Doc: *doc, Read: v.snap != nil}
+	p := nodePage{frame: f, Doc: *shown, Read: v.snap != nil}
+	if v.snap != nil && v.snap.grid != nil {
+		p.Columns = v.snap.grid.Columns
+	}
 	if vs := doc.Testnet.Validators; vs != nil {
 		for _, a := range *vs {
 			p.Validators = append(p.Validators, v.names.named(a))
@@ -757,17 +772,22 @@ func (e *explorer) nodePage(w http.ResponseWriter, n common.Address, mine bool) 
 	if d := doc.FeesByPayer; d != nil {
 		p.ByPayer = *d
 	}
-	if d := doc.FeesByRound; d != nil {
+	if d := shown.FeesByRound; d != nil {
 		p.Fees = *d
+	}
+	if d := doc.FeesByRound; d != nil {
 		var all total
 		for _, r := range *d {
 			all.add(r.Fees)
 		}
 		p.FeesAll = all.sum()
 	}
-	if d := doc.Claims; d != nil {
+	if d := shown.Claims; d != nil {
 		p.Claims = slices.Clone(*d)
 		slices.Reverse(p.Claims)
+	}
+	if d := doc.Claims; d != nil {
+		p.ClaimCount = len(*d)
 		var paid total
 		for _, c := range *d {
 			paid.add(c.Paid)
@@ -787,7 +807,9 @@ func (e *explorer) nodePage(w http.ResponseWriter, n common.Address, mine bool) 
 func (e *explorer) appsPage(w http.ResponseWriter) {
 	v := e.served()
 	p := appsPage{frame: e.frame(v, "Apps", "apps", "/apps.json", crumb{Label: "Apps"})}
-	if rows := v.appsDoc().Apps; rows != nil {
+	doc := v.appsDoc()
+	p.Grid = doc.Grid
+	if rows := doc.Apps; rows != nil {
 		p.Rows, p.Read = *rows, true
 		var deposits, funded, fees, network total
 		for _, r := range p.Rows {

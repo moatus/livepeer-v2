@@ -278,41 +278,151 @@ func TestTheNetworkDocumentIsBounded(t *testing.T) {
 	}
 }
 
-// /rounds.json lists fees by round and the buys of the rounds asked for:
-// the newest 24 by default, any 240 with from and to, and refuses more.
+// Every list keyed by round is a window: /rounds.json's fees by round,
+// buys and rows, a node's fees by round and claims, and a payer's fees by
+// round are the newest 24 by default, any 240 with from and to, and a
+// span over that is refused with 400. At 100 nodes and 100 payers the
+// paid-later grid draws 8 nodes and counts the other 92, and the
+// payer-by-node grid is 8 payers by 8 nodes, each with the others summed,
+// its cells adding up to every fee paid. The nodes' and payers' fees and
+// claims are folded into the index's totals directly, as it would hold
+// them.
 func TestRoundsListsAWindow(t *testing.T) {
+	const now, many = 300, 100
 	f := newFake()
-	f.round, f.head = 300, 4000
+	f.round, f.head = now, 4000
+	nodes := []common.Address{nodeAt}
 	f.logs = []types.Log{registered(nodeAt, 110)}
-	for r := uint64(1); r <= 300; r++ {
+	for i := 1; i < many; i++ {
+		nodes = append(nodes, common.BigToAddress(big.NewInt(int64(0x1000+i))))
+		f.logs = append(f.logs, registered(nodes[i], 110))
+	}
+	for r := uint64(1); r <= now; r++ {
 		f.logs = append(f.logs, settled(200+r*10, r, nodeAt, 1_000, 500, 500), bought(executorAt, r, 201+r*10, 7))
 	}
 	cfg := testConfig
 	cfg.node = nil
 	e := newTestExplorer(t, f, cfg)
+	e.linesPerCycle = 1 // the rounds' lines are another test's
+	e.cycle(context.Background())
+	tt := e.ix.Totals()
+	payers := []common.Address{payerAt}
+	for i := 1; i < many; i++ {
+		payers = append(payers, common.BigToAddress(big.NewInt(int64(0x2000+i))))
+	}
+	total := big.NewInt(int64(now * 1_000)) // payerAt's tickets to nodeAt
+	for i, p := range payers[1:] {
+		pt := &index.Payer{Funded: n(0), Released: n(0), Fees: &index.Flow{Gross: n(0), Node: n(0), Network: n(0)},
+			ByNode: map[common.Address]*index.Flow{}, ByRound: map[uint64]*index.Flow{}, ByRoundNode: map[uint64]map[common.Address]*index.Flow{}}
+		tt.PayerOf[p], tt.Payers = pt, append(tt.Payers, p)
+		for j, a := range nodes {
+			for _, r := range []uint64{now - 2, now - 1} {
+				g := n(int64((i + 1) * (j + 1)))
+				fl := &index.Flow{Gross: g, Node: n(0), Network: g}
+				pt.Fees.Gross.Add(pt.Fees.Gross, g)
+				for _, m := range []map[common.Address]*index.Flow{pt.ByNode, tt.NodeFees} {
+					if m[a] == nil {
+						m[a] = &index.Flow{Gross: n(0), Node: n(0), Network: n(0)}
+					}
+					m[a].Gross.Add(m[a].Gross, g)
+				}
+				if pt.ByRound[r] == nil {
+					pt.ByRound[r] = &index.Flow{Gross: n(0), Node: n(0), Network: n(0)}
+					pt.ByRoundNode[r] = map[common.Address]*index.Flow{}
+				}
+				pt.ByRound[r].Gross.Add(pt.ByRound[r].Gross, g)
+				pt.ByRoundNode[r][a] = fl
+				total.Add(total, g)
+			}
+		}
+	}
+	tt.Claims[nodeAt] = map[uint64]index.Claim{}
+	for r := uint64(1); r <= now-7; r++ {
+		tt.Claims[nodeAt][r] = index.Claim{Round: r, Score: n(1_000_000), Paid: n(1), Cut: n(0), Pot: n(1), Block: 200 + r*10 + 70, RanIn: r + 7}
+	}
 	e.cycle(context.Background())
 	h := handler(e)
-	rounds := func(path string) (int, uint64, uint64) {
+	// count is the length of each list a document holds by round, and the
+	// first and last round of the first.
+	count := func(path string, keys ...string) (int, uint64, uint64) {
 		m := getJSON(t, h, path)
-		fees, buys := m["fees_by_round"].([]any), m["buys"].([]any)
-		if len(fees) != len(buys) {
-			t.Errorf("%s: %d rounds of fees, %d buys", path, len(fees), len(buys))
+		var first []any
+		for i, k := range keys {
+			l, ok := m[k].([]any)
+			if !ok {
+				t.Fatalf("%s: no %s: %v", path, k, m["unavailable"])
+			}
+			if i == 0 {
+				first = l
+			} else if len(l) != len(first) {
+				t.Errorf("%s: %d of %s, %d of %s", path, len(first), keys[0], len(l), k)
+			}
 		}
-		first := uint64(fees[0].(map[string]any)["round"].(float64))
-		last := uint64(fees[len(fees)-1].(map[string]any)["round"].(float64))
-		return len(fees), first, last
+		return len(first), num(first[0], "round"), num(first[len(first)-1], "round")
 	}
-	if n, a, b := rounds("/rounds.json"); n != 24 || a != 277 || b != 300 {
-		t.Errorf("default: %d rounds, %d to %d", n, a, b)
-	}
-	if n, a, b := rounds("/rounds.json?from=1&to=240"); n != 240 || a != 1 || b != 240 {
-		t.Errorf("1 to 240: %d rounds, %d to %d", n, a, b)
-	}
-	for _, q := range []string{"?from=1&to=241", "?from=9&to=8", "?from=0", "?to=x"} {
-		w := httpGet(h, "/rounds.json"+q)
-		if w.Code != 400 || !strings.Contains(w.Body.String(), `"error"`) {
-			t.Errorf("%s: %d %s", q, w.Code, w.Body.String())
+	app := "/apps/" + payerAt.Hex() + ".json"
+	for _, c := range []struct {
+		path string
+		keys []string
+		last uint64 // the newest round the list holds
+	}{
+		{"/rounds.json", []string{"fees_by_round", "buys", "rounds"}, now},
+		{nodePath, []string{"fees_by_round"}, now},
+		{nodePath, []string{"claims"}, now - 7},
+		{app, []string{"fees_by_round"}, now},
+	} {
+		if k, a, b := count(c.path, c.keys...); k != 24 || a != now-23 || b != now {
+			if c.last == now || k != 17 || b != c.last { // claims: the 17 claimed of the newest 24
+				t.Errorf("%s %v, by default: %d rounds, %d to %d", c.path, c.keys, k, a, b)
+			}
 		}
+		if k, a, b := count(c.path+"?from=1&to=240", c.keys...); k != 240 || a != 1 || b != 240 {
+			t.Errorf("%s %v, 1 to 240: %d rounds, %d to %d", c.path, c.keys, k, a, b)
+		}
+		for _, q := range []string{"?from=1&to=241", "?from=9&to=8", "?from=0", "?to=x"} {
+			w := httpGet(h, c.path+q)
+			if w.Code != 400 || !strings.Contains(w.Body.String(), `"error"`) {
+				t.Errorf("%s%s: %d %s", c.path, q, w.Code, w.Body.String())
+			}
+		}
+	}
+	if w := httpGet(h, "/rounds?from=1&to=241"); w.Code != 400 {
+		t.Errorf("the Rounds page of 241 rounds: %d", w.Code)
+	}
+	page := get(t, h, "/rounds?to=100")
+	if !strings.Contains(page, `href="/rounds?to=76"`) || !strings.Contains(page, `href="/rounds?from=101"`) ||
+		strings.Count(page, `<tr class="link"><td><a href="/rounds/`) != 24 {
+		t.Errorf("the Rounds page of rounds 77 to 100 has not its 24 rows, older and newer links")
+	}
+
+	grid := getJSON(t, h, "/rounds.json")["grid"].(map[string]any)
+	if g, o := len(grid["nodes"].([]any)), len(grid["others"].([]any)); g != 8 || o != many-8 {
+		t.Errorf("the paid-later grid draws %d nodes and counts %d", g, o)
+	}
+	apps := getJSON(t, h, "/apps.json")
+	g := apps["grid"].(map[string]any)
+	rows := g["rows"].([]any)
+	if len(g["payers"].([]any)) != 8 || len(g["nodes"].([]any)) != 8 || num(g, "other_payers") != many-8 ||
+		num(g, "other_nodes") != many-8 || len(rows) != 9 || len(apps["apps"].([]any)) != many {
+		t.Fatalf("the payer-by-node grid: %d payers, %d nodes, %v and %v others, %d rows; %d payers listed",
+			len(g["payers"].([]any)), len(g["nodes"].([]any)), g["other_payers"], g["other_nodes"], len(rows), len(apps["apps"].([]any)))
+	}
+	sum := new(big.Int)
+	for _, r := range rows {
+		cells := r.(map[string]any)["cells"].([]any)
+		if len(cells) != 9 {
+			t.Errorf("a row of %d cells", len(cells))
+		}
+		for _, c := range cells {
+			v, _ := new(big.Int).SetString(c.(map[string]any)["all_time_fees_usdc_micro"].(string), 10)
+			sum.Add(sum, v)
+		}
+	}
+	if sum.Cmp(total) != 0 {
+		t.Errorf("the grid's cells add up to %s, every fee paid is %s", sum, total)
+	}
+	if page := get(t, h, "/apps"); strings.Count(page, `<td class="n pair`) != 81 || !strings.Contains(page, "92 other payers") {
+		t.Errorf("the Apps page does not draw the grid 9 by 9")
 	}
 }
 

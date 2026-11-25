@@ -22,12 +22,14 @@ func (f *Flow) add(e *Event) {
 }
 
 // Payer is one payer's sums: funded (each Funded's deposit and earmark),
-// released (each Released's amount) and its fees.
+// released (each Released's amount) and its fees: in all, by node, by
+// round, and by round and node.
 type Payer struct {
 	Funded, Released *big.Int
 	Fees             *Flow
 	ByNode           map[common.Address]*Flow
 	ByRound          map[uint64]*Flow
+	ByRoundNode      map[uint64]map[common.Address]*Flow
 }
 
 // Claim is one Claimed event: the round claimed, the score it applied,
@@ -171,7 +173,7 @@ func (t *Totals) payer(a common.Address) *Payer {
 	p, ok := t.PayerOf[a]
 	if !ok {
 		p = &Payer{Funded: new(big.Int), Released: new(big.Int), Fees: newFlow(),
-			ByNode: map[common.Address]*Flow{}, ByRound: map[uint64]*Flow{}}
+			ByNode: map[common.Address]*Flow{}, ByRound: map[uint64]*Flow{}, ByRoundNode: map[uint64]map[common.Address]*Flow{}}
 		t.PayerOf[a] = p
 		t.Payers = append(t.Payers, a)
 	}
@@ -209,6 +211,10 @@ func (t *Totals) fold(e *Event) {
 		p.Fees.add(e)
 		flowOf(p.ByNode, node).add(e)
 		flowOf(p.ByRound, round).add(e)
+		if p.ByRoundNode[round] == nil {
+			p.ByRoundNode[round] = map[common.Address]*Flow{}
+		}
+		flowOf(p.ByRoundNode[round], node).add(e)
 		if t.Fees[round] == nil {
 			t.Fees[round] = map[common.Address]*Flow{}
 		}

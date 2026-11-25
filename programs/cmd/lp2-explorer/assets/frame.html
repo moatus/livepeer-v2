@@ -14,6 +14,7 @@
 <ul class="nav">
 {{if .Mine}}<li><a href="/"{{if eq .Nav "node"}} aria-current="page"{{end}}>Your node</a></li>
 {{end}}<li><a href="/network"{{if eq .Nav "network"}} aria-current="page"{{end}}>Network</a></li>
+<li><a href="/rounds"{{if eq .Nav "rounds"}} aria-current="page"{{end}}>Rounds</a></li>
 <li><a href="/orchestrators"{{if eq .Nav "orchestrators"}} aria-current="page"{{end}}>Orchestrators</a></li>
 <li><a href="/apps"{{if eq .Nav "apps"}} aria-current="page"{{end}}>Apps</a></li>
 </ul>

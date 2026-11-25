@@ -333,3 +333,27 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
 .seg.never-minted, .sw.never-minted { background: repeating-linear-gradient(135deg, var(--never-minted) 0 3px, transparent 3px 6px); }
 .seg.expired, .sw.expired { background: repeating-linear-gradient(45deg, var(--never-minted) 0 2px, transparent 2px 4px); }
 .seg.unclaimed, .sw.unclaimed { background: color-mix(in oklch, var(--foreground) 14%, var(--surface)); }
+/* The list pages: the paid-later grid, the bars, the payer-by-node grid. */
+.scroll { overflow-x: auto; }
+.paidlater td.cell { padding: 6px 8px; border: 2px solid var(--surface); border-radius: 6px; min-width: 84px; vertical-align: top; }
+.paidlater td.cell, .appsgrid td.pair { line-height: 15px; }
+.ch, .cs { display: block; }
+.ch { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.cs { font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.cell.earning, .sw.earning { background: var(--warm-subtle); box-shadow: inset 0 0 0 1px var(--warm); }
+.cell.waiting, .sw.waiting { background: color-mix(in oklch, var(--foreground) 8%, var(--surface)); }
+.cell.claimable, .sw.claimable { background: var(--green-subtle); box-shadow: inset 0 0 0 1px var(--green-fill); }
+.cell.claimed, .sw.claimed { background: color-mix(in srgb, var(--green-fill) 45%, var(--surface)); }
+.cell.expired { background: repeating-linear-gradient(45deg, var(--never-minted) 0 2px, transparent 2px 6px); }
+.cell.unknown { background: transparent; }
+.cell.claimed .cs { color: var(--foreground); }
+.bar { display: flex; height: 6px; margin-top: 4px; width: 140px; border-radius: 3px; overflow: hidden; background: color-mix(in oklch, var(--foreground) 8%, transparent); }
+.bar .fill { display: block; height: 100%; background: var(--green-fill); }
+.bar .fill.below { background: var(--warm); }
+.bar .pot { display: block; height: 100%; background: var(--validators); }
+.barcell .n { display: block; font-variant-numeric: tabular-nums; }
+.claimsplit { display: inline-block; cursor: help; }
+.pad { padding: 14px 16px 4px; }
+.appsgrid td.pair.paid { background: var(--green-subtle); }
+.pager { padding: 12px 16px; text-align: center; font-size: 12px; }
+.pager a { color: var(--green-bright); }

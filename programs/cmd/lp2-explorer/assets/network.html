@@ -28,5 +28,5 @@
 {{end}}{{else}}<tr><td colspan="2" class="empty">{{$.Missing}}</td></tr>
 {{end}}<tr><th>Buyback executor in force</th><td>{{with $.Who $.Doc.Executor}}{{template "address" .}}{{else}}{{$.Missing}}{{end}}</td></tr>
 </table></div></section>
-<p class="dim note">Fees by round and every buy are in <a href="/rounds.json">/rounds.json</a>.{{with $.Doc.ComputedCheck}} Each ended round's computed figures, checked against its payments on chain: {{.Matched}} rounds agree, {{.Unchecked}} have no payment that constrains them yet{{if .CatchingUp}}, {{.CatchingUp}} are still being read{{end}}.{{end}}</p>
+<p class="dim note">Fees by round, every buy and what each round minted and never minted are on <a href="/rounds">Rounds</a>.{{with $.Doc.ComputedCheck}} Each ended round's computed figures, checked against its payments on chain: {{.Matched}} rounds agree, {{.Unchecked}} have no payment that constrains them yet{{if .CatchingUp}}, {{.CatchingUp}} are still being read{{end}}.{{end}}</p>
 {{end}}

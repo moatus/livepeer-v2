@@ -1,4 +1,4 @@
-{{define "content"}}<div class="title"><h1>Orchestrators</h1><p class="sub">Every registered node. Nothing on chain lists them: they are the NodeRegistered events. Names come only from the labels file.</p></div>
+{{define "content"}}<div class="title"><h1>Orchestrators</h1><p class="sub">Every registered node: whether it validates this round (membersAt), its score now, its stake this round and its share of the total, its reward cut, and its latest claim split into the node's cut and its holders' pot. Nothing on chain lists them: they are the NodeRegistered events. Names come only from the labels file.</p></div>
 <section>
 <div class="kpis">
 <div><span class="k">Registered nodes</span><span class="v">{{if $.Read}}{{len $.Rows}}{{else}}{{$.Missing}}{{end}}</span></div>
@@ -8,9 +8,9 @@
 </div>
 </section>
 <section><div class="card"><table>
-<tr><th>Node</th><th class="n">Stake this round</th><th class="n">Cut</th><th class="n">Score now</th><th class="n">Fees this round</th><th class="n">Fees in all</th><th class="n">Claims</th><th class="n">LPT paid</th></tr>
-{{if $.Read}}{{range $.Rows}}<tr class="link"><td><a href="/orchestrators/{{.Address.Hex}}">{{template "who" .Named}}</a></td><td class="n">{{$.LPT .Stake}}</td><td class="n">{{$.Cut .Cut}}</td><td class="n">{{$.Score .ScoreNow}}</td><td class="n">{{$.USDC .FeesThisRound}}</td><td class="n">{{$.USDC .Fees}}</td><td class="n">{{.Claims}}</td><td class="n">{{$.LPT .LPTPaid}}</td></tr>
-{{else}}<tr><td colspan="8" class="empty">No node registered yet</td></tr>
-{{end}}{{else}}<tr><td colspan="8" class="empty">{{$.Missing}}</td></tr>
+<tr><th>Node</th><th>Validator</th><th>Score now</th><th>Stake this round</th><th class="n">Cut</th><th>Latest claim</th><th class="n">Fees this round</th><th class="n">Fees in all</th><th class="n">Claims</th><th class="n">LPT paid</th></tr>
+{{if $.Read}}{{range $.Rows}}<tr class="link"><td><a href="/orchestrators/{{.Address.Hex}}">{{template "who" .Named}}</a></td><td>{{$.Seated .Seated}}</td><td class="barcell"><span class="n">{{$.Score .ScoreNow}}</span><span class="bar" title="score {{$.Score .ScoreNow}}"><span class="fill{{if $.Below .ScoreNow}} below{{end}}" style="width:{{$.Width .ScoreNow 1000000}}"></span></span></td><td class="barcell"><span class="n">{{$.LPT .Stake}} · {{$.Share .StakeShare}}</span><span class="bar" title="{{$.Share .StakeShare}} of the stake this round"><span class="fill" style="width:{{$.Width .StakeShare 1000000}}"></span></span></td><td class="n">{{$.Cut .Cut}}</td><td>{{$.Split .LatestClaim}}</td><td class="n">{{$.USDC .FeesThisRound}}</td><td class="n">{{$.USDC .Fees}}</td><td class="n">{{.Claims}}</td><td class="n">{{$.LPT .LPTPaid}}</td></tr>
+{{else}}<tr><td colspan="10" class="empty">No node registered yet</td></tr>
+{{end}}{{else}}<tr><td colspan="10" class="empty">{{$.Missing}}</td></tr>
 {{end}}</table></div></section>
 {{end}}

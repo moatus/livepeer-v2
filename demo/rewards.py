@@ -451,25 +451,53 @@ def explorer_at(path: str, block: int, seconds: float = 90) -> dict:
     return got[-1]
 
 
+SPAN = 240   # the most rounds the explorer lists at once
+
+
+def explorer_span(path: str, keys: tuple[str, ...], now: int, port: int | None = None) -> dict | None:
+    """One of the explorer's documents with its lists by round, `keys`, of
+    every round from 1 to `now`, asked for SPAN rounds at a time and
+    joined; None while one part does not answer or the parts are of
+    different blocks."""
+    doc = None
+    for first in range(1, max(now, 1) + 1, SPAN):
+        part = explorer_json(f"{path}?from={first}&to={min(first + SPAN - 1, max(now, 1))}", port)
+        if part is None or (doc is not None and part["block"] != doc["block"]):
+            return None
+        if doc is None:
+            doc = part
+            continue
+        for k in keys:
+            doc[k] = None if doc[k] is None or part[k] is None else doc[k] + part[k]
+        doc["to"] = part["to"]
+    return doc
+
+
 def explorer_docs(block: int, port: int | None = None, seconds: float = 90) -> dict[str, dict]:
     """The explorer's six kinds of document, every one read at one block,
     `block` or later: /network.json, /orchestrators.json, /apps.json, each
     node's and payer's own, by path with the address in lower case,
-    /rounds.json from round 1 to the round read, as "/rounds.json", and,
-    once round 2 has ended, round 2's page with its values and stakes read."""
+    /rounds.json, and once round 2 has ended round 2's page with its values
+    and stakes read. Every list by round is of every round from 1 to the
+    round read, and no round of /rounds.json is still catching up."""
     def read() -> dict[str, dict] | None:
         docs = {p: explorer_json(p, port) for p in ("/network.json", "/orchestrators.json", "/apps.json")}
         if any(d is None or d["block"] is None or d["block"] < block for d in docs.values()):
             return None
-        docs["/rounds.json"] = explorer_json(f"/rounds.json?from=1&to={max(1, docs['/network.json']['round'] or 1)}", port)
-        if (docs["/network.json"]["round"] or 0) > 2:
+        now = docs["/network.json"]["round"] or 1
+        docs["/rounds.json"] = explorer_span("/rounds.json", ("fees_by_round", "buys", "rounds"), now, port)
+        if docs["/rounds.json"] is None or any((r["computed"] or {}).get("check") == "catching up"
+                                               for r in docs["/rounds.json"]["rounds"] or []):
+            return None  # a line of rounds.jsonl is still being read
+        if now > 2:
             docs["/rounds/2.json"] = explorer_json("/rounds/2.json", port)
             if docs["/rounds/2.json"] is None or docs["/rounds/2.json"]["values"] is None:
                 return None  # its line of rounds.jsonl is still being read
         for row in docs["/orchestrators.json"]["orchestrators"]:
-            docs[f"/orchestrators/{row['address'].lower()}.json"] = explorer_json(f"/orchestrators/{row['address']}.json", port)
+            docs[f"/orchestrators/{row['address'].lower()}.json"] = explorer_span(
+                f"/orchestrators/{row['address']}.json", ("fees_by_round", "claims"), now, port)
         for row in docs["/apps.json"]["apps"]:
-            docs[f"/apps/{row['address'].lower()}.json"] = explorer_json(f"/apps/{row['address']}.json", port)
+            docs[f"/apps/{row['address'].lower()}.json"] = explorer_span(f"/apps/{row['address']}.json", ("fees_by_round",), now, port)
         if any(d is None for d in docs.values()) or len({d["block"] for d in docs.values()}) != 1:
             return None
         return docs
@@ -492,10 +520,16 @@ def by_address(rows: list[dict], unknown: bool = False) -> dict[str, dict]:
     return {NAMES.get(r["address"].lower(), r["address"]) if unknown else name(r["address"]): r for r in rows}
 
 
+CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
+SETTLED = "FeeSettled(uint256,address,address,bytes32,uint256,uint256,uint256,address)"
+
+
 def check_against_views(when: str) -> int:
     """Every registered node's score in the explorer equals scoreOf, and
     each payer's deposit and its pending release earmarkOf, at the
-    explorer's block. Returns the round the explorer read."""
+    explorer's block; each node's seat, stake share and latest claim, and
+    the payer-by-node grid, too (check_list_pages). Returns the round the
+    explorer read."""
     docs = explorer_docs(block_number())
     block = docs["/network.json"]["block"]
     rows = by_address(docs["/orchestrators.json"]["orchestrators"])
@@ -507,7 +541,58 @@ def check_against_views(when: str) -> int:
     got = {p: [int(apps[p]["deposit_usdc_micro"]), int(apps[p]["deposit_pending_usdc_micro"])] for p in apps}
     check(f"explorer, {when}: each payer's deposit and its pending release are earmarkOf's at its block {block}", got,
           {p: words(C["Broker"], "earmarkOf(address,address)", a(p), ZERO, block=block)[:2] for p in apps})
+    check_list_pages(docs, when)
     return docs["/network.json"]["round"]
+
+
+def check_list_pages(docs: dict[str, dict], when: str) -> None:
+    """At the explorer's block: each registered node's seat is membersAt of
+    the current round, its stake share stakeAt / totalStakeAt (in
+    millionths, floored), and its latest claim's round, cut and pot its
+    Claimed event's; each cell of the payer-by-node grid, P's and P2's, is
+    the sum of that pair's FeeSettled gross, all-time and in the last ended
+    round."""
+    block, now = docs["/network.json"]["block"], docs["/network.json"]["round"]
+    rows = by_address(docs["/orchestrators.json"]["orchestrators"])
+    seated = set(members_at(now, block=block))
+    views = iter(calls([(C["StakeLedger"], "totalStakeAt(uint256)", (now,))] +
+                       [(C["StakeLedger"], "stakeAt(address,uint256)", (a(n), now)) for n in REGISTERED], block))
+    total = next(views)
+    stakes = dict(zip(REGISTERED, views))
+    got = {n: (rows[n]["seated"], int(rows[n]["stake_share_ppm"])) for n in REGISTERED}
+    check(f"explorer, {when}: each node's seat is membersAt({now}) and its stake share stakeAt / totalStakeAt, at block {block}",
+          got, {n: (n in seated, stakes[n] * 10**6 // total) for n in REGISTERED})
+    say(f"  seated in round {now}: {', '.join(sorted(n for n, (s, _) in got.items() if s))}; stake shares "
+        + ", ".join(f"{n} {v / 10**4:.2f}%" for n, (_, v) in got.items() if v))
+    latest: dict[str, tuple[int, int, int]] = {}
+    for lg in logs(C["Claims"], CLAIMED, block):
+        d, n, r = lg["data"][2:], name("0x" + lg["topics"][1][-40:]), int(lg["topics"][2], 16)
+        if n not in latest or r > latest[n][0]:
+            latest[n] = (r, int(d[192:256], 16), int(d[256:320], 16))
+    claims = {n: (c["round"], int(c["cut_wei"]), int(c["pot_wei"])) if (c := rows[n]["latest_claim"]) else None
+              for n in REGISTERED}
+    check(f"explorer, {when}: each node's latest claim, its round, cut and pot, is its Claimed event's through block {block}",
+          claims, {n: latest.get(n) for n in REGISTERED})
+    grid = docs["/apps.json"]["grid"]
+    last = grid["last_round"]
+    want: dict[tuple[str, str], list[int]] = {}
+    for lg in logs(C["Broker"], SETTLED, block):
+        pair = (name("0x" + lg["topics"][3][-40:]), name("0x" + lg["topics"][2][-40:]))
+        gross = int(lg["data"][2 + 64:2 + 128], 16)
+        f = want.setdefault(pair, [0, 0])
+        f[0] += gross
+        f[1] += gross if int(lg["topics"][1], 16) == last else 0
+    nodes = [name(x["address"]) for x in grid["nodes"]]
+    shown = {}
+    for payer, row in zip(grid["payers"], grid["rows"]):
+        for node, cell in zip(nodes, row["cells"]):
+            shown[(name(payer["address"]), node)] = [int(cell["all_time_fees_usdc_micro"]), int(cell["last_round_fees_usdc_micro"] or 0)]
+    check(f"explorer, {when}: the payer-by-node grid, {grid['other_payers']} other payers and {grid['other_nodes']} other nodes, "
+          f"each cell of P and P2 the sum of the pair's FeeSettled, all-time and in round {last}, through block {block}",
+          ({k: v for k, v in shown.items() if k[0] in ("P", "P2")}, grid["other_payers"], grid["other_nodes"]),
+          ({(p, n): want.get((p, n), [0, 0]) for p in ("P", "P2") for n in nodes}, 0, 0))
+    say(f"  the payer-by-node grid, round {last}: " + "; ".join(
+        f"{p}→{n} {money(v[0])} ({money(v[1])})" for (p, n), v in sorted(shown.items()) if v[0]))
 
 
 def check_explorer(ordered: list[dict], calc: dict) -> None:

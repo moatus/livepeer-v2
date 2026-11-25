@@ -78,6 +78,7 @@ type fakeChain struct {
 	stake       string                    // every stakeAt
 	stakes      map[common.Address]string // a node's stakeAt, when not stake
 	burn        int64                     // the burn share of every round, R-25's group 8
+	delay       func(round uint64) int64  // the reward delay of each round, R-25's group 4; nil: 7
 	members     []common.Address          // membersAt; nil: the one validator
 	// Blocks from fork on have hashes salted by branch: a new branch is a
 	// reorganisation from fork.
@@ -214,6 +215,9 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 			out = []any{[]*big.Int{new(big.Int).SetBytes(f.executor(args[1].(*big.Int).Uint64()).Bytes())}}
 		case groupRewardDelay:
 			out = []any{[]*big.Int{n(7)}}
+			if f.delay != nil {
+				out = []any{[]*big.Int{n(f.delay(args[1].(*big.Int).Uint64()))}}
+			}
 		case 1:
 			out = []any{[]*big.Int{n(500_000), n(500_000)}}
 		case 2:

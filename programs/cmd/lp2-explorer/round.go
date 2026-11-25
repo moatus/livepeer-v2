@@ -437,6 +437,10 @@ type checkMemo struct {
 	claims int
 	shares bool
 	state  string
+	// never is what was never minted for the round, null for the reason
+	// in null.
+	never *big.Int
+	null  string
 }
 
 // computedCheck counts the ended rounds by their check, from what each
@@ -458,11 +462,18 @@ func (e *explorer) computedCheck(now uint64, facts map[uint64]*roundFacts) *Comp
 				continue
 			}
 			doc, _ := roundDoc(r, now, line, nil, f, e.ix.Totals().Registered)
-			state := ""
-			if doc.Computed != nil {
-				state = doc.Computed.Check.State
+			m = checkMemo{claims: claims, shares: shares, null: "not computed"}
+			if c := doc.Computed; c != nil {
+				m.state = c.Check.State
+				switch {
+				case m.state == checkDisagrees:
+					m.null = "disagrees with the chain"
+				case c.NeverMinted == nil:
+					m.null = "shares not minted yet"
+				default:
+					m.never, m.null = c.NeverMinted.big(), ""
+				}
 			}
-			m = checkMemo{claims: claims, shares: shares, state: state}
 			e.checks[r] = m
 		}
 		switch m.state {

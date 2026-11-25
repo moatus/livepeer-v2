@@ -1,0 +1,110 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+)
+
+// The paid-later grid across a reward-delay change: rounds up to 35 have
+// a delay of 4, rounds from 36 a delay of 12. In round 40 the grid has 12
+// + 5 columns, rounds 24 to 40, each carrying its own round's delay; every
+// cell of every node, on /rounds.json and on each node's own row, has the
+// state and claim window rewardState gives with the delay of its own
+// round: rounds 34 and 35 are claimable (from 38 and 39), where a delay
+// of 7 would leave them waiting. Node 0xa1's claim of round 30 is claimed.
+func TestTheGridTakesEachRoundsOwnDelay(t *testing.T) {
+	const now = 40
+	delay := func(r uint64) int64 {
+		if r <= 35 {
+			return 4
+		}
+		return 12
+	}
+	f := newFake()
+	f.round, f.delay = now, delay
+	f.logs = []types.Log{registered(nodeAt, 101), registered(validatorAt, 102)}
+	for r := uint64(1); r <= now; r++ {
+		f.logs = append(f.logs, started(r, 200+r*10))
+	}
+	f.logs = append(f.logs, claimedLog(nodeAt, 30, 200+36*10+5, 1_000_000, "1"))
+	f.head = 200 + now*10 + 9
+	cfg := testConfig
+	cfg.node = nil
+	e := newTestExplorer(t, f, cfg)
+	e.cycle(context.Background())
+	e.cycle(context.Background()) // the rounds' lines, then a snapshot that takes the delays from them
+	if !e.ix.HasLine(30) || !e.ix.HasLine(39) {
+		t.Fatalf("the rounds' lines are not read")
+	}
+	h := handler(e)
+	doc := getJSON(t, h, "/rounds.json")
+	grid, _ := doc["grid"].(map[string]any)
+	if grid == nil {
+		t.Fatalf("no grid: %v", doc["unavailable"])
+	}
+	cols := grid["columns"].([]any)
+	if len(cols) != 12+5 || num(cols[0], "round") != 24 || num(cols[len(cols)-1], "round") != now {
+		t.Fatalf("the grid's columns are %d, from %v", len(cols), cols[0])
+	}
+	for _, c := range cols {
+		r := num(c, "round")
+		if d := c.(map[string]any)["reward_delay"]; d != fmt.Sprint(delay(r)) {
+			t.Errorf("column %d carries the reward delay %v, its round's is %d", r, d, delay(r))
+		}
+	}
+	rows := grid["nodes"].([]any)
+	nodeRows := map[string]any{}
+	for _, n := range []common.Address{nodeAt, validatorAt} {
+		node := getJSON(t, h, "/orchestrators/"+n.Hex()+".json")
+		nodeRows["node "+n.Hex()] = node["paid_later"]
+	}
+	if len(rows) != 2 || len(nodeRows) != 2 {
+		t.Fatalf("%d rows", len(rows))
+	}
+	for i, row := range rows {
+		nodeRows[fmt.Sprintf("grid row %d", i)] = row
+	}
+	claimable := 0
+	for where, row := range nodeRows {
+		m := row.(map[string]any)
+		addr := common.HexToAddress(m["address"].(string))
+		cells := m["cells"].([]any)
+		if len(cells) != len(cols) {
+			t.Fatalf("%s: %d cells", where, len(cells))
+		}
+		for i, c := range cells {
+			cell := c.(map[string]any)
+			r := num(cols[i], "round")
+			claimed := addr == nodeAt && r == 30
+			state, from, until := rewardState(r, now, uint64(delay(r)), claimed)
+			if num(c, "round") != r || cell["state"] != state || num(c, "claimable_from") != from || num(c, "claimable_until") != until {
+				t.Errorf("%s, round %d: %v %v to %v; want %s %d to %d", where, r, cell["state"], cell["claimable_from"],
+					cell["claimable_until"], state, from, until)
+			}
+			if r == 34 || r == 35 {
+				if cell["state"] == stateClaimable {
+					claimable++
+				}
+			}
+		}
+	}
+	if claimable != 2*len(nodeRows) {
+		t.Errorf("rounds 34 and 35 are claimable in %d cells of %d", claimable, 2*len(nodeRows))
+	}
+	page := get(t, h, "/rounds")
+	if !strings.Contains(page, `title="Round 35, reward delay 4: claimable; claimable in rounds 39 to 60`) ||
+		!strings.Contains(page, `title="Round 36, reward delay 12: waiting; claimable in rounds 48 to 69`) {
+		t.Errorf("the Rounds page does not draw the cells by their own round's delay")
+	}
+}
+
+// num is a whole number field of a decoded JSON object.
+func num(v any, key string) uint64 {
+	f, _ := v.(map[string]any)[key].(float64)
+	return uint64(f)
+}

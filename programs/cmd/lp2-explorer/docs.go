@@ -204,12 +204,95 @@ type MintedRound struct {
 // with its node and network amounts, and every buy of the executor in
 // force for its round, oldest first: null while a round of the window has
 // a buy whose executor in force was not read.
+//
+// It also holds the Rounds page: the paid-later grid, which is the same
+// whatever window is asked, and one row per round of the window.
 type RoundsDoc struct {
 	Head
 	From        *uint64      `json:"from"`
 	To          *uint64      `json:"to"`
 	FeesByRound *[]RoundFlow `json:"fees_by_round"`
 	Buys        *[]Buy       `json:"buys"`
+	Rows        *[]RoundRow  `json:"rounds"`
+	Grid        *Grid        `json:"grid"`
+}
+
+// RoundRow is one round of the Rounds table: its fees (FeeSettled); what
+// was minted for it (its claims' paid and its share mint); what was burned
+// in it (the buys of the round and the closing burns that ran in it, null
+// while a buy of it has an executor in force not read); its buy; and, for
+// an ended round, what was never minted for it, computed (RowComputed).
+type RoundRow struct {
+	Round    uint64       `json:"round"`
+	Fees     *Int         `json:"fees_usdc_micro"`
+	Minted   *Int         `json:"minted_wei"`
+	Burned   *Int         `json:"burned_wei"`
+	Buy      *RoundBuy    `json:"buy"`
+	Computed *RowComputed `json:"computed"`
+}
+
+// RowComputed is a round's never-minted figure as its page computes it,
+// and the round's check: matched, unchecked or disagrees, or "catching
+// up" while its line of rounds.jsonl is not read. NeverMinted is null
+// while the round's shares are not minted, while it disagrees with the
+// chain, and while catching up; Null says which.
+type RowComputed struct {
+	NeverMinted *Int   `json:"never_minted_wei"`
+	Check       string `json:"check"`
+	Null        string `json:"null_because,omitempty"`
+}
+
+// Grid is the paid-later grid: where each node's reward of each of the
+// last rounds stands (R-12). Its columns are the last d + 5 rounds to the
+// current one, d the reward delay in force for the current round, at most
+// gridMax; each cell's state is from the delay in force for its own
+// round. Rows are the first gridRows registered nodes by stake now; every
+// other registered node is counted in Others.
+type Grid struct {
+	Columns []GridColumn `json:"columns"`
+	Nodes   []GridRow    `json:"nodes"`
+	Others  []GridCounts `json:"others"`
+}
+
+// GridColumn is a round of the grid and the reward delay in force for it
+// (null when not read).
+type GridColumn struct {
+	Round       uint64 `json:"round"`
+	RewardDelay *Int   `json:"reward_delay"`
+}
+
+// GridRow is one node's row of the grid: a cell for each column.
+type GridRow struct {
+	Named
+	Stake *Int       `json:"stake_wei"`
+	Cells []GridCell `json:"cells"`
+}
+
+// GridCell is where a node's reward of one round stands: its state and
+// window (rewardState with the round's own delay; null when the delay or
+// the claim is not read), its fees, and for a claimed round what the
+// claim paid, the score it applied and the round it ran in.
+type GridCell struct {
+	Round          uint64  `json:"round"`
+	State          *string `json:"state"`
+	ClaimableFrom  *uint64 `json:"claimable_from"`
+	ClaimableUntil *uint64 `json:"claimable_until"`
+	Fees           *Int    `json:"fees_usdc_micro"`
+	Paid           *Int    `json:"paid_wei"`
+	Score          *Int    `json:"claim_score"`
+	ClaimedIn      *uint64 `json:"claimed_in"`
+}
+
+// GridCounts is a node not drawn in the grid: how many of its cells in the
+// grid's columns are in each state, and those whose state is not read.
+type GridCounts struct {
+	Named
+	Stake     *Int `json:"stake_wei"`
+	Waiting   int  `json:"waiting"`
+	Claimable int  `json:"claimable"`
+	Claimed   int  `json:"claimed"`
+	Expired   int  `json:"expired"`
+	NotRead   int  `json:"not_read"`
 }
 
 // NodeRow is one registered node in /orchestrators.json.
@@ -225,6 +308,27 @@ type NodeRow struct {
 	LPTPaid *Int `json:"lpt_paid_wei"`
 	// FeeShareKept is what the node keeps of its USDC half this round.
 	FeeShareKept *Int `json:"fee_share_kept_millionths"`
+	// Seated is whether the node is in the validator set this round
+	// (membersAt); StakeShare its stake this round over the total
+	// (stakeAt / totalStakeAt), in millionths, floored.
+	Seated      *bool        `json:"seated"`
+	StakeShare  *Int         `json:"stake_share_ppm"`
+	LatestClaim *LatestClaim `json:"latest_claim"`
+}
+
+// LatestClaim is the node's claim of the latest round it claimed: what it
+// paid and its split into the node's cut and its holders' pot (Claimed),
+// and the bought part it paid and that part's cut (BoughtClaimed, null
+// with none).
+type LatestClaim struct {
+	Round      uint64 `json:"round"`
+	InRound    uint64 `json:"in_round"`
+	Score      *Int   `json:"score"`
+	Paid       *Int   `json:"paid_wei"`
+	Cut        *Int   `json:"cut_wei"`
+	Pot        *Int   `json:"pot_wei"`
+	BoughtPaid *Int   `json:"bought_paid_wei"`
+	BoughtCut  *Int   `json:"bought_cut_wei"`
 }
 
 // OrchestratorsDoc is /orchestrators.json.
@@ -234,8 +338,10 @@ type OrchestratorsDoc struct {
 }
 
 // NodeDoc is /orchestrators/<address>.json: everything the node's page
-// shows, as node and testnet, then its fees by payer and by round and its
-// claims.
+// shows, as node and testnet, then its fees by payer, and its fees by
+// round and its claims of the rounds from and to (the newest by default,
+// ?from=A&to=B for others), its latest claim and its row of the paid-later
+// grid.
 type NodeDoc struct {
 	Head
 	Label       *string      `json:"label"`
@@ -243,9 +349,13 @@ type NodeDoc struct {
 	Node        Node         `json:"node"`
 	Testnet     Testnet      `json:"testnet"`
 	FeesByPayer *[]NamedFlow `json:"fees_by_payer"`
+	From        *uint64      `json:"from"`
+	To          *uint64      `json:"to"`
 	FeesByRound *[]RoundFlow `json:"fees_by_round"`
 	Claims      *[]ClaimRow  `json:"claims"`
 	Fees        *NodeFees    `json:"fee_share"`
+	LatestClaim *LatestClaim `json:"latest_claim"`
+	PaidLater   *GridRow     `json:"paid_later"`
 }
 
 // NodeFees is the holders' share of the node's USDC half (R-24), from the
@@ -332,17 +442,51 @@ type AppRow struct {
 	Flow
 }
 
-// AppsDoc is /apps.json.
+// AppsDoc is /apps.json: the payer-by-node grid, and every payer.
 type AppsDoc struct {
 	Head
+	Grid *AppsGrid `json:"grid"`
 	Apps *[]AppRow `json:"apps"`
 }
 
-// AppDoc is /apps/<address>.json: the payer's row, its fees by round, and
-// by node.
+// AppsGrid is the fees each payer paid each node (FeeSettled's gross),
+// all-time and in the last ended round (null in round 1): the first
+// gridRows payers by all-time fees by the first gridRows nodes by
+// all-time fees, each row with an "others" cell for the other nodes, and
+// an "others" row for the other payers.
+type AppsGrid struct {
+	LastRound   *uint64       `json:"last_round"`
+	Payers      []Named       `json:"payers"`
+	Nodes       []Named       `json:"nodes"`
+	OtherPayers int           `json:"other_payers"`
+	OtherNodes  int           `json:"other_nodes"`
+	Rows        []AppsGridRow `json:"rows"`
+}
+
+// AppsGridRow is a payer's row of the grid, or with Payer null the other
+// payers': a cell for each node of the grid, then, with other nodes, one
+// with Node null for them.
+type AppsGridRow struct {
+	Payer *common.Address `json:"payer"`
+	Cells []PairFees      `json:"cells"`
+}
+
+// PairFees is what a payer, or the other payers, paid a node, or the other
+// nodes.
+type PairFees struct {
+	Node      *common.Address `json:"node"`
+	AllTime   *Int            `json:"all_time_fees_usdc_micro"`
+	LastRound *Int            `json:"last_round_fees_usdc_micro"`
+}
+
+// AppDoc is /apps/<address>.json: the payer's row, its fees by round of
+// the rounds from and to (the newest by default, ?from=A&to=B for
+// others), and by node.
 type AppDoc struct {
 	Head
 	AppRow
+	From        *uint64     `json:"from"`
+	To          *uint64     `json:"to"`
 	FeesByRound []RoundFlow `json:"fees_by_round"`
 	ByNode      []NamedFlow `json:"by_node"`
 }

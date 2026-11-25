@@ -202,7 +202,7 @@ func pct(n *Int) string {
 func (e *explorer) roundPage(w http.ResponseWriter, round uint64) {
 	v := e.served()
 	title := fmt.Sprintf("Round %d", round)
-	f := e.frame(v, title, "network", fmt.Sprintf("/rounds/%d.json", round), crumb{Label: "Rounds"}, crumb{Label: title})
+	f := e.frame(v, title, "rounds", fmt.Sprintf("/rounds/%d.json", round), crumb{Label: "Rounds", Href: "/rounds"}, crumb{Label: title})
 	doc, found, reason := e.roundOf(v, round)
 	if !found {
 		e.missing(w, f, reason+".")

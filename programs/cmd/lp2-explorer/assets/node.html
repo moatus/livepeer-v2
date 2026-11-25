@@ -5,9 +5,20 @@
 <div><span class="k">Stake this round</span><span class="v">{{$.LPT $n.Stake}}</span><span class="s">Cut {{$.Cut $n.Cut}}</span></div>
 <div><span class="k">Score a claim made now reads</span><span class="v">{{$.Score $n.ScoreNow}}</span></div>
 <div><span class="k">Fees this round</span><span class="v">{{$.USDC $.FeesThisRound}}</span><span class="s">{{$.USDC $.FeesAll}} in all</span></div>
-<div><span class="k">LPT paid by claims</span><span class="v">{{$.LPT $.LPTPaid}}</span><span class="s">{{if $.Read}}Claims: {{len $.Claims}}{{end}}</span></div>
+<div><span class="k">LPT paid by claims</span><span class="v">{{$.LPT $.LPTPaid}}</span><span class="s">{{if $.Read}}Claims: {{$.ClaimCount}}{{end}}</span></div>
 </div>
 </section>
+<section><div class="head"><h2>Its latest claim</h2><p>What the claim of the latest round it claimed paid, split into the node's cut and its holders' pot (Claimed), and of it the part bought and not burned (BoughtClaimed, R-28).</p></div>
+<div class="card">{{with $.Doc.LatestClaim}}<div class="pad">{{$.Split .}}</div><dl class="facts">
+<dt>Round claimed</dt><dd><a href="/rounds/{{.Round}}">round {{.Round}}</a>, claimed in round {{.InRound}} at score {{$.Score .Score}}</dd>
+<dt>Paid</dt><dd>{{$.LPT .Paid}}</dd>
+<dt>The node's cut</dt><dd>{{$.LPT .Cut}}</dd>
+<dt>The holders' pot</dt><dd>{{$.LPT .Pot}}</dd>
+<dt>Of it, bought and not burned</dt><dd>{{if .BoughtPaid}}{{$.LPT .BoughtPaid}}, of which {{$.LPT .BoughtCut}} the node's cut{{else}}none{{end}}</dd>
+</dl>{{else}}<p class="empty">{{if $.Read}}No claim yet{{else}}{{$.Missing}}{{end}}</p>{{end}}</div></section>
+<section><div class="head"><h2>Rewards are paid later</h2><p>The node's row of the grid on <a href="/rounds">Rounds</a>: where its reward of each of the last rounds stands, each from the reward delay in force for its round.</p></div>
+<div class="card">{{with $.Doc.PaidLater}}<div class="scroll"><table class="paidlater"><tr>{{range $.Columns}}<th class="n" title="reward delay {{$.Whole .RewardDelay}}"><a href="/rounds/{{.Round}}">r{{.Round}}</a></th>{{end}}</tr>
+<tr>{{range $i, $c := .Cells}}{{$v := $.Cell $c (index $.Columns $i)}}<td class="cell {{$v.Class}}" title="{{$v.Title}}"><span class="ch">{{$v.Head}}</span><span class="cs">{{$v.Sub}}</span></td>{{end}}</tr></table></div>{{else}}<p class="empty">{{$.Missing}}</p>{{end}}</div></section>
 <section><div class="head"><h2>The node</h2></div>
 <div class="card"><dl class="facts">
 <dt>Registered</dt><dd>{{$.Yes $n.Registered}}</dd>

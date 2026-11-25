@@ -43,6 +43,14 @@ type snapshot struct {
 	// alone are of its branch.
 	registered map[common.Address]uint64
 	linesGen   uint64
+	// The Rounds page's: the paid-later grid (names not set), each ended
+	// round's check and never-minted figure as computedCheck last worked
+	// them out, and what was burned in each round, by the round each buy
+	// and closing burn ran in.
+	grid     *Grid
+	checks   map[uint64]checkMemo
+	burnedIn map[uint64]*big.Int
+	appsGrid *AppsGrid
 }
 
 // errLeft is a snapshot whose block left the chain while it was read: it
@@ -165,6 +173,7 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		vs = append(vs, v)
 		return v
 	}
+	delay(now)                    // the paid-later grid's columns are counted from it
 	inForce := map[uint64]*view{} // the executor named for each round with a buy
 	for _, b := range t.Buys {
 		if _, ok := inForce[b.Round]; !ok {
@@ -358,6 +367,25 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	s.rounds = factsOf(t, buys, unread)
 	s.registered, s.linesGen = maps.Clone(t.Registered), e.ix.LinesGeneration()
 	net.ComputedCheck = e.computedCheck(now, s.rounds)
+	s.checks = map[uint64]checkMemo{}
+	for k, m := range e.checks {
+		if k < now {
+			s.checks[k] = m
+		}
+	}
+	s.burnedIn = map[uint64]*big.Int{}
+	burn := func(k uint64, v *big.Int) {
+		if s.burnedIn[k] == nil {
+			s.burnedIn[k] = new(big.Int)
+		}
+		s.burnedIn[k].Add(s.burnedIn[k], v)
+	}
+	for _, b := range buys {
+		burn(b.Round, b.Burned.big())
+	}
+	for _, u := range t.Unpaid {
+		burn(u.RanIn, u.Amount)
+	}
 	net.TotalFees = feesOf(t, now, nil)
 	economy(net, t, buys, unread, now, r.first(burnNow), burnLast, r)
 	var latestBuys *[]Buy
@@ -454,6 +482,7 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		slices.SortFunc(claims, func(a, b ClaimRow) int { return int(a.Round) - int(b.Round) })
 		doc.FeesByPayer, doc.FeesByRound, doc.Claims = &byPayer, &byRound, &claims
 		doc.Fees = nodeFees(t, n, now)
+		doc.LatestClaim = latestClaim(t, n)
 		s.nodes[n] = doc
 		if !registered {
 			continue
@@ -465,13 +494,39 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		} else {
 			all = flow(nil)
 		}
-		s.orchestrators = append(s.orchestrators, NodeRow{Named: Named{Address: n}, RegisteredRound: &reg, Stake: node.Stake, Cut: node.Cut,
+		row := NodeRow{Named: Named{Address: n}, RegisteredRound: &reg, Stake: node.Stake, Cut: node.Cut,
 			ScoreNow: node.ScoreNow, FeesThisRound: feesOf(t, now, &n), Flow: all, Claims: len(claims), LPTPaid: newInt(paid),
-			FeeShareKept: doc.Fees.Kept})
+			FeeShareKept: doc.Fees.Kept, LatestClaim: doc.LatestClaim}
+		if validators != nil {
+			seated := slices.Contains(*validators, n)
+			row.Seated = &seated
+		}
+		if node.Stake != nil && net.TotalStake != nil {
+			row.StakeShare = newInt(ppmOf(node.Stake.big(), net.TotalStake.big()))
+		}
+		s.orchestrators = append(s.orchestrators, row)
 	}
 	if s.orchestrators == nil {
 		s.orchestrators = []NodeRow{}
 	}
+
+	// The paid-later grid, each round's delay as the nodes' rows took it,
+	// and each node's own row of it.
+	delayOf := func(k uint64) *big.Int {
+		v, ok := delays[k]
+		if !ok || v.err != nil || len(v.out[0].([]*big.Int)) == 0 {
+			return nil
+		}
+		return v.out[0].([]*big.Int)[0]
+	}
+	s.grid = paidLater(now, delayOf, s.orchestrators, s.nodes, t.Claims)
+	if s.grid != nil {
+		for n, doc := range s.nodes {
+			row := gridRow(n, doc.Node.Stake, s.grid.Columns, doc, t.Claims[n])
+			doc.PaidLater = &row
+		}
+	}
+	s.appsGrid = appsGrid(t, now)
 
 	// The payers.
 	for _, p := range t.Payers {

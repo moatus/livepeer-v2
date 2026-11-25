@@ -7,7 +7,12 @@
 <div><span class="k">Fees paid in all</span><span class="v">{{$.USDC $.Fees}}</span><span class="s">{{$.USDC $.Network}} of it the network amount</span></div>
 </div>
 </section>
-<section><div class="card"><table>
+<section><div class="head"><h2>Which apps are paying which nodes</h2><p>USDC each payer's tickets paid each node (FeeSettled). Large: all-time. Small: {{with $.Grid}}{{if .LastRound}}round {{$.Num .LastRound}}, the last ended{{else}}the last ended round, once one has{{end}}{{else}}the last ended round{{end}}. The first {{gridRows}} payers and nodes by all-time fees; the rest are summed as others, and every payer is in the table below.</p></div>
+<div class="card">{{with $.Grid}}<div class="scroll"><table class="appsgrid"><tr><th>Payer</th>{{range .Nodes}}<th class="n"><a href="/orchestrators/{{.Address.Hex}}">{{template "who" .}}</a></th>{{end}}{{if .OtherNodes}}<th class="n">{{.OtherNodes}} other node{{if gt .OtherNodes 1}}s{{end}}</th>{{end}}</tr>
+{{range $i, $r := .Rows}}<tr><td>{{if $r.Payer}}<a href="/apps/{{$r.Payer.Hex}}">{{template "who" (index $.Grid.Payers $i)}}</a>{{else}}{{$.Grid.OtherPayers}} other payer{{if gt $.Grid.OtherPayers 1}}s{{end}}{{end}}</td>{{range $r.Cells}}<td class="n pair{{if .AllTime}}{{if gt (.AllTime.Sign) 0}} paid{{end}}{{end}}"><span class="ch">{{$.USDC .AllTime}}</span><span class="cs">{{if .LastRound}}r{{$.Num $.Grid.LastRound}} {{$.USDC .LastRound}}{{end}}</span></td>{{end}}</tr>
+{{else}}<tr><td colspan="2" class="empty">No payer yet</td></tr>
+{{end}}</table></div>{{else}}<p class="empty">{{$.Missing}}</p>{{end}}</div></section>
+<section><div class="head"><h2>Every payer</h2></div><div class="card"><table>
 <tr><th>Payer</th><th class="n">Deposit now</th><th class="n">Pending release</th><th class="n">Funded</th><th class="n">Released</th><th class="n">Fees paid</th><th class="n">Node amount</th><th class="n">Network amount</th></tr>
 {{if $.Read}}{{range $.Rows}}<tr class="link"><td><a href="/apps/{{.Address.Hex}}">{{template "who" .Named}}</a></td><td class="n">{{$.USDC .Deposit}}</td><td class="n">{{$.USDC .DepositPending}}</td><td class="n">{{$.USDC .Funded}}</td><td class="n">{{$.USDC .Released}}</td><td class="n">{{$.USDC .Fees}}</td><td class="n">{{$.USDC .Node}}</td><td class="n">{{$.USDC .Network}}</td></tr>
 {{else}}<tr><td colspan="8" class="empty">No payer yet</td></tr>

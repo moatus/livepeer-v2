@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -429,6 +430,113 @@ func (v served) roundsDoc(q url.Values) (RoundsDoc, error) {
 	return doc, nil
 }
 
+// roundsList is /rounds.json with the Rounds page's own: the paid-later
+// grid, its accounts named, and a row for each round of the window that
+// has started.
+func (v served) roundsList(q url.Values) (RoundsDoc, error) {
+	doc, err := v.roundsDoc(q)
+	if err != nil || v.snap == nil || doc.From == nil {
+		return doc, err
+	}
+	s := v.snap
+	if g := s.grid; g != nil {
+		named := *g
+		named.Nodes = all(v.names, g.Nodes, func(r *GridRow) *Named { return &r.Named })
+		named.Others = all(v.names, g.Others, func(r *GridCounts) *Named { return &r.Named })
+		doc.Grid = &named
+	}
+	now := *s.network.Round
+	rows := []RoundRow{}
+	for k := *doc.From; k <= min(*doc.To, now); k++ {
+		rows = append(rows, s.roundRow(k, now))
+	}
+	doc.Rows = &rows
+	return doc, nil
+}
+
+// roundRow is round k's row of the Rounds table in round now.
+func (s *snapshot) roundRow(k, now uint64) RoundRow {
+	f := s.rounds[k]
+	if f == nil {
+		f = &roundFacts{}
+	}
+	fees, minted := new(big.Int), new(big.Int)
+	for _, v := range f.fees {
+		fees.Add(fees, v)
+	}
+	for _, c := range f.claims {
+		minted.Add(minted, c.Paid)
+	}
+	if f.shares != nil {
+		minted.Add(minted, f.shares.Validators).Add(minted, f.shares.Treasury)
+	}
+	row := RoundRow{Round: k, Fees: newInt(fees), Minted: newInt(minted)}
+	if !f.unread {
+		burned := new(big.Int)
+		if b := s.burnedIn[k]; b != nil {
+			burned = b
+		}
+		row.Burned = newInt(burned)
+		if len(f.buys) > 0 {
+			b := RoundBuy{Buys: len(f.buys)}
+			var in, lpt, burned total
+			for _, x := range f.buys {
+				in.add(x.USDCIn)
+				lpt.add(x.LPTBought)
+				burned.add(x.Burned)
+			}
+			b.USDCIn, b.LPTBought, b.Burned = in.sum(), lpt.sum(), burned.sum()
+			row.Buy = &b
+		}
+	}
+	if k < now {
+		m, ok := s.checks[k]
+		switch {
+		case !ok:
+			row.Computed = &RowComputed{Check: catchingUp, Null: catchingUp}
+		default:
+			row.Computed = &RowComputed{NeverMinted: newInt(m.never), Check: m.state, Null: m.null}
+		}
+	}
+	return row
+}
+
+// windowed is a node's document with its lists by round cut to the
+// rounds from and to.
+func windowed(doc *NodeDoc, from, to uint64) *NodeDoc {
+	c := *doc
+	c.From, c.To = &from, &to
+	if d := doc.FeesByRound; d != nil {
+		rows := inWindow(*d, from, to, func(r RoundFlow) uint64 { return r.Round })
+		c.FeesByRound = &rows
+	}
+	if d := doc.Claims; d != nil {
+		rows := inWindow(*d, from, to, func(r ClaimRow) uint64 { return r.Round })
+		c.Claims = &rows
+	}
+	return &c
+}
+
+// inWindow is the rows whose round is from to to.
+func inWindow[T any](rows []T, from, to uint64, round func(T) uint64) []T {
+	out := []T{}
+	for _, r := range rows {
+		if k := round(r); k >= from && k <= to {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// newest is the snapshot's round, the newest a window ends at; 0 before
+// the first.
+func (v served) newest() uint64 {
+	if v.snap != nil && v.snap.network.Round != nil {
+		return *v.snap.network.Round
+	}
+	return 0
+}
+
 func (v served) orchestratorsDoc() OrchestratorsDoc {
 	doc := OrchestratorsDoc{Head: v.Head}
 	if v.snap != nil {
@@ -436,6 +544,20 @@ func (v served) orchestratorsDoc() OrchestratorsDoc {
 		doc.Orchestrators = &rows
 	}
 	return doc
+}
+
+// nodeWindow is the node's document with its lists by round of the
+// rounds q asks for, or the reason it refuses them.
+func (v served) nodeWindow(n common.Address, q url.Values) (doc *NodeDoc, known bool, err error) {
+	from, to, err := window(q, v.newest())
+	if err != nil {
+		return nil, true, err
+	}
+	doc, known = v.nodeDoc(n)
+	if v.snap != nil && known {
+		doc = windowed(doc, from, to)
+	}
+	return doc, known, nil
 }
 
 // nodeDoc is the node's document, with every figure null before the first
@@ -473,6 +595,12 @@ func (v served) appsDoc() AppsDoc {
 	if v.snap != nil {
 		rows := all(v.names, v.snap.apps, func(r *AppRow) *Named { return &r.Named })
 		doc.Apps = &rows
+		if g := v.snap.appsGrid; g != nil {
+			named := *g
+			named.Payers = all(v.names, g.Payers, func(n *Named) *Named { return n })
+			named.Nodes = all(v.names, g.Nodes, func(n *Named) *Named { return n })
+			doc.Grid = &named
+		}
 	}
 	return doc
 }
@@ -492,6 +620,21 @@ func (v served) appDoc(p common.Address) (doc *AppDoc, known bool) {
 	}
 	doc.Head, doc.Named = v.Head, v.names.named(p)
 	return doc, true
+}
+
+// appWindow is the payer's document with its fees by round of the rounds
+// q asks for, or the reason it refuses them.
+func (v served) appWindow(p common.Address, q url.Values) (doc *AppDoc, known bool, err error) {
+	from, to, err := window(q, v.newest())
+	if err != nil {
+		return nil, true, err
+	}
+	doc, known = v.appDoc(p)
+	if v.snap != nil && known {
+		doc.From, doc.To = &from, &to
+		doc.FeesByRound = inWindow(doc.FeesByRound, from, to, func(r RoundFlow) uint64 { return r.Round })
+	}
+	return doc, known, nil
 }
 
 // handler serves the documents. The page at / is the node's when the
@@ -530,8 +673,9 @@ func handler(e *explorer) http.Handler {
 	mux.HandleFunc("GET /network.json", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, e.served().networkDoc())
 	})
+	mux.HandleFunc("GET /rounds", func(w http.ResponseWriter, r *http.Request) { e.roundsPage(w, r.URL.Query()) })
 	mux.HandleFunc("GET /rounds.json", func(w http.ResponseWriter, r *http.Request) {
-		doc, err := e.served().roundsDoc(r.URL.Query())
+		doc, err := e.served().roundsList(r.URL.Query())
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -578,7 +722,11 @@ func handler(e *explorer) http.Handler {
 			notFound(w, "not a node's address")
 			return
 		}
-		doc, known := e.served().nodeDoc(n)
+		doc, known, err := e.served().nodeWindow(n, r.URL.Query())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		if !known {
 			notFound(w, "no node registered at "+n.Hex())
 			return
@@ -602,7 +750,11 @@ func handler(e *explorer) http.Handler {
 			notFound(w, "not a payer's address")
 			return
 		}
-		doc, known := e.served().appDoc(p)
+		doc, known, err := e.served().appWindow(p, r.URL.Query())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		if !known {
 			notFound(w, "no payer at "+p.Hex())
 			return
