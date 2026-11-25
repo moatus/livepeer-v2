@@ -1,4 +1,4 @@
-{{define "content"}}<div class="title"><h1>Orchestrators</h1><p class="sub">Every registered node: whether it validates this round (membersAt), its score now, its stake this round and its share of the total, its reward cut, and its latest claim split into the node's cut and its holders' pot. Nothing on chain lists them: they are the NodeRegistered events. Names come only from the labels file.</p></div>
+{{define "content"}}<div class="title"><h1>Orchestrators</h1><p class="sub">Every registered node: whether it validates this round (membersAt), its score now, its stake this round and its share of the total, its reward cut, and its latest claim, all it paid (its emission and any part of what was bought and not burned), split into the node's cut and its holders' pot. Nothing on chain lists them: they are the NodeRegistered events. Names come only from the labels file.</p></div>
 <section>
 <div class="kpis">
 <div><span class="k">Registered nodes</span><span class="v">{{if $.Read}}{{len $.Rows}}{{else}}{{$.Missing}}{{end}}</span></div>

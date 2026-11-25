@@ -519,10 +519,14 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		}
 		return v.out[0].([]*big.Int)[0]
 	}
-	s.grid = paidLater(now, delayOf, s.orchestrators, s.nodes, t.Claims)
-	if s.grid != nil {
+	grid, rows := paidLater(now, delayOf, s.orchestrators, s.nodes, t.Claims)
+	s.grid = grid
+	if grid != nil {
 		for n, doc := range s.nodes {
-			row := gridRow(n, doc.Node.Stake, s.grid.Columns, doc, t.Claims[n])
+			row, ok := rows[n]
+			if !ok { // a node with a page and no registration
+				row = gridRow(n, doc.Node.Stake, grid.Columns, doc, t.Claims[n])
+			}
 			doc.PaidLater = &row
 		}
 	}

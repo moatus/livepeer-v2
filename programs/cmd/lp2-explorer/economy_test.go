@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -340,6 +341,10 @@ func TestRoundsListsAWindow(t *testing.T) {
 	for r := uint64(1); r <= now-7; r++ {
 		tt.Claims[nodeAt][r] = index.Claim{Round: r, Score: n(1_000_000), Paid: n(1), Cut: n(0), Pot: n(1), Block: 200 + r*10 + 70, RanIn: r + 7}
 	}
+	tt.FeePots[nodeAt] = map[uint64]*big.Int{}
+	for r := uint64(1); r <= now; r++ {
+		tt.FeePots[nodeAt][r] = n(250)
+	}
 	e.cycle(context.Background())
 	h := handler(e)
 	// count is the length of each list a document holds by round, and the
@@ -386,10 +391,39 @@ func TestRoundsListsAWindow(t *testing.T) {
 			}
 		}
 	}
+	// A node's fee pots, a list by round inside fee_share, are windowed
+	// as its other lists are, on its JSON and on its page.
+	pots := func(path string) (int, uint64, uint64) {
+		l := getJSON(t, h, path)["fee_share"].(map[string]any)["pots"].([]any)
+		if len(l) == 0 {
+			return 0, 0, 0
+		}
+		return len(l), num(l[0], "round"), num(l[len(l)-1], "round")
+	}
+	if k, a, b := pots(nodePath); k != 24 || a != now-23 || b != now {
+		t.Errorf("a node's fee pots, by default: %d rounds, %d to %d", k, a, b)
+	}
+	if k, a, b := pots(nodePath + "?from=1&to=240"); k != 240 || a != 1 || b != 240 {
+		t.Errorf("a node's fee pots, 1 to 240: %d rounds, %d to %d", k, a, b)
+	}
+	page := get(t, h, "/orchestrators/"+nodeAt.Hex())
+	held := page[strings.Index(page, "Holders' share of the fees"):strings.Index(page, "Fees by payer")]
+	if k := len(regexp.MustCompile(`<tr><td>\d+</td><td class="n">`).FindAllString(held, -1)); k != 24 {
+		t.Errorf("a node's page draws %d of its fee pots, not the newest 24", k)
+	}
+
+	// A payer's page keeps the fees table every page shares: its newest 30
+	// rounds (its JSON's window is 24), with the chart's 48.
+	page = get(t, h, "/apps/"+payerAt.Hex())
+	paid := page[strings.Index(page, "Fees per round"):strings.Index(page, "Nodes paid")]
+	if k := len(regexp.MustCompile(`<tr><td>\d+</td><td class="n">`).FindAllString(paid, -1)); k != 30 {
+		t.Errorf("a payer's page draws %d rounds of fees, not its newest 30", k)
+	}
+
 	if w := httpGet(h, "/rounds?from=1&to=241"); w.Code != 400 {
 		t.Errorf("the Rounds page of 241 rounds: %d", w.Code)
 	}
-	page := get(t, h, "/rounds?to=100")
+	page = get(t, h, "/rounds?to=100")
 	if !strings.Contains(page, `href="/rounds?to=76"`) || !strings.Contains(page, `href="/rounds?from=101"`) ||
 		strings.Count(page, `<tr class="link"><td><a href="/rounds/`) != 24 {
 		t.Errorf("the Rounds page of rounds 77 to 100 has not its 24 rows, older and newer links")

@@ -458,7 +458,8 @@ def explorer_span(path: str, keys: tuple[str, ...], now: int, port: int | None =
     """One of the explorer's documents with its lists by round, `keys`, of
     every round from 1 to `now`, asked for SPAN rounds at a time and
     joined; None while one part does not answer or the parts are of
-    different blocks."""
+    different blocks. A key "a.b" is list b of the object a, which may be
+    null."""
     doc = None
     for first in range(1, max(now, 1) + 1, SPAN):
         part = explorer_json(f"{path}?from={first}&to={min(first + SPAN - 1, max(now, 1))}", port)
@@ -468,7 +469,14 @@ def explorer_span(path: str, keys: tuple[str, ...], now: int, port: int | None =
             doc = part
             continue
         for k in keys:
-            doc[k] = None if doc[k] is None or part[k] is None else doc[k] + part[k]
+            *outer, k = k.split(".")
+            into, more = doc, part
+            for o in outer:
+                into, more = into[o], more[o]
+                if into is None or more is None:
+                    break
+            else:
+                into[k] = None if into[k] is None or more[k] is None else into[k] + more[k]
         doc["to"] = part["to"]
     return doc
 
@@ -495,7 +503,7 @@ def explorer_docs(block: int, port: int | None = None, seconds: float = 90) -> d
                 return None  # its line of rounds.jsonl is still being read
         for row in docs["/orchestrators.json"]["orchestrators"]:
             docs[f"/orchestrators/{row['address'].lower()}.json"] = explorer_span(
-                f"/orchestrators/{row['address']}.json", ("fees_by_round", "claims"), now, port)
+                f"/orchestrators/{row['address']}.json", ("fees_by_round", "claims", "fee_share.pots"), now, port)
         for row in docs["/apps.json"]["apps"]:
             docs[f"/apps/{row['address'].lower()}.json"] = explorer_span(f"/apps/{row['address']}.json", ("fees_by_round",), now, port)
         if any(d is None for d in docs.values()) or len({d["block"] for d in docs.values()}) != 1:
@@ -574,7 +582,10 @@ def check_list_pages(docs: dict[str, dict], when: str) -> None:
     check(f"explorer, {when}: each node's latest claim, its round, cut and pot, is its Claimed event's through block {block}",
           claims, {n: latest.get(n) for n in REGISTERED})
     grid = docs["/apps.json"]["grid"]
-    last = grid["last_round"]
+    # The last ended round is the chain's, at the explorer's block, and the
+    # nodes each payer paid are the logs': the grid's own label and columns
+    # are what is checked, never what the expected figures are made from.
+    last = current_round(block) - 1 or None
     want: dict[tuple[str, str], list[int]] = {}
     for lg in logs(C["Broker"], SETTLED, block):
         pair = (name("0x" + lg["topics"][3][-40:]), name("0x" + lg["topics"][2][-40:]))
@@ -582,15 +593,18 @@ def check_list_pages(docs: dict[str, dict], when: str) -> None:
         f = want.setdefault(pair, [0, 0])
         f[0] += gross
         f[1] += gross if int(lg["topics"][1], 16) == last else 0
-    nodes = [name(x["address"]) for x in grid["nodes"]]
+    paid = sorted({n for _, n in want})
     shown = {}
     for payer, row in zip(grid["payers"], grid["rows"]):
-        for node, cell in zip(nodes, row["cells"]):
-            shown[(name(payer["address"]), node)] = [int(cell["all_time_fees_usdc_micro"]), int(cell["last_round_fees_usdc_micro"] or 0)]
-    check(f"explorer, {when}: the payer-by-node grid, {grid['other_payers']} other payers and {grid['other_nodes']} other nodes, "
-          f"each cell of P and P2 the sum of the pair's FeeSettled, all-time and in round {last}, through block {block}",
-          ({k: v for k, v in shown.items() if k[0] in ("P", "P2")}, grid["other_payers"], grid["other_nodes"]),
-          ({(p, n): want.get((p, n), [0, 0]) for p in ("P", "P2") for n in nodes}, 0, 0))
+        for cell in row["cells"]:
+            if cell["node"] is not None:
+                shown[(name(payer["address"]), name(cell["node"]))] = [
+                    int(cell["all_time_fees_usdc_micro"]), int(cell["last_round_fees_usdc_micro"] or 0)]
+    check(f"explorer, {when}: the payer-by-node grid, of last ended round {last} and the nodes paid ({', '.join(paid)}), "
+          f"each cell of P and P2 the sum of the pair's FeeSettled, all-time and in that round, through block {block}",
+          (grid["last_round"], sorted(name(x["address"]) for x in grid["nodes"]),
+           {k: v for k, v in shown.items() if k[0] in ("P", "P2")}, grid["other_payers"], grid["other_nodes"]),
+          (last, paid, {(p, n): want.get((p, n), [0, 0]) for p in ("P", "P2") for n in paid}, 0, 0))
     say(f"  the payer-by-node grid, round {last}: " + "; ".join(
         f"{p}→{n} {money(v[0])} ({money(v[1])})" for (p, n), v in sorted(shown.items()) if v[0]))
 

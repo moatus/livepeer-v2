@@ -514,6 +514,11 @@ func windowed(doc *NodeDoc, from, to uint64) *NodeDoc {
 		rows := inWindow(*d, from, to, func(r ClaimRow) uint64 { return r.Round })
 		c.Claims = &rows
 	}
+	if d := doc.Fees; d != nil {
+		f := *d
+		f.Pots = inWindow(d.Pots, from, to, func(p FeePot) uint64 { return p.Round })
+		c.Fees = &f
+	}
 	return &c
 }
 

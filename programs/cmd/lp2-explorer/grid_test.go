@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+
+	"lp2core/programs/index"
 )
 
 // The paid-later grid across a reward-delay change: rounds up to 35 have
@@ -107,4 +110,55 @@ func TestTheGridTakesEachRoundsOwnDelay(t *testing.T) {
 func num(v any, key string) uint64 {
 	f, _ := v.(map[string]any)[key].(float64)
 	return uint64(f)
+}
+
+// A claim that paid a bought part (BoughtClaimed) beside its emission
+// (Claimed) shows each apart and the whole: Claimed paid 10 LPT (cut 1,
+// pot 9), BoughtClaimed 4 LPT (cut 0.5, pot 3.5), in all 14 LPT (cut 1.5,
+// pot 12.5). The JSON keeps the events' own figures.
+func TestTheLatestClaimShowsItsBoughtPartBesideItsEmission(t *testing.T) {
+	f := newFake()
+	f.round, f.head = 20, 400
+	f.logs = []types.Log{registered(nodeAt, 110)}
+	cfg := testConfig
+	cfg.node = nil
+	e := newTestExplorer(t, f, cfg)
+	e.cycle(context.Background())
+	lpt := func(tenths int64) *big.Int { return new(big.Int).Mul(n(tenths), n(1e17)) }
+	tt := e.ix.Totals()
+	tt.Claims[nodeAt] = map[uint64]index.Claim{
+		3: {Round: 3, Score: n(1_000_000), Paid: lpt(20), Cut: lpt(2), Pot: lpt(18), Block: 300, RanIn: 10},
+		5: {Round: 5, Score: n(1_000_000), Paid: lpt(100), Cut: lpt(10), Pot: lpt(90), Block: 320, RanIn: 12}}
+	tt.BoughtClaims[nodeAt] = map[uint64]index.BoughtClaim{5: {Paid: lpt(40), Cut: lpt(5), RanIn: 12}}
+	e.cycle(context.Background())
+	h := handler(e)
+
+	c := getJSON(t, h, nodePath)["latest_claim"].(map[string]any)
+	if got := fmt.Sprint([]any{c["round"], c["paid_wei"], c["cut_wei"], c["pot_wei"], c["bought_paid_wei"], c["bought_cut_wei"]}); got !=
+		fmt.Sprint([]any{5, lpt(100), lpt(10), lpt(90), lpt(40), lpt(5)}) {
+		t.Errorf("latest_claim is not the events' figures: %s", got)
+	}
+	page := get(t, h, "/orchestrators/"+nodeAt.Hex())
+	for _, want := range []string{
+		"<dt>Paid in all</dt><dd>14 LPT: the node's cut 1.5 LPT, the holders' pot 12.5 LPT</dd>",
+		"<dt>Emission (Claimed)</dt><dd>10 LPT: the node's cut 1 LPT, the holders' pot 9 LPT</dd>",
+		"<dt>Bought and not burned (BoughtClaimed)</dt><dd>4 LPT: the node's cut 0.5 LPT, the holders' pot 3.5 LPT</dd>",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the node's page has not %q:\n%s", want, page[strings.Index(page, "Its latest claim"):strings.Index(page, "Rewards are paid later")])
+		}
+	}
+	list := get(t, h, "/orchestrators")
+	for _, want := range []string{
+		"r5: node 1.5 · holders 12.5 · with bought 4",
+		"emission (Claimed) 10 LPT, cut 1 LPT, holders&#39; pot 9 LPT; and bought and not burned (BoughtClaimed) 4 LPT, cut 0.5 LPT, holders&#39; pot 3.5 LPT; in all 14 LPT, cut 1.5 LPT, holders&#39; pot 12.5 LPT",
+		`<span class="fill" style="width:10.71%"></span><span class="pot" style="width:89.29%"></span>`,
+	} {
+		if !strings.Contains(list, want) {
+			t.Errorf("the Orchestrators page's split has not %q:\n%s", want, list[strings.Index(list, "claimsplit"):][:min(700, len(list)-strings.Index(list, "claimsplit"))])
+		}
+	}
+	if strings.Contains(page+list, "of it bought") {
+		t.Errorf("a page still says the bought part is of the emission")
+	}
 }

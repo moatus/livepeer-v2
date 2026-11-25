@@ -118,25 +118,46 @@ func (f frame) RowMark(c *RowComputed) string {
 // Below says whether a score is read and under 1.
 func (f frame) Below(n *Int) bool { return n != nil && n.big().Cmp(million) < 0 }
 
+// ClaimWhole is all a claim paid: its emission (Claimed: paid, cut, pot)
+// and its part of what was bought and not burned (BoughtClaimed: paid,
+// cut), which is paid beside the emission into the same cut and the same
+// pot (R-28); BoughtPot is the bought part's pot, null with no bought part.
+type ClaimWhole struct{ Paid, Cut, Pot, BoughtPot *Int }
+
+// Whole is the whole of a claim, its emission and its bought part
+// together.
+func (c *LatestClaim) Whole() ClaimWhole {
+	if c.BoughtPaid == nil {
+		return ClaimWhole{Paid: c.Paid, Cut: c.Cut, Pot: c.Pot}
+	}
+	pot := new(big.Int).Sub(c.BoughtPaid.big(), c.BoughtCut.big())
+	return ClaimWhole{Paid: newInt(new(big.Int).Add(c.Paid.big(), c.BoughtPaid.big())),
+		Cut: newInt(new(big.Int).Add(c.Cut.big(), c.BoughtCut.big())),
+		Pot: newInt(new(big.Int).Add(c.Pot.big(), pot)), BoughtPot: newInt(pot)}
+}
+
 // Split is a node's latest claim drawn as one bar, the node's cut and its
-// holders' pot, with its round and figures; the bought part it paid, part
-// of both, is named after them.
+// holders' pot, each the whole of the claim; its title names the emission
+// and the bought part apart.
 func (f frame) Split(c *LatestClaim) template.HTML {
 	if c == nil {
 		return `<span class="dim">none yet</span>`
 	}
-	paid := c.Paid.big()
+	w := c.Whole()
+	paid := w.Paid.big()
 	width := func(n *Int) string { return fmt.Sprintf("%.2f%%", 100*share(n.big(), paid)) }
 	short := func(n *Int) string { v, _ := roundUnits(n.big(), 18, 2); return v }
-	title := fmt.Sprintf("round %d, claimed in round %d at score %s: cut %s LPT, holders' pot %s LPT", c.Round, c.InRound,
-		f.Score(c.Score), units(c.Cut.big(), 18), units(c.Pot.big(), 18))
-	text := fmt.Sprintf("r%d: node %s · holders %s", c.Round, short(c.Cut), short(c.Pot))
-	if c.BoughtPaid != nil {
-		title += fmt.Sprintf("; of it bought and not burned %s LPT, cut %s LPT", units(c.BoughtPaid.big(), 18), units(c.BoughtCut.big(), 18))
-		text += " · bought " + short(c.BoughtPaid)
+	title := fmt.Sprintf("round %d, claimed in round %d at score %s: emission (Claimed) %s LPT, cut %s LPT, holders' pot %s LPT",
+		c.Round, c.InRound, f.Score(c.Score), units(c.Paid.big(), 18), units(c.Cut.big(), 18), units(c.Pot.big(), 18))
+	text := fmt.Sprintf("r%d: node %s · holders %s", c.Round, short(w.Cut), short(w.Pot))
+	if w.BoughtPot != nil {
+		title += fmt.Sprintf("; and bought and not burned (BoughtClaimed) %s LPT, cut %s LPT, holders' pot %s LPT; in all %s LPT, cut %s LPT, holders' pot %s LPT",
+			units(c.BoughtPaid.big(), 18), units(c.BoughtCut.big(), 18), units(w.BoughtPot.big(), 18),
+			units(w.Paid.big(), 18), units(w.Cut.big(), 18), units(w.Pot.big(), 18))
+		text += " · with bought " + short(c.BoughtPaid)
 	}
 	return template.HTML(fmt.Sprintf(`<span class="claimsplit" title="%s"><span class="bar two"><span class="fill" style="width:%s"></span><span class="pot" style="width:%s"></span></span><span class="cs">%s</span></span>`,
-		template.HTMLEscapeString(title), width(c.Cut), width(c.Pot), template.HTMLEscapeString(text)))
+		template.HTMLEscapeString(title), width(w.Cut), width(w.Pot), template.HTMLEscapeString(text)))
 }
 
 // Whole is a whole number, or Missing.

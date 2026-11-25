@@ -339,7 +339,12 @@ def explorer_figures(first_block: int, calc: dict) -> None:
     block = c.block_number()
     by_address = {a.lower(): n for n, a in ADDR.items()}
     for node in ("N", "Z"):
-        doc = rewards.explorer_at(f"/orchestrators/{ADDR[node]}.json", block)["fee_share"]
+        path = f"/orchestrators/{ADDR[node]}.json"
+        now = rewards.explorer_at(path, block)["testnet"]["round"]
+        got: list = []
+        rewards.wait(f"lp2-explorer's {path}, its fee pots of every round, at one block",
+                     lambda: bool(got.append(rewards.explorer_span(path, ("fee_share.pots",), now)) or got[-1]), 90)
+        doc = got[-1]["fee_share"]
         pots = {str(p["round"]): str(p["pot_usdc_micro"]) for p in doc["pots"]}
         want_pots = {r: v[node] for r, v in calc["fee_pots_micro_usdc"].items() if v.get(node, "0") != "0"}
         held = {by_address[h["address"].lower()]: str(h["usdc_micro"]) for h in doc["withdrawn_by_holder"]}

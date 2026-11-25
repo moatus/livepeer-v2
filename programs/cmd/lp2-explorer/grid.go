@@ -26,12 +26,13 @@ const (
 // each of the first gridRows registered nodes by stake now (rows, in any
 // order), the rest counted. Each cell is the node's recent round as its
 // page has it (Node.Rounds): its state from the delay in force for that
-// round. Nil while round now's delay is not read.
+// round. Each node's row is returned too, by address, for its own page.
+// Nil while round now's delay is not read.
 func paidLater(now uint64, delay func(uint64) *big.Int, rows []NodeRow, docs map[common.Address]*NodeDoc,
-	claims map[common.Address]map[uint64]index.Claim) *Grid {
+	claims map[common.Address]map[uint64]index.Claim) (*Grid, map[common.Address]GridRow) {
 	d := delay(now)
 	if d == nil {
-		return nil
+		return nil, nil
 	}
 	count := uint64(gridMax)
 	if d.IsUint64() && d.Uint64()+gridAfter < gridMax {
@@ -56,8 +57,10 @@ func paidLater(now uint64, delay func(uint64) *big.Int, rows []NodeRow, docs map
 		}
 		return x.Address.Cmp(y.Address)
 	})
+	built := map[common.Address]GridRow{}
 	for i, r := range ordered {
 		row := gridRow(r.Address, r.Stake, g.Columns, docs[r.Address], claims[r.Address])
+		built[r.Address] = row
 		if i < gridRows {
 			g.Nodes = append(g.Nodes, row)
 			continue
@@ -79,7 +82,7 @@ func paidLater(now uint64, delay func(uint64) *big.Int, rows []NodeRow, docs map
 		}
 		g.Others = append(g.Others, c)
 	}
-	return g
+	return g, built
 }
 
 // gridRow is node's row of the grid's columns, from its page's recent
