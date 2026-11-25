@@ -337,6 +337,12 @@ func (ix *Index) commit(events []Event, through uint64, hash common.Hash) error 
 // reset keeps only the file's first line, and everything derived goes:
 // the index reads again from the first block, by the same path as a start.
 func (ix *Index) reset() error {
+	// rounds.jsonl first: a kill between the two then leaves events.jsonl
+	// on the branch left, which the next start finds left and resets
+	// again, never an empty events.jsonl beside lines of that branch.
+	if err := ix.rounds.empty(ix.headerLine); err != nil {
+		return err
+	}
 	if err := ix.file.Truncate(ix.headerEnd); err != nil {
 		return err
 	}
@@ -348,7 +354,7 @@ func (ix *Index) reset() error {
 	}
 	ix.seen, ix.totals, ix.through, ix.resumed, ix.deployed = map[key]bool{}, newTotals(), nil, nil, nil
 	ix.rollbacks++
-	return ix.rounds.empty(ix.headerLine)
+	return nil
 }
 
 // Totals is the sums of every event committed. The caller does not

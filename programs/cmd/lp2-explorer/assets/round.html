@@ -24,7 +24,7 @@
 {{else}}<p class="empty">{{if $c}}{{if $c.Ceiling}}Drawn once the round's shares are minted{{else}}{{$.Missing}}{{end}}{{else}}{{$.Missing}}{{end}}</p>{{end}}</div></section>
 <section><div class="head"><h2>Its buy and its claims</h2><p>The round's buy of LPT (Bought), what it did not burn and where that went (BoughtCredited, R-28), and each node's claim of the round (Claimed, BoughtClaimed).</p></div>
 <div class="card"><dl class="facts">
-<dt>Bought</dt><dd>{{with $d.Buy}}{{$.LPT .LPTBought}} for {{$.USDC .USDCIn}}, {{$.LPT .Burned}} burned{{else}}none{{end}}</dd>
+<dt>Bought</dt><dd>{{with $d.Buy}}{{$.LPT .LPTBought}} for {{$.USDC .USDCIn}}, {{$.LPT .Burned}} burned{{else}}{{if $.BuyUnread}}{{$.Missing}}{{else}}none{{end}}{{end}}</dd>
 <dt>Not burned</dt><dd>{{with $d.Bought}}{{$.LPT .NotBurned}}: {{$.LPT .ToTreasury}} to the treasury, {{$.LPT .ToValidators}} to the validators, {{$.LPT .ToNodes}} to the nodes, of which {{$.LPT .NodesPaid}} paid and {{$.LPT .NodesBurned}} burned unpaid{{else}}none{{end}}</dd>
 <dt>Share mint</dt><dd>{{with $d.Shares}}{{$.LPT .Validators}} to the validators and {{$.LPT .Treasury}} to the treasury, in round {{.InRound}}{{else}}not yet{{end}}</dd>
 </dl>

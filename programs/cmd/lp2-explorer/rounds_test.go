@@ -40,7 +40,9 @@ func n2(v int64) *big.Int { return big.NewInt(v) }
 // round 5 only claims at score 0, also with no share mint: each is
 // unchecked, its figures shown and marked so, never matched. Round 6,
 // with a claim that agrees, and round 7, with a share mint that does, are
-// matched: the round that disagrees affects no other.
+// matched: the round that disagrees affects no other. Rounds 8 and 9, with
+// no claim, have a share mint 1 wei off, the validators' in 8 and the
+// treasury's in 9: each disagrees, on its page and on Network.
 func TestARoundThatDisagreesIsWithheldAndOneUnconstrainedIsUnchecked(t *testing.T) {
 	f := newFake()
 	third := common.HexToAddress("0xa4")
@@ -59,7 +61,12 @@ func TestARoundThatDisagreesIsWithheldAndOneUnconstrainedIsUnchecked(t *testing.
 		claimedLog(nodeAt, 5, 602, 0, "0"), claimedLog(third, 5, 603, 0, "0"),
 		claimedLog(nodeAt, 6, 604, 500_000, new(big.Int).Div(eligibleOf(t, 6, 3), n2(2)).String()))
 	c7, _ := ceiling(ints("0", "840", "1"), 7)
+	c8, _ := ceiling(ints("0", "840", "1"), 8)
+	c9, _ := ceiling(ints("0", "840", "1"), 9)
 	f.logs = append(f.logs, event(claimsAt, "RoundSharesMinted", 605, u(7), partOf(c7, n2(10_000)), partOf(c7, n2(50_000))),
+		// Round 8's validators are minted 1 wei over, round 9's treasury 1 wei under.
+		event(claimsAt, "RoundSharesMinted", 606, u(8), new(big.Int).Add(partOf(c8, n2(10_000)), n2(1)), partOf(c8, n2(50_000))),
+		event(claimsAt, "RoundSharesMinted", 607, u(9), partOf(c9, n2(10_000)), new(big.Int).Sub(partOf(c9, n2(50_000)), n2(1))),
 		started(11, 900), started(12, 990))
 	cfg := testConfig
 	cfg.node = nil
@@ -75,27 +82,33 @@ func TestARoundThatDisagreesIsWithheldAndOneUnconstrainedIsUnchecked(t *testing.
 		}
 		return doc, c["check"].(map[string]any)
 	}
-	doc, ch := check(3)
-	c := doc["computed"].(map[string]any)
-	if ch["state"] != checkDisagrees || c["ceiling_wei"] != nil || c["eligible_wei"] != nil || c["never_minted_wei"] != nil ||
-		!strings.Contains(fmt.Sprint(doc["unavailable"]), "round 3's computed figures: disagrees with the chain") {
-		t.Errorf("round 3: %v, ceiling %v, unavailable %v", ch, c["ceiling_wei"], doc["unavailable"])
-	}
-	for _, n := range doc["nodes"].([]any) {
-		if comp := n.(map[string]any)["computed"].(map[string]any); comp["eligible_wei"] != nil {
-			t.Errorf("round 3: a node's eligible reward is shown: %v", comp)
+	// Round 3 by a claim, rounds 8 and 9 by their share mint.
+	for _, r := range []uint64{3, 8, 9} {
+		doc, ch := check(r)
+		c := doc["computed"].(map[string]any)
+		if ch["state"] != checkDisagrees || c["ceiling_wei"] != nil || c["eligible_wei"] != nil || c["never_minted_wei"] != nil ||
+			!strings.Contains(fmt.Sprint(doc["unavailable"]), fmt.Sprintf("round %d's computed figures: disagrees with the chain", r)) {
+			t.Errorf("round %d: %v, ceiling %v, unavailable %v", r, ch, c["ceiling_wei"], doc["unavailable"])
+		}
+		for _, n := range doc["nodes"].([]any) {
+			if comp := n.(map[string]any)["computed"].(map[string]any); comp["eligible_wei"] != nil {
+				t.Errorf("round %d: a node's eligible reward is shown: %v", r, comp)
+			}
+		}
+		page := get(t, h, fmt.Sprintf("/rounds/%d", r))
+		if !strings.Contains(page, `role="alert"`) || !strings.Contains(page, "disagrees with the chain") || strings.Contains(page, `class="computed`) {
+			t.Errorf("round %d's page has no banner, or shows a computed figure", r)
 		}
 	}
-	page := get(t, h, "/rounds/3")
-	if !strings.Contains(page, `role="alert"`) || !strings.Contains(page, "disagrees with the chain") || strings.Contains(page, `class="computed`) {
-		t.Errorf("round 3's page has no banner, or shows a computed figure")
-	}
 	net := getJSON(t, h, "/network.json")["computed_check"].(map[string]any)
-	if fmt.Sprint(net["disagreeing_rounds"]) != "[3]" || net["matched"] != 2.0 || net["unchecked"] != 8.0 {
+	if fmt.Sprint(net["disagreeing_rounds"]) != "[3 8 9]" || net["matched"] != 2.0 || net["unchecked"] != 6.0 {
 		t.Errorf("network's computed_check: %v", net)
 	}
-	if page := get(t, h, "/network"); !strings.Contains(page, `role="alert"`) || !strings.Contains(page, `<a href="/rounds/3">round 3</a>`) {
-		t.Errorf("Network's page does not name round 3 in a banner")
+	page := get(t, h, "/network")
+	for _, r := range []uint64{3, 8, 9} {
+		if !strings.Contains(page, `role="alert"`) || !strings.Contains(page, fmt.Sprintf(`<a href="/rounds/%d">round %d</a>`, r, r)) {
+			t.Errorf("Network's page does not name round %d in a banner", r)
+		}
 	}
 	for _, r := range []uint64{4, 5} {
 		doc, ch := check(r)
@@ -118,9 +131,8 @@ func TestARoundThatDisagreesIsWithheldAndOneUnconstrainedIsUnchecked(t *testing.
 	}
 }
 
-// counting is a fake chain that counts each view a line of rounds.jsonl
-// holds, by round: stakeAt, totalStakeAt, and valuesAt of the groups the
-// line holds.
+// counting is a fake chain that counts each view of a round, by round:
+// stakeAt, totalStakeAt, and valuesAt of any group.
 type counting struct {
 	*fakeChain
 	mu    sync.Mutex
@@ -147,11 +159,7 @@ func (c *counting) BatchCallContext(ctx context.Context, b []rpc.BatchElem) erro
 		case "totalStakeAt":
 			c.asked[args[0].(*big.Int).Uint64()]++
 		case "valuesAt":
-			for _, g := range index.LineGroups {
-				if args[0].(*big.Int).Int64() == g.Group {
-					c.asked[args[1].(*big.Int).Uint64()]++
-				}
-			}
+			c.asked[args[1].(*big.Int).Uint64()]++
 		}
 	}
 	c.mu.Unlock()
@@ -191,8 +199,9 @@ func lineRounds(t *testing.T, dir string) []uint64 {
 // newest first, from 24 × 106 request elements, after which each of those
 // rounds' pages serves its figures and the next cycle sends no further
 // view of them. Killed (its last line cut short) and started again, it
-// sends no stakeAt, totalStakeAt or valuesAt of a group a line holds for
-// any round already in the file, and its round pages are those of before.
+// sends no stakeAt, totalStakeAt or valuesAt of any group for any round
+// already in the file, round 660's buy executor in force included, and
+// its round pages are those of before.
 // At 100 nodes the scatter labels 8 dots and the budget bar has one
 // "others" segment; the round after the current one is a 404 with its
 // reason.
@@ -212,6 +221,8 @@ func TestRoundsAreReadOnceNewestFirst(t *testing.T) {
 			f.logs = append(f.logs, event(claimsAt, "RoundSharesMinted", 200+r*10+1, u(r-1), partOf(c, n2(10_000)), partOf(c, n2(50_000))))
 		}
 	}
+	const boughtIn = 660 // a buy, in a round whose line the second cycle writes
+	f.logs = append(f.logs, bought(executorAt, boughtIn, 200+boughtIn*10+5, 1))
 	f.head = 200 + now*10 + 9
 	cfg := testConfig
 	cfg.node = nil
@@ -280,6 +291,9 @@ func TestRoundsAreReadOnceNewestFirst(t *testing.T) {
 
 	// Killed: the last line written cut short, as a kill in its write leaves it.
 	held := lineRounds(t, dir)
+	if l, _ := e.ix.Line(boughtIn); l == nil || l.Values[index.ExecutorGroup.Name] == nil {
+		t.Errorf("round %d, with a buy, has no line holding its executor", boughtIn)
+	}
 	e.ix.Close()
 	path := filepath.Join(dir, index.RoundsFileName)
 	raw, _ := os.ReadFile(path)
@@ -301,4 +315,100 @@ func TestRoundsAreReadOnceNewestFirst(t *testing.T) {
 		}
 	}
 	t.Logf("%d lines before the kill, %d after one cycle more", len(held), len(lineRounds(t, dir)))
+}
+
+// A request holding the snapshot of one branch never reads a line of the
+// branch that replaced it: after a rollback the index has written round
+// 2's line again with another stake, and the round's page from the old
+// snapshot shows no stake of the new branch under the old block; the next
+// snapshot serves the new one.
+func TestARoundPageNeverPairsASnapshotWithAnotherBranchsLine(t *testing.T) {
+	f := newFake()
+	f.logs = deployment()
+	e := newTestExplorer(t, f, testConfig)
+	e.cycle(context.Background())
+	old := e.served()
+	stakes := func(d RoundDoc) []string {
+		var out []string
+		if d.TotalStake != nil {
+			out = append(out, "total "+d.TotalStake.big().String())
+		}
+		if d.Nodes != nil {
+			for _, n := range *d.Nodes {
+				if n.Stake != nil {
+					out = append(out, n.Stake.big().String())
+				}
+			}
+		}
+		return out
+	}
+	before, _, _ := e.roundOf(old, 2)
+	if got := fmt.Sprint(stakes(before)); got != "[total 9600000000000000000000 3200000000000000000000 3200000000000000000000]" {
+		t.Fatalf("round 2 before the rollback: %s", got)
+	}
+	f.fork, f.branch, f.head, f.stake = 120, 1, 1001, "123"
+	e.cycle(context.Background())
+	if e.ix.Rollbacks() != 1 {
+		t.Fatalf("no rollback")
+	}
+	for _, s := range stakes(mustRound(t, e, old, 2)) {
+		if strings.HasSuffix(s, " 123") || s == "123" {
+			t.Errorf("the old snapshot (block %d) serves round 2 with the new branch's stake: %v", old.snap.block, stakes(mustRound(t, e, old, 2)))
+			break
+		}
+	}
+	if got := fmt.Sprint(stakes(mustRound(t, e, e.served(), 2))); got != "[total 9600000000000000000000 123 123]" {
+		t.Errorf("the new snapshot serves round 2 with %s", got)
+	}
+}
+
+func mustRound(t *testing.T, e *explorer, v served, r uint64) RoundDoc {
+	t.Helper()
+	d, found, why := e.roundOf(v, r)
+	if !found {
+		t.Fatalf("round %d: %s", r, why)
+	}
+	return d
+}
+
+// A figure not known is never drawn or written as a known one: in the
+// current round, whose stakes are not read, a node with fees has no dot
+// at a stake share of 0, and the plot says how many are not drawn; a buy
+// whose executor in force could not be read is unavailable, never "none".
+// A node registered by round 5 with no fees, no stake and no claim has its
+// row, eligible for 0.
+func TestARoundPageShowsWhatIsNotKnownAsUnavailable(t *testing.T) {
+	f := newFake()
+	idle := common.HexToAddress("0xa5")
+	f.logs = append(deployment(), settled(995, 12, nodeAt, 1_000_000, 500_000, 500_000))
+	f.logs = append([]types.Log{registered(idle, 105)}, f.logs...)
+	f.stakes = map[common.Address]string{idle: "0"}
+	f.executorFails = map[uint64]bool{11: true}
+	e := newTestExplorer(t, f, testConfig)
+	e.cycle(context.Background())
+	h := handler(e)
+
+	page := get(t, h, "/rounds/12")
+	if strings.Contains(page, `class="dot"`) || !strings.Contains(page, "not drawn: a share not read") {
+		t.Errorf("the current round draws a node whose stake share is not read")
+	}
+	page = get(t, h, "/rounds/11")
+	if !strings.Contains(page, "<dt>Bought</dt><dd>"+unavailable+"</dd>") {
+		i := strings.Index(page, "<dt>Bought</dt>")
+		t.Errorf("round 11's unread buy is not unavailable: %.80s", page[max(i, 0):])
+	}
+	if page := get(t, h, "/rounds/10"); !strings.Contains(page, "<dt>Bought</dt><dd>none</dd>") {
+		t.Errorf("round 10, with no buy, does not say none")
+	}
+
+	doc := getJSON(t, h, "/rounds/5.json")
+	var row map[string]any
+	for _, n := range doc["nodes"].([]any) {
+		if strings.EqualFold(fmt.Sprint(n.(map[string]any)["address"]), idle.Hex()) {
+			row = n.(map[string]any)
+		}
+	}
+	if row == nil || row["fees_usdc_micro"] != "0" || row["stake_wei"] != "0" || row["computed"].(map[string]any)["eligible_wei"] != "0" {
+		t.Errorf("round 5's row of a node registered with nothing: %v", row)
+	}
 }

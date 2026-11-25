@@ -75,9 +75,10 @@ type fakeChain struct {
 	// claimedOnly is a round each node's entitlement says is claimed, with
 	// no Claimed event among the logs.
 	claimedOnly map[common.Address]uint64
-	stake       string           // every stakeAt
-	burn        int64            // the burn share of every round, R-25's group 8
-	members     []common.Address // membersAt; nil: the one validator
+	stake       string                    // every stakeAt
+	stakes      map[common.Address]string // a node's stakeAt, when not stake
+	burn        int64                     // the burn share of every round, R-25's group 8
+	members     []common.Address          // membersAt; nil: the one validator
 	// Blocks from fork on have hashes salted by branch: a new branch is a
 	// reorganisation from fork.
 	fork, branch uint64
@@ -224,6 +225,9 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 		}
 	case to == ledgerAt && m.Name == "stakeAt":
 		out = []any{wei(f.stake)}
+		if st, ok := f.stakes[args[0].(common.Address)]; ok {
+			out = []any{wei(st)}
+		}
 	case to == ledgerAt && m.Name == "totalStakeAt":
 		out = []any{wei("9600000000000000000000")}
 	case to == ledgerAt && m.Name == "cutAt":

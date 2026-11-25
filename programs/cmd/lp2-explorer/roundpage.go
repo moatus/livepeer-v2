@@ -16,10 +16,13 @@ const drawn = 8
 // roundPage is the round page's own figures, besides the frame.
 type roundPage struct {
 	frame
-	Doc    RoundDoc
-	Read   bool
-	Budget []budgetSeg
-	Claims []RoundNode
+	Doc  RoundDoc
+	Read bool
+	// BuyUnread is a buy of the round whose executor in force was not
+	// read: unknown, never "none".
+	BuyUnread bool
+	Budget    []budgetSeg
+	Claims    []RoundNode
 }
 
 // budgetSeg is one part of where a round's ceiling went.
@@ -135,17 +138,24 @@ func budget(d RoundDoc) []budgetSeg {
 // server: across, its share of the round's stake; up, its share of the
 // fees; the diagonal where the two are equal. A node above it is capped by
 // its stake, below by its fees. The first drawn nodes are labelled; every
-// dot's title gives its figures.
-func scatter(nodes []RoundNode) template.HTML {
-	if len(nodes) == 0 {
-		return ""
-	}
-	ppm := func(n *Int) float64 {
-		if n == nil {
-			return 0
+// dot's title gives its figures. A node with a share not known (not read,
+// or of a total of 0) has no dot: a note under the plot counts them.
+func scatter(all []RoundNode) template.HTML {
+	var nodes []RoundNode
+	for _, n := range all {
+		if n.FeeShare != nil && n.StakeShare != nil {
+			nodes = append(nodes, n)
 		}
-		return share(n.big(), million)
 	}
+	note := ""
+	if k := len(all) - len(nodes); k > 0 {
+		note = fmt.Sprintf(`<p class="empty">%d node%s not drawn: a share not read, or of a round with no fees or no stake</p>`,
+			k, map[bool]string{true: "", false: "s"}[k == 1])
+	}
+	if len(nodes) == 0 {
+		return template.HTML(note)
+	}
+	ppm := func(n *Int) float64 { return share(n.big(), million) }
 	top := 0.1
 	for _, n := range nodes {
 		top = max(top, ppm(n.FeeShare), ppm(n.StakeShare))
@@ -178,6 +188,7 @@ func scatter(nodes []RoundNode) template.HTML {
 		b.WriteString(`</g>`)
 	}
 	b.WriteString(`</svg>`)
+	b.WriteString(note)
 	return template.HTML(b.String())
 }
 
@@ -199,6 +210,11 @@ func (e *explorer) roundPage(w http.ResponseWriter, round uint64) {
 	}
 	f.Head = doc.Head
 	p := roundPage{frame: f, Doc: doc, Read: v.snap != nil, Budget: budget(doc)}
+	if v.snap != nil {
+		if facts := v.snap.rounds[round]; facts != nil {
+			p.BuyUnread = facts.unread
+		}
+	}
 	if doc.Nodes != nil {
 		for _, n := range *doc.Nodes {
 			if n.Claim != nil {

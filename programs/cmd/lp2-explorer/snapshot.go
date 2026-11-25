@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 
@@ -37,6 +38,11 @@ type snapshot struct {
 	apps          []AppRow
 	payers        map[common.Address]*AppDoc
 	rounds        map[uint64]*roundFacts // what each round's events give
+	// registered is the round each node registered in; linesGen the
+	// generation of rounds.jsonl the snapshot was read with, whose lines
+	// alone are of its branch.
+	registered map[common.Address]uint64
+	linesGen   uint64
 }
 
 // errLeft is a snapshot whose block left the chain while it was read: it
@@ -165,6 +171,15 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 			v := &view{what: fmt.Sprintf("round %d's buyback executor", b.Round), to: e.cfg.params, method: "valuesAt",
 				args: []any{big.NewInt(groupExecutor), new(big.Int).SetUint64(b.Round)}, keep: always}
 			inForce[b.Round] = v
+			if _, ok := e.kept[v.key()]; !ok && b.Round < now {
+				// An ended round's line holds it, when the round had a buy
+				// as it was read: kept from there, never read again.
+				if l, err := e.ix.Line(b.Round); err == nil && l != nil {
+					if x, ok := l.Values[index.ExecutorGroup.Name]; ok {
+						e.kept[v.key()] = []any{x}
+					}
+				}
+			}
 			vs = append(vs, v)
 		}
 	}
@@ -341,6 +356,7 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	slices.SortFunc(fees, func(a, b RoundFlow) int { return int(a.Round) - int(b.Round) })
 	s.fees, s.buys, s.unread = fees, buys, unread
 	s.rounds = factsOf(t, buys, unread)
+	s.registered, s.linesGen = maps.Clone(t.Registered), e.ix.LinesGeneration()
 	net.ComputedCheck = e.computedCheck(now, s.rounds)
 	net.TotalFees = feesOf(t, now, nil)
 	economy(net, t, buys, unread, now, r.first(burnNow), burnLast, r)

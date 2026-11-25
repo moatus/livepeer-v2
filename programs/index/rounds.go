@@ -8,6 +8,7 @@ import (
 	"io"
 	"math/big"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -22,7 +23,7 @@ import (
 //	 "total_stake_wei":"…","stake_wei":{"0x…":"…"}}
 //
 // Each values entry is valuesAt(group, round) of R-25's groups 1, 2, 3, 4
-// and 8; stake_wei lists every node with stake at the start of the round,
+// and 8, and of group 10 as "executor" for a round with a buy; stake_wei lists every node with stake at the start of the round,
 // and the others had none. Neither can change once the round has started
 // (a value counts from 7 rounds after its announcement, and stake from the
 // round after a bond). The file is derived and disposable like
@@ -32,16 +33,24 @@ import (
 // so is every line from the first that cannot be read.
 const RoundsFileName = "rounds.jsonl"
 
-// LineGroups are R-25's groups a line holds, by the name it gives them.
-var LineGroups = []struct {
+// LineGroup is one of R-25's groups a line holds, by the name it gives it.
+type LineGroup struct {
 	Name  string
 	Group int64
-}{{"fee", 1}, {"emission", 2}, {"schedule", 3}, {"reward_delay", 4}, {"buyback_cuts", 8}}
+}
+
+// LineGroups are the groups every line holds.
+var LineGroups = []LineGroup{{"fee", 1}, {"emission", 2}, {"schedule", 3}, {"reward_delay", 4}, {"buyback_cuts", 8}}
+
+// ExecutorGroup is the buyback executor in force, R-25's group 10, which a
+// line holds only for a round with a buy when it was read: the round page
+// counts a buy only if its executor is the one in force for its round.
+var ExecutorGroup = LineGroup{"executor", 10}
 
 // RoundLine is one line of rounds.jsonl.
 type RoundLine struct {
 	Round      uint64
-	Values     map[string][]*big.Int // by LineGroups' names
+	Values     map[string][]*big.Int // by LineGroups' names, and ExecutorGroup's when held
 	TotalStake *big.Int
 	Stake      map[common.Address]*big.Int // the nodes with stake above 0
 }
@@ -63,6 +72,13 @@ func (l RoundLine) MarshalJSON() ([]byte, error) {
 		}
 		out.Values[g.Name] = vs
 	}
+	if ex, ok := l.Values[ExecutorGroup.Name]; ok {
+		vs := make([]string, len(ex))
+		for i, v := range ex {
+			vs[i] = v.String()
+		}
+		out.Values[ExecutorGroup.Name] = vs
+	}
 	for a, s := range l.Stake {
 		out.Stake[a.Hex()] = s.String()
 	}
@@ -81,9 +97,9 @@ func (l *RoundLine) UnmarshalJSON(raw []byte) error {
 	}
 	num := func(s string) (*big.Int, error) { return number(json.RawMessage(fmt.Sprintf("%q", s))) }
 	out := RoundLine{Round: *in.Round, Values: map[string][]*big.Int{}, Stake: map[common.Address]*big.Int{}}
-	for _, g := range LineGroups {
+	for _, g := range append(slices.Clone(LineGroups), ExecutorGroup) {
 		vs, ok := in.Values[g.Name]
-		if !ok {
+		if !ok && g != ExecutorGroup {
 			return fmt.Errorf("round %d's line has no %s", out.Round, g.Name)
 		}
 		for _, s := range vs {
@@ -92,6 +108,9 @@ func (l *RoundLine) UnmarshalJSON(raw []byte) error {
 				return fmt.Errorf("round %d's %s: %w", out.Round, g.Name, err)
 			}
 			out.Values[g.Name] = append(out.Values[g.Name], v)
+		}
+		if ok && out.Values[g.Name] == nil {
+			out.Values[g.Name] = []*big.Int{}
 		}
 	}
 	var err error
@@ -111,12 +130,15 @@ func (l *RoundLine) UnmarshalJSON(raw []byte) error {
 }
 
 // rounds is rounds.jsonl and where each line is in it. The explorer's loop
-// writes it and its requests read it, so it holds its own lock.
+// writes it and its requests read it, so it holds its own lock. gen counts
+// the times it was emptied: a reader holding what it read of one branch
+// asks for a line of that generation, never of the branch that replaced it.
 type rounds struct {
 	mu   sync.RWMutex
 	file *os.File
 	at   map[uint64][2]int64 // each round's line: its offset and length
 	end  int64
+	gen  uint64
 }
 
 func openRounds(path string) (*rounds, error) {
@@ -176,6 +198,7 @@ func (r *rounds) empty(first []byte) error {
 
 func (r *rounds) emptyLocked(first []byte) error {
 	r.at, r.end = map[uint64][2]int64{}, 0
+	r.gen++
 	if err := r.file.Truncate(0); err != nil {
 		return err
 	}
@@ -200,21 +223,29 @@ func (ix *Index) HasLine(round uint64) bool {
 	return ok
 }
 
-// Lines is how many rounds have a line.
-func (ix *Index) Lines() int {
+// LinesGeneration is the file's generation: it changes each time the file
+// is emptied (a rollback, a rebuild).
+func (ix *Index) LinesGeneration() uint64 {
 	r := ix.rounds
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return len(r.at)
+	return r.gen
 }
 
 // Line reads round's line from the file: nil when it has none.
 func (ix *Index) Line(round uint64) (*RoundLine, error) {
+	return ix.LineOf(round, ix.LinesGeneration())
+}
+
+// LineOf reads round's line as the file held it in generation gen: nil
+// when it has none, or when the file has been emptied since, so a line of
+// another branch is never paired with what was read of this one.
+func (ix *Index) LineOf(round, gen uint64) (*RoundLine, error) {
 	r := ix.rounds
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	at, ok := r.at[round]
-	if !ok {
+	if !ok || r.gen != gen {
 		return nil, nil
 	}
 	buf := make([]byte, at[1])

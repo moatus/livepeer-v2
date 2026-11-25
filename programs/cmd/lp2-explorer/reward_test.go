@@ -181,7 +181,7 @@ func TestComputedFiguresAreTheSharedExamples(t *testing.T) {
 				nodes = append(nodes, exampleNode{name: n.Node, fees: n.Fees, stake: n.Stake, score: wei(n.Score), paid: wei(paid[n.Node])})
 			}
 			line, f, addr := exampleRound(params, round, deployment, nodes, &[2]*big.Int{wei(c.Expected.Validators), wei(c.Expected.Treasury)})
-			doc, _ := roundDoc(round, round+8, line, nil, f)
+			doc, _ := roundDoc(round, round+8, line, nil, f, nil)
 			comp := doc.Computed
 			if comp == nil || comp.Check.State != checkMatched || comp.Check.ClaimsCompared != len(nodes) {
 				t.Errorf("%s: the chain's payments are not the explorer's: %+v", c.ID, comp)
@@ -273,7 +273,7 @@ func boughtSplitRound(t *testing.T, params map[string]string) int {
 	}
 	sh := c.Expected.Shares["8"]
 	line, f, _ := exampleRound(params, 8, schedule, nodes, &[2]*big.Int{wei(sh.Validators), wei(sh.Treasury)})
-	doc, _ := roundDoc(8, 16, line, nil, f)
+	doc, _ := roundDoc(8, 16, line, nil, f, nil)
 	if doc.Computed == nil || doc.Computed.Check.State != checkMatched || !doc.Computed.Check.SharesCompared {
 		t.Errorf("ledger-bought-split round 8: the share mint does not agree: %+v", doc.Computed)
 		return 0

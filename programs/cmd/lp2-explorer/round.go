@@ -75,9 +75,10 @@ func factsOf(t *index.Totals, buys []Buy, unread map[uint64]bool) map[uint64]*ro
 }
 
 // roundDoc is round's document in round now from its line of rounds.jsonl
-// (nil while not read, lineErr when it could not be) and its facts, with
-// the reason for each figure that is null. It names no account.
-func roundDoc(round, now uint64, line *index.RoundLine, lineErr error, f *roundFacts) (RoundDoc, []string) {
+// (nil while not read, lineErr when it could not be), its facts and the
+// round each node registered in, with the reason for each figure that is
+// null. It names no account.
+func roundDoc(round, now uint64, line *index.RoundLine, lineErr error, f *roundFacts, registered map[common.Address]uint64) (RoundDoc, []string) {
 	if f == nil {
 		f = &roundFacts{}
 	}
@@ -133,13 +134,19 @@ func roundDoc(round, now uint64, line *index.RoundLine, lineErr error, f *roundF
 			ToNodes: newInt(c.Nodes), NodesPaid: newInt(paid), NodesBurned: newInt(burned)}
 	}
 
-	// Every node with fees, stake or a claim in the round.
+	// Every node registered by the round, and any other with fees, stake or
+	// a claim in it.
 	var addrs []common.Address
 	seen := map[common.Address]bool{}
 	note := func(a common.Address) {
 		if !seen[a] {
 			seen[a] = true
 			addrs = append(addrs, a)
+		}
+	}
+	for a, r := range registered {
+		if r <= round {
+			note(a)
 		}
 	}
 	for a := range f.fees {
@@ -328,7 +335,8 @@ func (e *explorer) lineBudget() int {
 // readLines reads the lines of rounds.jsonl not yet written, newest ended
 // round first, at the checkpoint (hash): each round's values of R-25's
 // groups 1, 2, 3, 4 and 8, its total stake and every node's stake, nodes +
-// 6 request elements a round, until the cycle's budget is spent. A round
+// 6 request elements a round, and for a round with a buy its executor in
+// force (group 10), one more, until the cycle's budget is spent. A round
 // has ended once the index has read the next one's start, so its nodes
 // and fees are known.
 func (e *explorer) readLines(ctx context.Context, hash common.Hash) error {
@@ -338,10 +346,18 @@ func (e *explorer) readLines(ctx context.Context, hash common.Hash) error {
 	}
 	nodes := slices.Clone(t.Nodes)
 	cost := len(nodes) + 1 + len(index.LineGroups)
+	bought := map[uint64]bool{}
+	for _, b := range t.Buys {
+		bought[b.Round] = true
+	}
 	used, wrote := 0, 0
 	for r := t.Now - 1; r >= 1; r-- {
 		if e.ix.HasLine(r) {
 			continue
+		}
+		cost := cost
+		if bought[r] {
+			cost++ // its executor in force, R-25's group 10
 		}
 		if wrote > 0 && used+cost > e.lineBudget() {
 			return nil
@@ -354,6 +370,12 @@ func (e *explorer) readLines(ctx context.Context, hash common.Hash) error {
 				args: []any{big.NewInt(g.Group), rn}}
 			vs = append(vs, groups[i])
 		}
+		var executor *view
+		if bought[r] {
+			executor = &view{what: fmt.Sprintf("round %d's buyback executor", r), to: e.cfg.params, method: "valuesAt",
+				args: []any{big.NewInt(index.ExecutorGroup.Group), rn}}
+			vs = append(vs, executor)
+		}
 		totalStake := &view{what: fmt.Sprintf("round %d's total stake", r), to: e.cfg.ledger, method: "totalStakeAt", args: []any{rn}}
 		vs = append(vs, totalStake)
 		stakes := make([]*view, len(nodes))
@@ -363,7 +385,7 @@ func (e *explorer) readLines(ctx context.Context, hash common.Hash) error {
 		}
 		e.call(ctx, at(hash), vs...)
 		for _, v := range vs {
-			if v.err != nil {
+			if v.err != nil && v != executor {
 				return fmt.Errorf("%s: %w", v.what, v.err)
 			}
 		}
@@ -371,6 +393,12 @@ func (e *explorer) readLines(ctx context.Context, hash common.Hash) error {
 			Stake: map[common.Address]*big.Int{}}
 		for i, g := range index.LineGroups {
 			line.Values[g.Name] = groups[i].out[0].([]*big.Int)
+		}
+		// An executor not read leaves the line without it, for the
+		// snapshot to read as it reads any round's: the rest of the line,
+		// and the rounds after it, do not wait on it.
+		if executor != nil && executor.err == nil {
+			line.Values[index.ExecutorGroup.Name] = executor.out[0].([]*big.Int)
 		}
 		for i, n := range nodes {
 			if s := stakes[i].out[0].(*big.Int); s.Sign() > 0 {
@@ -426,7 +454,7 @@ func (e *explorer) computedCheck(now uint64, facts map[uint64]*roundFacts) *Comp
 				out.CatchingUp++
 				continue
 			}
-			doc, _ := roundDoc(r, now, line, nil, f)
+			doc, _ := roundDoc(r, now, line, nil, f, e.ix.Totals().Registered)
 			state := ""
 			if doc.Computed != nil {
 				state = doc.Computed.Check.State
@@ -460,9 +488,11 @@ func (e *explorer) roundOf(v served, round uint64) (doc RoundDoc, found bool, re
 	var line *index.RoundLine
 	var err error
 	if round < now {
-		line, err = e.ix.Line(round)
+		// Only a line of the snapshot's branch: after a rollback the file
+		// holds the replacement's, which waits for the next snapshot.
+		line, err = e.ix.LineOf(round, v.snap.linesGen)
 	}
-	d, why := roundDoc(round, now, line, err, v.snap.rounds[round])
+	d, why := roundDoc(round, now, line, err, v.snap.rounds[round], v.snap.registered)
 	d.Head = v.Head
 	d.Unavailable = append(slices.Clone(v.Head.Unavailable), why...)
 	if d.Nodes != nil {
