@@ -664,12 +664,18 @@ class PublicFull(unittest.TestCase):
         # which the full system template stands beside and does not replace: what
         # the rewards path reads from a template is the same in it, and its
         # contracts are the rewards template's, each with its address, but
-        # Parameters and Upgrades, which that deployment predates.
+        # Parameters and Upgrades, which that deployment predates. The node
+        # commit is the one that run used, which the template has since moved
+        # past, so it is held to that run's commit and not the template's.
         dated = json.loads((ROOT / "deployments" / "public-arbitrum-sepolia-2026-11-21.json").read_text())
         rewards = json.loads((ROOT / "deployments" / "public-arbitrum-sepolia.json").read_text())
         for key in ("node", "model", "price", "signer_limits", "lpt", "rulebook", "vectors", "chain"):
             with self.subTest(key=key):
-                self.assertEqual(dated[key], rewards[key])
+                if key == "node":
+                    self.assertEqual(dated["node"]["commit"], "e2b331958a5704016310153a7d33b7a634758f38")
+                    self.assertEqual({**dated["node"], "commit": rewards["node"]["commit"]}, rewards["node"])
+                else:
+                    self.assertEqual(dated[key], rewards[key])
         self.assertEqual([c["contract"] for c in dated["contracts"]],
                          [c["contract"] for c in rewards["contracts"] if c["contract"] not in ("Parameters", "Upgrades")])
         self.assertTrue(all(c["address"].startswith("0x") and len(c["address"]) == 42 for c in dated["contracts"]))
