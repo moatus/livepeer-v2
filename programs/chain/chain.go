@@ -385,15 +385,32 @@ func (s *Session) Bool(ctx context.Context, at common.Address, method string, ar
 
 // Send signs and sends a transaction, waits until it is mined and fails
 // unless it succeeded. A refusal is reported by its stable code.
+//
+// Its gas is the estimate and a fifth more. The estimate is made against
+// the pending state, and a transaction mined ahead of this one (another
+// sender's, or the round's start) can make it write a slot for the first
+// time, which the estimate did not pay for.
 func (s *Session) Send(ctx context.Context, at common.Address, method string, args ...any) (*types.Receipt, error) {
 	opts := *s.auth
 	opts.Context = ctx
+	refused := func(err error) error {
+		if c := RefusedCode(err); c != "" {
+			return fmt.Errorf("%s refused: %s", method, c)
+		}
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	data, err := parsedABI.Pack(method, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", method, err)
+	}
+	gas, err := s.Client.EstimateGas(ctx, ethereum.CallMsg{From: s.From, To: &at, Data: data})
+	if err != nil {
+		return nil, refused(err)
+	}
+	opts.GasLimit = gas + gas/5
 	tx, err := s.contract(at).Transact(&opts, method, args...)
 	if err != nil {
-		if c := RefusedCode(err); c != "" {
-			return nil, fmt.Errorf("%s refused: %s", method, c)
-		}
-		return nil, fmt.Errorf("%s: %w", method, err)
+		return nil, refused(err)
 	}
 	wait, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
