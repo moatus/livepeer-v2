@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import os
 import sys
@@ -182,14 +183,23 @@ def outcome_of(job, price: int) -> dict:
             f" {(failure.body or '').strip() if failure else ''}, payment signed {paid}"}
 
 
-class OnlyNode:
-    """Builder Core's selection policy: only the runners of the node the act names."""
+# The node the job being run names: one value for each job's task, so the jobs
+# one app sends at once each keep their own.
+NODE: contextvars.ContextVar[str | None] = contextvars.ContextVar("node", default=None)
 
-    def __init__(self):
-        self.url: str | None = None
+
+class OnlyNode:
+    """Builder Core's selection policy: only the runners of the node the job
+    being run names (NODE, set by on_node)."""
 
     def order(self, candidates, request):
-        return [r for r in candidates if r.orchestrator_url == self.url]
+        return [r for r in candidates if r.orchestrator_url == NODE.get()]
+
+
+async def on_node(url: str, run):
+    """Await run() with Builder Core held to the node at `url`, in this task only."""
+    NODE.set(url)
+    return await run()
 
 
 class LiveWorld:
@@ -584,11 +594,11 @@ Unit = "fixed"
     async def job(self, act: Job) -> dict:
         from livepeer_builder import JobRequest
         from livepeer_builder.errors import JobFailed
-        engine, actor, policy = self.engines[act.who]
-        policy.url = self.url(act.to)
+        engine, actor, _ = self.engines[act.who]
+        request = JobRequest(app=act.capability, path=RUNNERS[self.s.capabilities[act.capability]][1],
+                             payload={"name": act.who})
         try:
-            job = (await engine.jobs.run(actor, JobRequest(app=act.capability, path=RUNNERS[self.s.capabilities[act.capability]][1],
-                                                           payload={"name": act.who}))).job
+            job = (await on_node(self.url(act.to), lambda: engine.jobs.run(actor, request))).job
         except JobFailed as failed:
             job = failed.job
         return outcome_of(job, act.price_micro_usdc)

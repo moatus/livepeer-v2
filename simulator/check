@@ -6,6 +6,7 @@ Exit 0 passed, 1 failed, 2 could not run.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import dataclasses
 import json
@@ -259,6 +260,19 @@ def check_at_once(_: scenario.Scenario) -> None:
         got = live.outcome_of(dataclasses.make_dataclass("J", ["state", "failure", "attempts"])(
             job["state"], job["failure"], attempt(paid)), 250000)
         expect(f"live booking: {what}", (got["code"], got["booked_micro_usdc"]), want)
+    # One app's jobs at once each go to their own node: Builder Core asks the
+    # selection policy after the job has waited, as a paid call does.
+    runner = dataclasses.make_dataclass("R", ["orchestrator_url"])
+    candidates = [runner("http://a"), runner("http://b")]
+    policy = live.OnlyNode()
+
+    async def chosen():
+        await asyncio.sleep(0)
+        return [r.orchestrator_url for r in policy.order(candidates, None)]
+
+    async def both():
+        return await asyncio.gather(*(live.on_node(u, chosen) for u in ("http://a", "http://b", "http://a")))
+    expect("jobs at once keep their own node", asyncio.run(both()), [["http://a"], ["http://b"], ["http://a"]])
 
 
 def check_draws(s: scenario.Scenario) -> None:
