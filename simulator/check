@@ -68,6 +68,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 FORMATS = HERE / "formats"
+RUNS = ROOT / ".cache" / "simulator" / "runs"  # where run writes a record
 sys.path.insert(0, str(HERE))
 
 import fast  # noqa: E402
@@ -563,6 +564,37 @@ def check_fast(s: scenario.Scenario) -> None:
                (True, {"NOTHING_TO_PAY"}, {0}))
         expect("studio's settled", sum(v for line in rounds for v in line["apps"]["studio"]["settled"].values()),
                2000000 + sum(o.face_micro_usdc for o in s.orchestrators if o.name == "atlas"))
+        # Settings the fast world would otherwise ignore are refused through the
+        # command, before anything starts, so nothing is written.
+        moving = (FORMATS / "moving-stake.toml").read_text()
+        plain = moving.split("[deployment]")[0] + "[capabilities]" + moving.split("[capabilities]", 1)[1]
+        plain = plain.replace('strategy = "claim_due"', 'strategy = "hold"')
+        plain = plain.replace('strategy = "follow_fees"\nfee_rounds = 2', 'strategy = "hold"')
+        plain = plain.replace('strategy = "wander"\nchance_millionths = 250000', 'strategy = "hold"')
+        cases = (("a changed deployment value", moving.split("[capabilities]")[0] + "[capabilities]" + plain.split("[capabilities]", 1)[1]),
+                 ("a node that claims", plain.replace('strategy = "hold"', 'strategy = "claim_due"', 1)),
+                 ("a delegator that follows fees", plain.replace('name = "follower"\ncount = 8', 'name = "follower"\ncount = 8', 1)
+                  .replace('lpt = 200\nstrategy = "hold"', 'lpt = 200\nstrategy = "follow_fees"\nfee_rounds = 2', 1)),
+                 ("a delegator that wanders", plain.replace('strategy = "hold"\n                # moves', 'x')
+                  .replace('name = "wanderer"\ncount = 4\nlpt = 200\nstrategy = "hold"',
+                           'name = "wanderer"\ncount = 4\nlpt = 200\nstrategy = "wander"\nchance_millionths = 250000')))
+        for what, case in (("every setting held", plain), *cases):
+            scenario.parse(case)  # each reads: the refusal is the fast world's
+            path = tmp / "fast-case.toml"
+            path.write_text(case)
+            before = set(RUNS.iterdir()) if RUNS.exists() else set()
+            out = run_fast(path)
+            if out is None:
+                continue
+            made = (set(RUNS.iterdir()) if RUNS.exists() else set()) - before
+            for folder in made:
+                shutil.rmtree(folder)
+            if what == "every setting held":
+                expect("the moving-stake file with every setting held runs fast", out.returncode, 0)
+                continue
+            print(f"   {what}: {out.stdout.strip()}")
+            expect(f"run --fast refuses {what} before anything starts",
+                   (out.returncode, out.stdout.startswith(f"refused: {scenario.UNKNOWN_NAME}"), bool(made)), (1, True, False))
     hold = strategies.STRATEGIES["hold"]
     strategies.STRATEGIES["hold"] = lambda d, view, draw: ["bond"]
     try:

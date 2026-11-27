@@ -1,7 +1,8 @@
 """The round loop every way of running shares: the file's rounds, then the
 drain. In each round every app decides from what it sees and the world does
-its acts (strategies.py); the world's read of the round becomes its line of
-the record (record.py).
+its jobs; then every orchestrator and delegator decides from the round's
+view and the world does their acts on stake (strategies.py); the world's
+read of the round becomes its line of the record (record.py).
 """
 from __future__ import annotations
 
@@ -26,14 +27,26 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
             for act in strategies.decide(app, view, lambda purpose, a=app: s.draw(a.name, r, purpose)):
                 done = world.apply(act)
                 rec.act(record.job_line(r, act, done["outcome"], done["code"], done["booked_micro_usdc"]))
-        for d in s.delegators:
-            acts = strategies.delegate(d, world.view(d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
-            if acts:
-                raise NoDoor(f"{d.name} acts {acts[0]!r}: this way of running has no door for it yet")
+        decided = {o.name: strategies.operate(o, world.view(o.name), lambda purpose, n=o.name: s.draw(n, r, purpose))
+                   for o in s.orchestrators}
+        decided.update({d.name: strategies.delegate(d, world.view(d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
+                        for d in s.delegators})
+        if any(decided.values()):
+            if not hasattr(world, "apply_all"):
+                who, acts = next((w, a) for w, a in decided.items() if a)
+                raise NoDoor(f"{who} acts {acts[0]!r}: this way of running has no door for it yet")
+            done = world.apply_all(decided)
+            for who, acts in decided.items():
+                for act, came in zip(acts, done.get(who, [])):
+                    rec.act(record.stake_line(r, act, came["outcome"], came["code"], came["results"]))
         line = rec.round(r, world.end_round())
         if s.rounds <= QUIET_AFTER or r % (s.rounds // 10) == 0 or r == s.rounds:
             say(f"  round {r} (chain round {line['chain_round']}): {rec.jobs(r)} job(s),"
                 f" fees settled {line['fees_micro_usdc']:,} micro-USDC, carried {line['carried_micro_usdc']:,}")
+            if s.delegators or any(o.strategy != "hold" for o in s.orchestrators):
+                say(stake_summary(line, rec.by_round.get(r, []), getattr(world, "resent", [])))
+        if getattr(world, "resent", None):
+            world.resent.clear()
     drained = 0
     while rec.unsettled() and drained < record.DRAIN_ROUNDS:
         drained += 1
@@ -42,3 +55,26 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         say(f"  drain, round {r} (chain round {line['chain_round']}): fees settled {line['fees_micro_usdc']:,},"
             f" carried {line['carried_micro_usdc']:,}")
     return r
+
+
+def share(millionths: int | None) -> str:
+    return "n/a" if millionths is None else f"{millionths / 10**4:.2f}%"
+
+
+def stake_summary(line: dict, acts: list[dict], resent: list[str]) -> str:
+    """A round's stake and rewards in a few lines: each node's two shares and
+    mint, then what the round's acts on stake did."""
+    out = "    " + "; ".join(f"{n} fee share {share(o['fee_share_millionths'])}, stake share"
+                             f" {share(o['stake_share_millionths'])}, minted {int(o['minted_wei']) / 10**18:,.3f} LPT"
+                             for n, o in line["orchestrators"].items())
+    stake = [a for a in acts if a["act"] != "job"]
+    if stake:
+        moved = [a for a in stake if a["act"] == "transfer" and a["outcome"] == "succeeded"]
+        done = lambda act: sum(1 for a in stake if a["act"] == act and a["outcome"] == "succeeded")  # noqa: E731
+        refused = sorted({a["code"] for a in stake if a["outcome"] != "succeeded"})
+        out += (f"\n    {len(moved)} transfer(s), {sum(int(a['amount_wei']) for a in moved) / 10**18:,.0f} LPT;"
+                f" {done('claim')} claim(s); {done('withdraw-parts')} withdrawal(s) of parts;"
+                f" refused: {', '.join(refused) or 'none'}")
+    if resent:
+        out += f"\n    sent again after running out of gas: {len(resent)} act(s) ({'; '.join(resent)})"
+    return out

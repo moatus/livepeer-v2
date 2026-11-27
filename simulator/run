@@ -84,13 +84,14 @@ def fast(path: Path, s: scenario.Scenario) -> int:
            "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
                                       "advertised_micro_usdc": {x.capability: x.advertised_micro_usdc for x in o.offers}}
                              for o in s.orchestrators},
-           "strategies": {**{a.name: a.route for a in s.apps}, **{d.name: d.strategy for d in s.delegators}},
+           "strategies": {**{o.name: o.strategy for o in s.orchestrators}, **{a.name: a.route for a in s.apps},
+                          **{d.name: d.strategy for d in s.delegators}},
            "stand_ins": list(world_module.STAND_INS), "changed_parameters": [], "accounts": {},
            "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
            "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
     try:
         world = world_module.FastWorld(s)
-    except world_module.FastWorldError as error:
+    except (world_module.FastWorldError, scenario.ScenarioError) as error:
         say(f"refused: {error}")
         return 1
     rec = record.Record(folder, s, path.read_text(), run)
@@ -135,7 +136,8 @@ def live(path: Path, s: scenario.Scenario) -> int:
            "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
                                       "advertised_micro_usdc": {x.capability: x.advertised_micro_usdc for x in o.offers}}
                              for o in s.orchestrators},
-           "strategies": {**{a.name: a.route for a in s.apps}, **{d.name: d.strategy for d in s.delegators}},
+           "strategies": {**{o.name: o.strategy for o in s.orchestrators}, **{a.name: a.route for a in s.apps},
+                          **{d.name: d.strategy for d in s.delegators}},
            "stand_ins": [], "changed_parameters": [], "accounts": {},
            "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
            "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
@@ -152,6 +154,9 @@ def live(path: Path, s: scenario.Scenario) -> int:
     try:
         run.update({k: v for k, v in world.start().items() if k in run})
         rec.write_run()
+        for changed in run["changed_parameters"]:
+            say(f"  stand-in: {changed['name']} is {changed['value']}, not the rulebook's {changed['rulebook']},"
+                f" from chain round {changed['counts_from_chain_round']}")
         r = 1  # from here an early stop names the round it stopped in
         play.play(s, world, rec, say)
         r = 2  # after the rounds, an early stop names the last round played
@@ -164,6 +169,9 @@ def live(path: Path, s: scenario.Scenario) -> int:
         run["explorer"].update(world.finish())
         named = {n: run["explorer"]["names"].get(n) for n in run["accounts"]}
         say("  the explorer names " + ", ".join(f"{n} as {v!r}" for n, v in named.items()))
+        for changed in run["changed_parameters"]:
+            say(f"  stand-in: {changed['name']} {changed['value']} (rulebook {changed['rulebook']})")
+        say(f"  acts on stake sent again after running out of gas: {world.resent_total}")
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
     except KeyboardInterrupt:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), "the run was stopped")

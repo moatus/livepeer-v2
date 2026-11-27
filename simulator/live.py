@@ -6,7 +6,11 @@ unmodified orchestrator per node with its own runner file and face, one
 signer per app, the node's discovery service given the run's list, the
 keeper, and the explorer with a labels file naming every account. Each
 delegator gets a key and its LPT and bonds to the node it starts on, with
-lp2-stake, before the file's round 1. Each app
+lp2-stake, before the file's round 1. A scenario's [deployment] is
+announced by the Parameters' authority at setup, and the run mines through
+the 7 rounds of notice before it starts. Each round, orchestrators and
+delegators act on stake through lp2-stake, as their own keys, and the
+round's view is read once for them all. Each app
 is Builder Core embedded, with no usage source and a selection policy that
 offers only the node its act names. Rounds are the chain's: the keeper
 starts each one once its blocks have passed.
@@ -24,11 +28,13 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import record
 import scenario
 import upstream
-from world import Job, NodeView, OfferView, RoundRead, View
+from world import STAKE_ACTS as STAKE_ARGS, Job, NodeView, OfferView, RoundRead, StakeAct, View
 
 sys.path.insert(0, str(upstream.ROOT / "demo"))
 import common as c  # noqa: E402
@@ -45,6 +51,13 @@ RUNNERS = {"hello-world": ("hello-world/runner.py", "/hello")}
 RESERVED = {"deployer", "Treasury", "Keeper", "G", "Upgrader", "Pauser", "Claims", "StakeLedger"}
 ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should take to end
 EXPLORER_WAIT = 120
+NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-25)
+CLAIM_WINDOW = 21  # rounds after the reward delay (R-12)
+MOST_ROUNDS = 840  # the longest unbonding period or reward delay (R-25)
+ACTING = 16        # participants whose acts on stake are sent at once
+RESENDS = 3        # times an act that reverted with no refusal is sent again, alone
+CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
+PARTS_WITHDRAWN = "PartsWithdrawn(address,address,uint256[],uint256)"
 # A test fault, never set by a scenario file: LP2_SIMULATOR_TEST_FAULT=advertise-at-price:<node>/<capability>
 # has that node advertise that offer at exactly its price, not one less, so a job
 # sends one ticket more than its price: the run must end SETTLED_OVER_BOOKED.
@@ -86,6 +99,47 @@ def test_fault(s: scenario.Scenario) -> tuple[str, str] | None:
     return node, capability
 
 
+def run_out(argv: list[str]) -> tuple[str, str]:
+    """A helper program's standard output and its errors."""
+    import subprocess
+    done = subprocess.run(argv, capture_output=True, text=True)
+    return done.stdout.strip(), done.stderr.strip()
+
+
+def errors() -> dict[str, str]:
+    """Each refusal code the contracts' interfaces declare, by its selector."""
+    import re
+    out = {}
+    for path in (upstream.ROOT / "contracts" / "interfaces").glob("*.sol"):
+        for name, params in re.findall(r"^\s*error (\w+)\(([^)]*)\);", path.read_text(), re.M):
+            types = ",".join(p.split()[0] for p in params.split(",") if p.strip())
+            out[c.sel(f"{name}({types})")[:10]] = name
+    return out
+
+
+def reverted_with(tx: str) -> tuple[str | None, str]:
+    """The code a mined transaction reverted with, from its trace, or None
+    when it carries none the contracts declare (out of gas, say); and what
+    the trace shows, in a line. The trace is kept in the run's logs."""
+    trace = c.rpc("debug_traceTransaction", [tx, {"tracer": "callTracer"}])
+    (c.RUN / "logs" / f"reverted-{tx}.json").write_text(json.dumps(trace, indent=1))
+    code = errors().get((trace.get("output") or "")[:10])
+    used = int(c.receipt(tx)["gasUsed"], 16)
+    limit = int(c.rpc("eth_getTransactionByHash", [tx])["gas"], 16)
+    return code, f"{tx} reverted ({trace.get('error')}), gas {used:,} of {limit:,}"
+
+
+def answers(items: list[tuple[str, str, tuple]]) -> list[list[int]]:
+    """eth_call each (contract, signature, args) at the newest block: every word of each answer."""
+    got = c.rpc_batch([("eth_call", [{"to": to, "data": c.calldata(sig, *args)}, "latest"]) for to, sig, args in items])
+    out = []
+    for a, item in zip(got, items):
+        if "error" in a:
+            raise c.Failed(f"eth_call {item[1]}: {a['error']}")
+        out.append([int(a["result"][2 + i:66 + i], 16) for i in range(0, len(a["result"]) - 2, 64)])
+    return out
+
+
 def usd(micro: int) -> str:
     """micro-USDC as the runner file's USD price, exactly."""
     return f"{micro // 10**6}.{micro % 10**6:06d}"
@@ -116,6 +170,10 @@ class LiveWorld:
         self.engines: dict[str, tuple] = {}
         self.chain_round = 0
         self.ended_block = 0
+        self.public: tuple[int, dict] | None = None   # (chain round, the nodes as anyone sees them)
+        self.delays: dict[int, int] = {}              # the reward delay in force for each earning round
+        self.resent: list[str] = []                   # each act sent again this round, after running out of gas
+        self.resent_total = 0
 
     # --- setup ----------------------------------------------------------------
 
@@ -146,12 +204,14 @@ class LiveWorld:
         pw.write_text(os.urandom(16).hex())
         pw.chmod(0o600)
         self.keys = {}
-        for who in ("deployer", "Treasury", "Keeper", *self.names()):
+        authority = ["G"] if s.deployment else []  # Parameters' authority, to announce [deployment]
+        for who in ("deployer", "Treasury", "Keeper", *authority, *self.names()):
             c.new_key(who)
             if who not in ("deployer", "Treasury"):
                 self.keys[who] = c.keystore(who, pw)
         c.deploy_system(c.FULL)
         self.say(f"  local chain {c.RPC}; contracts deployed ({DEPLOYMENT})")
+        counts_from = self.change_parameters(pw)
 
         for o in s.orchestrators:
             c.send(c.KEY[o.name], c.C["Registry"], "register()")
@@ -208,27 +268,58 @@ class LiveWorld:
         if c.current_round() != first:
             raise c.Failed(f"chain round {c.current_round()} began before the run could start in round {first}")
         self.chain_round = self.first = first
+        self.round_start = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
         self.say(f"  explorer on http://127.0.0.1:{c.PORT['explorer']}/, keeper running; the file's round 1 is chain round {first}")
         fault = [f"Test fault: {self.at_price[0]} advertises {self.at_price[1]} at exactly its price"] if self.at_price else []
         return {"first_chain_round": first, "accounts": accounts,
                 "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
                                            "advertised_micro_usdc": {x.capability: self.advertised(o.name, x) for x in o.offers}}
                                   for o in s.orchestrators},
-                "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS) + fault,
+                "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS) + record.stand_ins(s) + fault,
+                "changed_parameters": record.changed_parameters(s, counts_from) if counts_from else [],
                 "node": c.MANIFEST["node"]["commit"]}
+
+    def change_parameters(self, pw: Path) -> int | None:
+        """[deployment]: the authority announces each changed group in this
+        round, A, and the run starts rounds, as the keeper would, until A + 7,
+        when they count (R-25). The chain round they count from, or None."""
+        changes = scenario.announcements(self.s.deployment)
+        if not changes:
+            return None
+        key = self.keys["G"]
+        a = c.current_round()
+        for group, values in changes:
+            out = c.sh([str(c.RUN / "bin" / "lp2-params"), "--rpc-url", c.RPC, "--parameters-address", c.C["Parameters"],
+                        "--round-clock-address", c.C["RoundClock"], "--keystore-file", str(key),
+                        "--keystore-password-file", str(pw), "announce", group, *map(str, values)], check=False)
+            if f"counts from round {a + NOTICE}" not in out:
+                raise c.Failed(f"lp2-params announce {group}: {out[-300:]}")
+        length = int(c.PARAMS["round_length_blocks"])
+        while c.current_round() < a + NOTICE:
+            left = c.round_started_at() + length - c.block_number()
+            if left > 0:
+                c.mine(left)
+            c.send(c.KEY["Keeper"], c.C["RoundClock"], "initializeRound()")
+        self.say(f"  in chain round {a}: announced {', '.join(f'{k} {v}' for k, v in self.s.deployment.items())};"
+                 f" in force from chain round {a + NOTICE}, reached by mining")
+        return a + NOTICE
 
     def names(self) -> list[str]:
         """Every participant of the file, in its order: nodes, apps, delegators."""
         s = self.s
         return [o.name for o in s.orchestrators] + [a.name for a in s.apps] + [d.name for d in s.delegators]
 
+    def lp2_stake(self, who: str, *argv: str) -> tuple[str, str]:
+        """lp2-stake as `who`: its output, a refusal included, and its errors."""
+        return run_out([str(c.RUN / "bin" / "lp2-stake"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys[who]),
+                     "--keystore-password-file", str(c.RUN / "pw"), "--stake-ledger-address", c.C["StakeLedger"],
+                     "--claims-address", c.C["Claims"], "--registry-address", c.C["Registry"],
+                     "--lpt-address", c.C["TestLPT"], "--controller-address", c.C["Controller"], *argv])
+
     def stake(self, who: str, *argv: str) -> None:
-        out = c.sh([str(c.RUN / "bin" / "lp2-stake"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys[who]),
-                    "--keystore-password-file", str(c.RUN / "pw"), "--stake-ledger-address", c.C["StakeLedger"],
-                    "--claims-address", c.C["Claims"], "--registry-address", c.C["Registry"],
-                    "--lpt-address", c.C["TestLPT"], "--controller-address", c.C["Controller"], *argv])
+        out, err = self.lp2_stake(who, *argv)
         if not out.splitlines() or not out.splitlines()[-1].startswith("sent:"):
-            raise c.Failed(f"lp2-stake {argv[0]} as {who}: {out[-300:]}")
+            raise c.Failed(f"lp2-stake {argv[0]} as {who}: {(out + chr(10) + err)[-300:]}")
         c.receipt(out.splitlines()[-1].split("tx ")[-1].rstrip(")"))
 
     def advertised(self, node: str, offer: scenario.Offer) -> int:
@@ -317,28 +408,140 @@ Unit = "fixed"
         return dict(zip(nodes, got))
 
     def view(self, name: str) -> View:
+        """What `name` sees: the round's public view, read once a round, and its own `me`."""
+        if self.public is None or self.public[0] != self.chain_round:
+            self.public = (self.chain_round, self.read_public())
+        nodes = self.public[1]
+        if name in self.engines:
+            me = {"deposit_micro_usdc": c.call(c.C["Broker"], "getSenderInfo(address)", c.ADDR[name])}
+        elif any(d.name == name for d in self.s.delegators):
+            me = self.holder(name, nodes)
+        else:
+            me = {}
+        return View(self.chain_round - self.first + 1, nodes, me)
+
+    def holder(self, name: str, nodes: dict[str, NodeView]) -> dict:
+        """A delegator's own: its bond staying at each node, and each node's
+        claimed rounds whose part it may withdraw."""
+        ledger, claims, me = c.C["StakeLedger"], c.C["Claims"], c.ADDR[name]
+        staying = c.calls([(ledger, "stayingOf(address,address)", (me, c.ADDR[n])) for n in nodes])
+        asked = [(n, r) for n, v in nodes.items() for r in v.claimed_rounds]
+        parts = answers([(claims, "partOf(address,address,uint256)", (me, c.ADDR[n], r)) for n, r in asked])
+        due: dict[str, list[int]] = {}
+        for (n, r), (amount, withdrawn) in zip(asked, parts):
+            if amount and not withdrawn:
+                due.setdefault(n, []).append(r)
+        return {"bonds_wei": {n: b for n, b in zip(nodes, staying) if b}, "parts_due": due}
+
+    def read_public(self) -> dict[str, NodeView]:
+        """Every node as anyone could see it at the round's start: its offers,
+        last round's fees, its stake now and once every move has counted,
+        and the rounds it may claim and has claimed."""
+        r = self.chain_round
         doc = get_json(self.discovery_url) or []
         by_url = {self.url(o.name): o.name for o in self.s.orchestrators}
         offers: dict[str, dict] = {}
         for e in doc:
             node = by_url.get(e.get("address"))
-            for r in e.get("runners") or []:
-                price = (r.get("price_info") or {}).get("price")
+            for runner in e.get("runners") or []:
+                price = (runner.get("price_info") or {}).get("price")
                 if node and price is not None:
                     # convention 2: a node advertises its price less one
-                    offers.setdefault(node, {})[r["app"]] = OfferView(int(price) + 1, r.get("capacity") or 0)
-        fees, _ = self.settled(self.chain_round - 1)
-        stake = self.stakes(self.chain_round)
-        nodes = {n: NodeView(offers.get(n, {}), fees.get(n, 0), stake[n]) for n in stake}
-        deposit = c.call(c.C["Broker"], "getSenderInfo(address)", c.ADDR[name]) if name in self.engines else 0
-        return View(self.chain_round - self.first + 1, nodes, {"deposit_micro_usdc": deposit})
+                    offers.setdefault(node, {})[runner["app"]] = OfferView(int(price) + 1, runner.get("capacity") or 0)
+        by_round: dict[int, dict[str, int]] = {}
+        for x in c.settlements():
+            fees_of = by_round.setdefault(x["round"], {})
+            fees_of[c.name(x["node"])] = fees_of.get(c.name(x["node"]), 0) + x["gross"]
+        stake = self.stakes(r)
+        due = self.stakes(r + MOST_ROUNDS + 1)
+        earned = list(range(self.first, r))
+        for n in earned:
+            if n not in self.delays:
+                self.delays[n] = c.words(c.C["Parameters"], "valuesAt(uint256,uint256)", 4, n)[2]
+        names = list(stake)
+        pairs = [(o, n) for o in names for n in earned]
+        staked = c.calls([(c.C["StakeLedger"], "stakeAt(address,uint256)", (c.ADDR[o], n)) for o, n in pairs])
+        claimed = c.calls([(c.C["Claims"], "entitlementOf(address,uint256)", (c.ADDR[o], n)) for o, n in pairs])
+        nodes = {}
+        for o in names:
+            mine = [(n, st, cl) for (who, n), st, cl in zip(pairs, staked, claimed) if who == o]
+            claimable = tuple(n for n, st, cl in mine if not cl and st and by_round.get(n, {}).get(o)
+                              and n + self.delays[n] <= r <= n + self.delays[n] + CLAIM_WINDOW)
+            nodes[o] = NodeView(offers.get(o, {}), by_round.get(r - 1, {}).get(o, 0), stake[o], due[o],
+                                tuple(by_round.get(n, {}).get(o, 0) for n in earned), claimable,
+                                tuple(n for n, _, cl in mine if cl))
+        return nodes
 
     def apply(self, act: Job) -> dict:
         """What came of one job: its outcome, Builder Core's failure kind when
         it did not succeed, and what it booked."""
+        if isinstance(act, StakeAct):
+            return self.stake_act(act)
         if act.to is None:
             return {"outcome": "refused", "code": "no_offering", "booked_micro_usdc": 0}
         return self.loop.run_until_complete(self.job(act))
+
+    def stake_act(self, act: StakeAct) -> dict:
+        """One act on stake by lp2-stake, as `act.who`: succeeded, or refused
+        with the contract's code; a claim's mint and a withdrawal's LPT read
+        from its transaction's events."""
+        argv = [act.act]
+        for key in STAKE_ARGS[act.act]:
+            value = act.args[key]
+            argv.append(c.ADDR[value] if key in ("node", "from", "to") else
+                        ",".join(map(str, value)) if isinstance(value, list) else str(value))
+        out, err = self.lp2_stake(act.who, *argv)
+        # Its last line of output says what came of the act; an error is on its own stream.
+        last = (out.splitlines() or [""])[-1] if not err.splitlines() or "lp2-stake" not in err.splitlines()[-1] \
+            else err.splitlines()[-1]
+        if last.startswith("refused: "):
+            return {"outcome": "refused", "code": last.split()[1], "results": {}}
+        if " reverted" in last:
+            # Asked first and accepted, then refused once mined: the code the
+            # contract reverted with, read from its trace.
+            tx = next(w for w in last.split() if w.startswith("0x") and len(w) == 66)
+            code, detail = reverted_with(tx)
+            if code is None:
+                return {"outcome": "reverted", "code": None, "results": {}, "detail": detail}
+            self.say(f"    {act.who}'s {act.act} was accepted when asked and refused when mined: {code} ({detail})")
+            return {"outcome": "refused", "code": code, "results": {}}
+        if not last.startswith("sent:"):
+            raise c.Failed(f"lp2-stake {act.act} as {act.who}: {(out + chr(10) + err)[-300:]}")
+        got = c.receipt(last.split("tx ")[-1].rstrip(")"))
+        results = {}
+        if act.act == "claim":
+            results["minted_wei"] = sum(int(lg["data"][2 + 64 * 2:2 + 64 * 3], 16) for lg in got["logs"]
+                                        if lg["topics"][0] == c.topic(CLAIMED))
+        elif act.act == "withdraw-parts":
+            results["received_wei"] = sum(int(lg["data"][2 + 64:2 + 128], 16) for lg in got["logs"]
+                                          if lg["topics"][0] == c.topic(PARTS_WITHDRAWN))
+        return {"outcome": "succeeded", "code": None, "results": results}
+
+    def apply_all(self, acts: dict[str, list]) -> dict[str, list[dict]]:
+        """Each participant's acts on stake, in its order, the participants at
+        once: their keys are their own. What came of each, by participant.
+
+        lp2-stake sets a transaction's gas by an estimate against the chain's
+        pending state, which may hold another participant's transaction, or
+        the keeper's, that is mined after this one: the estimate then misses
+        a first write it must pay for, and the transaction runs out of gas
+        with no refusal. Such an act is sent again, alone, after the others,
+        up to RESENDS times; each resend is counted in self.resent."""
+        def one(who):
+            return who, [self.stake_act(a) for a in acts[who]]
+        with ThreadPoolExecutor(ACTING) as pool:
+            done = dict(pool.map(one, [w for w in acts if acts[w]]))
+        for who, came in done.items():
+            for i, got in enumerate(came):
+                for _ in range(RESENDS):
+                    if got["outcome"] != "reverted":
+                        break
+                    self.resent.append(f"{who} {acts[who][i].act}: {got['detail']}")
+                    self.resent_total += 1
+                    got = came[i] = self.stake_act(acts[who][i])
+                if got["outcome"] == "reverted":
+                    raise c.Failed(f"{who}'s {acts[who][i].act} reverted with no refusal {RESENDS + 1} times: {got['detail']}")
+        return done
 
     async def job(self, act: Job) -> dict:
         from livepeer_builder import JobRequest
@@ -363,9 +566,14 @@ Unit = "fixed"
         ended = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
         fees, settled = self.settled(r)
         stake = self.stakes(r)
-        self.ended_block = ended
+        minted: dict[str, int] = {}
+        for lg in c.logs(c.C["Claims"], CLAIMED, ended):
+            if self.round_start <= int(lg["blockNumber"], 16) < ended:
+                node = c.name("0x" + lg["topics"][1][-40:])
+                minted[node] = minted.get(node, 0) + int(lg["data"][2 + 64 * 2:2 + 64 * 3], 16)
+        self.ended_block = self.round_start = ended
         self.chain_round = r + 1
-        return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended))
+        return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted)
 
     def explorer_round(self, r: int, block: int) -> dict:
         """The explorer's fees, stake and eligible reward for each node in chain
@@ -384,15 +592,19 @@ Unit = "fixed"
             doc = wait(f"the explorer's round {r} at block {block}", read, EXPLORER_WAIT, every=2)
         except c.Failed as e:
             self.say(f"  {e}")
-            return {"fees_micro_usdc": {}, "stake_wei": {}, "eligible_wei": {}, "capped_wei": None}
+            return {"fees_micro_usdc": {}, "stake_wei": {}, "eligible_wei": {}, "capped_wei": None,
+                    "fee_share_ppm": {}, "stake_share_ppm": {}}
         names = {c.ADDR[o.name].lower(): o.name for o in self.s.orchestrators}
-        out = {"fees_micro_usdc": {}, "stake_wei": {}, "eligible_wei": {}, "capped_wei": doc["computed"]["capped_wei"]}
+        out = {"fees_micro_usdc": {}, "stake_wei": {}, "eligible_wei": {}, "capped_wei": doc["computed"]["capped_wei"],
+               "fee_share_ppm": {}, "stake_share_ppm": {}}
         for n in doc["nodes"]:
             name = names.get(n["address"].lower())
             if name:
                 out["fees_micro_usdc"][name] = int(n["fees_usdc_micro"]) if n.get("fees_usdc_micro") is not None else None
                 out["stake_wei"][name] = n.get("stake_wei")
                 out["eligible_wei"][name] = (n.get("computed") or {}).get("eligible_wei")
+                for field in ("fee_share_ppm", "stake_share_ppm"):
+                    out[field][name] = int(n[field]) if n.get(field) is not None else None
         return out
 
     def chain_totals(self) -> dict:

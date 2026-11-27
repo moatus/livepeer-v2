@@ -14,6 +14,9 @@ each call, so a call costs more as the chain round grows.
 What it assumes, against a run on a chain: a job settles in the round it
 was sent; no jobs run at once, so capacity never binds; no latency, no
 gas. A delegator act is refused: the starting bonds are the only stake.
+A file whose [deployment] changes a value, whose node claims, or whose
+delegator has a strategy that acts is refused UNKNOWN_NAME before anything
+starts: the fast world has no ledger steps for them yet.
 A job its app's funds pay only in part books its whole price and keeps
 what the calculator paid of it; the rest stays carried. A live signer
 refuses such a job instead.
@@ -41,10 +44,23 @@ class FastWorldError(Exception):
     """An act the fast world has no ledger step for, or a calculator call it cannot use."""
 
 
+def unsupported(s: scenario.Scenario) -> None:
+    """Refuse, before anything starts, a setting the fast world would
+    otherwise ignore: a changed deployment value, a strategy that acts."""
+    if s.deployment:
+        raise scenario.ScenarioError(scenario.UNKNOWN_NAME, "[deployment]", "the fast world does not change "
+                                     + ", ".join(s.deployment) + ": run it live")
+    for p in (*s.orchestrators, *s.delegators):
+        if p.strategy != "hold":
+            raise scenario.ScenarioError(scenario.UNKNOWN_NAME, p.name, f"the fast world has no strategy {p.strategy}:"
+                                         " run it live")
+
+
 class FastWorld:
     def __init__(self, s: scenario.Scenario):
         if os.environ.get(TEST_FAULT):
             raise FastWorldError(f"{TEST_FAULT} is a fault of a live node's advertised price; the fast world has none")
+        unsupported(s)
         if s.apps and not s.orchestrators:
             raise FastWorldError("the file has apps and no orchestrator: the calculator funds a payer only toward a node")
         self.s = s
