@@ -36,7 +36,7 @@ divided once, as R-08 and R-19 require. Claims recompute from the earning
 round's inputs with the claim's score.
 
 Ledger cases replay registration, funding, redemption, payout, observation and
-release in fresh in-memory state. The default check covers 118 v8, 114 v7, 97 v4, 93 v3, 74 v2, 35 v1 and 26 v0 cases. No state survives a calculation. The check also runs ledger input regressions.
+release in fresh in-memory state. The default check covers 118 v8, 114 v7, 97 v4, 93 v3, 74 v2, 35 v1 and 26 v0 cases. No state survives a batch calculation; explicit Ledger objects retain it. The check also runs ledger input regressions.
 Decreasing rounds, conflicting details for one ticket ID (including refused
 attempts), and observations without a node raise `ValueError` with a
 `ledger input error` message, rather than returning a rule refusal code.
@@ -101,3 +101,30 @@ rounds. A buy requires `lpt_supply_wei` and cannot spend more than the network
 USDC held; either violation is a ledger input error. `check_vectors.py`
 enables the wider group 8 range only for v8; earlier profiles retain the
 full-burn restriction.
+
+`Ledger(inputs, parameters)` opens a persistent replay. `inputs` holds the
+same optional configuration as a ledger case; `steps` may be omitted.
+`apply(step)` returns that step's refusal or observation, or `None` on
+unobserved success. `result()` returns a detached snapshot in the existing
+output format. Batch calculations use this same path and predeclare the
+zero accounts named by their steps; streaming accounts appear when first
+mentioned. Invalid input raises `ValueError`; discard the replay after such
+an exception. Rule refusals remain usable results.
+
+```python
+replay = Ledger({}, parameters)
+replay.apply({"step": "1", "round": "1", "action": "register", "node": "N"})
+result = replay.result()
+bond = replay.bond("H", "N")
+part = replay.part("H", "N", 1)
+```
+
+`bond(holder, node)` returns `staying_wei` and an `in_transfer` list of
+`{to, amount_wei, from_round}` for outgoing transfers still counting at
+that node. These are execution balances, not round-start snapshots.
+`part(holder, node, earned_round)` returns `None` until the node has claimed,
+then `{amount_wei, withdrawn}` from the stored holder pot, including zero
+parts. Both reads return detached values and compute no reward rule.
+Differences between results expose a claim's minted amount and a withdrawal's
+payment. Claimable rounds are not stored: listing them would require applying
+the earning round's delay and claim-window rules, so no such accessor is added.

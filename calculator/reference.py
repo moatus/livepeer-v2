@@ -735,6 +735,21 @@ class Ledger:
         return ({"step": s["step"], "code": code} if code else
                 deepcopy(self.observed[-1]) if len(self.observed) > observed_before else None)
 
+    def bond(self, holder: str, node: str) -> dict:
+        """R-15 execution bond and outgoing transfers still counting at node."""
+        return {"staying_wei": self.lpt.staying.get((holder, node), 0),
+                "in_transfer": [{"to": new, "from_round": due, "amount_wei": amount}
+                                for h, old, new, due, amount in self.lpt.transfers
+                                if h == holder and old == node and amount]}
+
+    def part(self, holder: str, node: str, earned_round: int):
+        """R-24 stored node part; None means the node has not claimed."""
+        key = ('node', earned_round, node)
+        if key not in self.lpt.pots:
+            return None
+        return {"amount_wei": self.lpt.pots[key].get(holder, 0),
+                "withdrawn": (*key, holder) in self.lpt.drawn}
+
     def result(self) -> dict:
         """Return a detached snapshot in the existing ledger output format."""
         fee_result = dict(fee_pots_micro_usdc=self.fee_pots, fees_withdrawn_micro_usdc=self.withdrawn,

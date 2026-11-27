@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import unittest
 
-from reference import Parameters, ledger, calculate
+from reference import Parameters, ledger, calculate, Ledger
 
 
 class LedgerInputs(unittest.TestCase):
@@ -16,6 +16,41 @@ class LedgerInputs(unittest.TestCase):
         cls.parameters = Parameters.from_strings(document['parameters'])
         cls.inputs = next(c['inputs'] for c in document['cases']
                           if c['id'] == 'ledger-replay')
+
+    def test_bond_read(self):
+        doc = json.loads((Path(__file__).resolve().parent.parent /
+                          'vectors/october-main-text-v8.json').read_text())
+        steps = next(c['inputs']['steps'] for c in doc['cases'] if c['id'] == 'ledger-stake')
+        replay = Ledger({}, self.parameters)
+        for step in steps[:9]:
+            replay.apply(step)
+        sent = int(steps[8]['amount_wei'])
+        expected = {'staying_wei': int(steps[4]['amount_wei']) - sent,
+                    'in_transfer': [{'to': 'Q', 'amount_wei': sent,
+                                     'from_round': int(steps[8]['round']) + self.parameters.unbonding_period_rounds}]}
+        self.assertEqual(replay.bond('H', 'P'), expected)
+        read = replay.bond('H', 'P')
+        read['in_transfer'].clear()
+        self.assertEqual(replay.bond('H', 'P'), expected)
+        for step in steps[9:]:
+            replay.apply(step)
+        self.assertEqual(replay.bond('H', 'P')['in_transfer'], [])
+
+    def test_part_read(self):
+        doc = json.loads((Path(__file__).resolve().parent.parent /
+                          'vectors/october-main-text-v8.json').read_text())
+        case = next(c for c in doc['cases'] if c['id'] == 'ledger-cycle')
+        replay = Ledger({}, self.parameters)
+        self.assertIsNone(replay.part('D', 'N', 2))
+        for step in case['inputs']['steps'][:29]:
+            replay.apply(step)
+        amount = int(case['expected']['lpt_wei']['D'])
+        self.assertEqual(replay.part('D', 'N', 2), {'amount_wei': amount, 'withdrawn': False})
+        before = replay.result()
+        for step in case['inputs']['steps'][29:32]:
+            replay.apply(step)
+        self.assertEqual(replay.part('D', 'N', 2), {'amount_wei': amount, 'withdrawn': True})
+        self.assertEqual(replay.result()['lpt_wei']['D'] - before['lpt_wei']['D'], amount)
 
     def reject(self, inputs, message):
         with self.assertRaisesRegex(ValueError, 'ledger input error.*' + message):
