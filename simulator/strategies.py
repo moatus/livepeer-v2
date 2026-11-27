@@ -224,7 +224,7 @@ def undercut(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
 def switch_capability(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
     """Serves another capability when it pays better. It serves one at a
     time, c, the first it offers in byte order. A capability x of its terms
-    (offers and may_offer) pays better in an ended round when some other node
+    (offers and may_offer) that it does not offer now pays better in an ended round when some other node
     whose offers are x alone settled more fees in that round than this node
     did, by more than its switch_cost_micro_usdc. When one has paid better in
     each of the last patience_rounds ended rounds, and it has served c for at
@@ -239,7 +239,7 @@ def switch_capability(o: scenario.Orchestrator, view: View, draw) -> list[StakeA
     c = by_name(me.offers)[0]
     best = {}
     for x in o.offers + o.may_offer:
-        if x.capability == c:
+        if x.capability in me.offers:
             continue
         alone = [v for n, v in view.nodes.items() if n != o.name and set(v.offers) == {x.capability}]
         pays = [max((v.fees_by_round_micro_usdc[j] for v in alone), default=None) for j in range(-k, 0)]

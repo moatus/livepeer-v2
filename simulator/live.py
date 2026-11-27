@@ -32,6 +32,8 @@ node that enters later is started in its round, before anyone sees it: it
 registers and bonds its own stake through lp2-stake, each app funds an
 earmark toward it, and its runners register. A reward cut and a fee share
 are lp2-stake's set-cut and set-fee-share, read back from the contracts.
+A round's entry, jobs and acts all happen in its chain round: work that
+runs into the next stops the run, so none is recorded under the wrong one.
 
 This is the one module of the simulator that starts processes or reads the
 chain; the others take what it reads.
@@ -592,6 +594,15 @@ class LiveWorld:
             raise c.Failed(f"an app's Builder Core did not see the offers in force, {sorted(want)}, within {OFFERS_WAIT} s")
         self.loop.run_until_complete(polled())
 
+    def in_round(self, what: str) -> None:
+        """Stop the run unless the chain is still in the logical round's chain
+        round: work of a round that ran into the next would be recorded, and
+        its jobs booked, under the wrong chain round."""
+        now = c.current_round()
+        if now != self.chain_round:
+            raise c.Failed(f"{what} ran into chain round {now}, past round {self.chain_round - self.first + 1}'s chain"
+                           f" round {self.chain_round}: a longer round ({ROUND_WAIT} s at most) or less in one is needed")
+
     def enter(self, o: scenario.Orchestrator) -> list[tuple[StakeAct, dict]]:
         """A node entering in this round, before anyone sees it: it registers
         and bonds its own stake through lp2-stake, each app funds an earmark
@@ -612,6 +623,7 @@ class LiveWorld:
                                              "capacity": x.capacity})
             out.append((act, self.offer_act(act)))
         self.seen()
+        self.in_round(f"{o.name}'s entry")
         self.say(f"    {o.name} registered in chain round {c.current_round()}: isRegistered"
                  f" {c.call(c.C['Registry'], 'isRegistered(address)', c.ADDR[o.name])}, its offers listed {sorted(self.offers[o.name])}")
         return out
@@ -759,6 +771,7 @@ class LiveWorld:
         it did not succeed, and what it booked."""
         if act.to is None:
             return {"outcome": "refused", "code": "no_offering", "booked_micro_usdc": 0}
+        self.in_round(f"{act.who}'s {act.capability} job")
         return self.loop.run_until_complete(self.job(act))
 
     def stake_act(self, act: StakeAct) -> dict:
@@ -817,6 +830,9 @@ class LiveWorld:
         else:
             kept, after, after_from = answers([(c.C["Broker"], "feeShareOf(address)", (c.ADDR[node],))])[0]
             read = after if after_from == start else None
+        if start != self.chain_round + 1:
+            raise c.Failed(f"{node}'s {act.act} to {value} counts from chain round {start}, not {self.chain_round + 1}:"
+                           f" it was not mined in round {self.chain_round - self.first + 1}'s chain round {self.chain_round}")
         if said != value or read != value:
             raise c.Failed(f"{node}'s {act.act} to {value}: the event says {said} from chain round {start}, the contract"
                            f" reads {read}")
@@ -845,6 +861,8 @@ class LiveWorld:
             self.seen()
             self.say(f"    the changed offers were listed and seen by every app's Builder Core in"
                      f" {time.monotonic() - began:.1f} s")
+        # Every act was mined, and every change seen, before this look: all in the round.
+        self.in_round("the round's acts on stake and offers")
         return done
 
     async def job(self, act: Job) -> dict:
@@ -864,6 +882,7 @@ class LiveWorld:
         them a full node refuses is the race's."""
         async def all_of():
             return await asyncio.gather(*[self.job(a) for a in acts if a.to is not None])
+        self.in_round(f"{len(acts)} job(s) at once")
         began = time.monotonic()
         got = iter(self.loop.run_until_complete(all_of()))
         out = [next(got) if a.to is not None else self.apply(a) for a in acts]
@@ -909,6 +928,9 @@ class LiveWorld:
             self.redeem_again()
             return c.current_round() > r
         wait(f"chain round {r} to end", ended, ROUND_WAIT)
+        if c.current_round() != r + 1:
+            raise c.Failed(f"chain round {r + 1} also ended before chain round {r}'s end was read: the next round's"
+                           " work would run in a later chain round")
         self.redeem_again()
 
     def redeem_again(self) -> None:

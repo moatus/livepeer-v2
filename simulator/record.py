@@ -570,7 +570,9 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
     chain round outside its earning round's claim window (R-12: the earning
     round plus the reward delay in force, to 21 rounds after), and a value
     the file's [deployment] changes that run.json does not list in
-    changed_parameters and stand_ins."""
+    changed_parameters and stand_ins; a record with offers in some round,
+    or with offer acts, missing them for a node in another round; and
+    offers in force that are not the file's with its offer acts applied."""
     claims = any(a["act"] == "claim" for a in acts)
     executed = {line["round"]: line["chain_round"] for line in rounds}
     for a in acts:
@@ -583,9 +585,12 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
         if not earned + delay <= at <= earned + delay + CLAIM_WINDOW:
             return (f"{a['who']}'s claim of chain round {earned} succeeded in chain round {at}, outside its claim"
                     f" window, rounds {earned + delay} to {earned + delay + CLAIM_WINDOW}")
-    for line in rounds:
-        if not all("offers" in o for o in line["orchestrators"].values()):
-            continue
+    held = [all("offers" in o for o in line["orchestrators"].values()) for line in rounds]
+    if not all(held) and (any("offers" in o for line in rounds for o in line["orchestrators"].values())
+                          or any(a["act"] in ("offer", "withdraw-offer") for a in acts)):
+        return (f"round {rounds[held.index(False)]['round']} has a node without offers and switches; a record holds them"
+                " for every node of every round, or, from before them, for none and with no offers or withdrawals")
+    for line in rounds if all(held) else ():
         want = offers_in_force(s, acts, line["round"])
         got = {n: o["offers"] for n, o in line["orchestrators"].items() if o["offers"] or n in want}
         if got != want:

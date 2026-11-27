@@ -444,8 +444,10 @@ def check_hold(_: scenario.Scenario) -> None:
     import upstream
     digest = hashlib.sha256(upstream.REQUIREMENTS.read_bytes()).hexdigest()[:12]
     python = upstream.CACHE / f"venv-{digest}" / "bin" / "python"
-    if not (python.parent.parent / ".installed").is_file():
-        print("   not_run: the launcher's hold: no run environment yet (simulator/run makes it)")
+    url, commit = upstream.PINS["gateway_sdk"]
+    sdk = upstream.CACHE / "src" / f"gateway_sdk-{commit[:12]}"
+    if not (python.parent.parent / ".installed").is_file() or not (sdk / ".fetched").is_file():
+        print("   not_run: the launcher's hold: no run environment or gateway SDK yet (simulator/run makes them)")
         return
     hold_ms = 600
     with tempfile.TemporaryDirectory() as tmp, socket.socket() as probe:
@@ -454,8 +456,11 @@ def check_hold(_: scenario.Scenario) -> None:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
         probe.close()
-        env = {**os.environ, "PYTHONNOUSERSITE": "1"}
-        runner = subprocess.Popen([str(python), str(HERE / "hello.py"), str(app), str(port), str(hold_ms)],
+        env = {**os.environ, "PYTHONNOUSERSITE": "1", "PYTHONPATH": str(sdk / "src")}
+        # The stand-in registers with no node, so its offer's node and terms are never used.
+        (Path(tmp) / "secret").write_text("unused\n")
+        runner = subprocess.Popen([str(python), str(HERE / "hello.py"), str(app), str(port), str(hold_ms),
+                                   "http://127.0.0.1:9", str(Path(tmp) / "secret"), "caption", "0.099999", "1"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
         try:
             base = f"http://127.0.0.1:{port}"
@@ -645,7 +650,7 @@ def check_sums(s: scenario.Scenario) -> None:
                                  tickets_micro_usdc={**read.tickets_micro_usdc, "borealis": {}},
                                  settled_micro_usdc={**read.settled_micro_usdc, "clipper": {
                                      n: v for n, v in read.settled_micro_usdc["clipper"].items() if n != "borealis"}})
-    quiet = [RoundRead(read.chain_round + r, {}, read.stake_wei, {}) for r in (1, 2)]
+    quiet = [RoundRead(read.chain_round + r, {}, read.stake_wei, {}, offers=read.offers) for r in (1, 2)]
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         paid = written(without, text, run, acts, [read], tmp)
@@ -1190,6 +1195,102 @@ def check_redeem_again(s: scenario.Scenario) -> None:
     expect("the one whose estimate was refused is not counted as sent",
            [line.split("'s redemption ")[1].split()[0] for line in w.not_redeemed], ["0xb2"])
 
+
+
+def check_round_bounds(s: scenario.Scenario) -> None:
+    """The live world keeps each logical round's work in its chain round,
+    against a stand-in clock: a node's entry that the round ends during, a
+    job about to go out after the round has ended, an act on stake mined
+    once it has, a reward cut or fee share that counts from any round but
+    the next, and a round's end read after the next round too has passed:
+    each stops the run, and no job is sent."""
+    import live
+    lc = live.c
+    o = next(x for x in s.orchestrators if x.offers)
+    clock = {"round": 7}
+    sent: list = []
+    saved = {k: getattr(lc, k) for k in ("current_round", "send", "fund", "call", "topic")}
+    saved_answers, saved_addr = live.answers, (dict(lc.ADDR), dict(lc.KEY), dict(lc.C))
+    lc.current_round = lambda block="latest": clock["round"]
+    lc.send = lc.fund = lambda *a, **k: None
+    lc.call = lambda *a, **k: 400000
+    lc.KEY["deployer"] = "0x01"
+    lc.C.update({name: "0x" + "cc" * 20 for name in ("TestLPT", "Registry", "StakeLedger", "Broker")})
+    lc.topic = lambda signature: signature
+    lc.ADDR.update({x.name: "0x%040x" % i for i, x in enumerate(s.orchestrators, 1)})
+    word = lambda v: "%064x" % v  # noqa: E731
+    loop = asyncio.new_event_loop()
+
+    def world_at(r: int):
+        w = live.LiveWorld.__new__(live.LiveWorld)
+        w.s, w.say, w.chain_round, w.first, w.offers = s, (lambda line: None), r, 7, {}
+        w.node_bin = w.pw = None
+        w.stake_act = lambda act: {"outcome": "succeeded", "code": None, "results": {}}
+        w.offer_act = lambda act: {"outcome": "succeeded", "code": None, "results": {}}
+        w.start_orchestrator = lambda *a: None
+        w.redeem_again = lambda: None
+        w.loop = loop
+
+        async def job(act):
+            sent.append(act)
+            return {"outcome": "succeeded", "code": None, "booked_micro_usdc": 0}
+        w.job = job
+        return w
+
+    def stops(what: str, do) -> None:
+        try:
+            do()
+        except lc.Failed:
+            return
+        FAILURES.append(f"{what} did not stop the run")
+
+    job = world.Job(s.apps[0].name, o.offers[0].capability, o.name, o.offers[0].price_micro_usdc)
+    try:
+        w = world_at(7)
+        w.seen = lambda: clock.update(round=8)  # the round ends while the node's runners register
+        stops("an entry the round ended during", lambda: w.enter(o))
+        w = world_at(7)
+        stops("a job after its round ended", lambda: w.apply(job))
+        stops("jobs at once after their round ended", lambda: w.apply_at_once([job]))
+        clock["round"] = 7
+        w = world_at(7)
+        w.stake_act = lambda act: clock.update(round=8) or {"outcome": "succeeded", "code": None, "results": {}}
+        stops("an act on stake mined once its round ended",
+              lambda: w.apply_all({o.name: [world.StakeAct(o.name, "claim", {"node": o.name, "earned_round": 6})]}))
+        clock["round"] = 7
+        w = world_at(7)
+        late = {"logs": [{"topics": [live.FEE_SHARE_SET], "data": "0x" + word(400000) + word(9)}]}
+        live.answers = lambda items: [[500000, 400000, 9]]
+        stops("a fee share that counts from round 9, set in round 7",
+              lambda: w.read_back(world.StakeAct(o.name, "set-fee-share", {"node": o.name, "kept_millionths": 400000}),
+                                  late))
+        cut = {"logs": [{"topics": [live.REWARD_CUT_SET], "data": "0x" + word(400000) + word(9)}]}
+        stops("a reward cut that counts from round 9, set in round 7",
+              lambda: w.read_back(world.StakeAct(o.name, "set-cut", {"node": o.name, "cut_millionths": 400000}), cut))
+        clock["round"] = 9
+        stops("a round's end read once the next round had also passed", lambda: w.wait_round_end(7))
+    finally:
+        for k, v in saved.items():
+            setattr(lc, k, v)
+        live.answers = saved_answers
+        for kept, was in zip((lc.ADDR, lc.KEY, lc.C), saved_addr):
+            kept.clear()
+            kept.update(was)
+    expect("jobs sent after their round ended", sent, [])
+    # The same world in its round does each of these.
+    clock["round"] = 7
+    try:
+        lc.current_round = lambda block="latest": clock["round"]
+        w = world_at(7)
+        w.apply(job)
+        clock["round"] = 8
+        w.wait_round_end(7)
+    except lc.Failed as error:
+        FAILURES.append(f"a round's work inside its chain round stopped the run: {error}")
+    finally:
+        lc.current_round = saved["current_round"]
+        loop.close()
+    expect("a job inside its round is sent", sent, [job])
 
 def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> None:
     """claim-round.jsonl as a whole record of two rounds, its changed values
@@ -1868,6 +1969,31 @@ def check_operators(_: scenario.Scenario) -> None:
     moved = copy.deepcopy(rounds)
     moved[1]["orchestrators"]["borealis"]["offers"]["caption"]["price_micro_usdc"] = 150000
     expect("a round whose offers its acts do not give", "offers in force" in (record.holds_together(s, run, acts, moved) or ""), True)
+    # A node already offering the capability that pays better has nothing to
+    # switch to: it keeps its offers and makes no refused offer.
+    both = text.replace(
+        'offers    = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]\n'
+        'may_offer = [ { capability = "dub",     price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]',
+        'offers    = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 },\n'
+        '              { capability = "dub",     price_micro_usdc = 200000, capacity = 4, cost_micro_usdc = 60000 } ]')
+    with tempfile.TemporaryDirectory() as tmp:
+        acts2, rounds2, _ = fast_run(scenario.parse(both), both, Path(tmp))
+    expect("a node offering both keeps both and switches nothing",
+           ([a["act"] for a in acts2 if a["who"] == "cygnus" and a["act"] in ("offer", "withdraw-offer")],
+            sorted(rounds2[-1]["orchestrators"]["cygnus"]["offers"]),
+            [line["round"] for line in rounds2 if line["orchestrators"]["cygnus"]["switches"]]),
+           ([], ["caption", "dub"], []))
+    # A record with offers holds them in every round: one round without them
+    # (round 2, no switch in it) is refused, whole legacy records aside.
+    bare = copy.deepcopy(rounds)
+    for o in bare[1]["orchestrators"].values():
+        del o["offers"], o["switches"]
+    expect("a round with no offers in a record with them", "offers" in (record.holds_together(s, run, acts, bare) or ""),
+           True)
+    for line in bare:
+        for o in line["orchestrators"].values():
+            o.pop("offers", None), o.pop("switches", None)
+    expect("a record with offer acts and no offers", "offers" in (record.holds_together(s, run, acts, bare) or ""), True)
     cheap = copy.deepcopy(rounds)
     cheap[2]["orchestrators"]["cygnus"]["cost"] -= 50000
     try:
@@ -1900,6 +2026,7 @@ def main() -> int:
                        ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
                        ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined),
                        ("a node's redemption out of gas is sent again", check_redeem_again),
+                       ("each live round's work in its chain round", check_round_bounds),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
                        ("the buy after the drain", check_buyback), ("the report's headline", check_headline),
                        ("the market's worked number", check_worked), ("market-calendar.toml", check_market),

@@ -330,7 +330,11 @@ name:
   done, the run waits until the discovery service lists exactly the offers
   in force and every app's Builder Core has polled them (it polls each
   second), so changed offers first enter app views in the next round and no
-  job goes to an offer that has gone.
+  job goes to an offer that has gone. A live round's work stays in its
+  chain round: a node's entry, a job about to be sent, or the round's acts
+  done once that chain round has ended, a reward cut or fee share that
+  counts from any round but the next, or a round's end first read once
+  the next has also ended, stops the run, naming it.
 
 A **switch** is serving another capability: in one round, each capability
 a node withdrew and did not offer again, paired in the record's order with
@@ -359,11 +363,11 @@ no other (`UNKNOWN_FIELD` on another, `SCENARIO_UNREADABLE` missing):
   capacity. With no other node offering the capability it holds its price.
 - `switch_capability`, option `patience_rounds` (1 or more): serves one
   capability at a time, c, the first it offers in byte order. A capability
-  x of its terms other than c pays better in an ended round when some other
-  node whose offers are x alone settled more fees in that round than this
-  node did, by more than its `switch_cost_micro_usdc`. When one has paid
-  better in each of the last `patience_rounds` ended rounds, and none of
-  its own last `patience_rounds` rounds before this one holds a switch (it
+  x of its terms that it does not offer now pays better in an ended round
+  when some other node whose offers are x alone settled more fees in that
+  round than this node did, by more than its `switch_cost_micro_usdc`.
+  When one has paid better in each of the last `patience_rounds` ended
+  rounds, and none of its own last `patience_rounds` rounds before this one holds a switch (it
   has at least that many since it entered), it withdraws c and offers x at
   its terms. Of several, the one whose best such node settled most in the
   last ended round, of equal fees the name first in byte order.
@@ -459,8 +463,10 @@ capability in byte order, each `{price_micro_usdc, capacity}` (live, read
 from the discovery service's listing at the round's end; {} before it
 enters and after it leaves), and its `switches` the round's, each
 `{from, to}`; its `cost` includes each switch at its
-`switch_cost_micro_usdc`. A record from before them has neither key. The
-record's reader refuses a record whose offers in a round are not the
+`switch_cost_micro_usdc`. A record from before them has neither key in
+any round and no `offer` or `withdraw-offer`; any other record has both
+for every node of every round, and the reader refuses one that does not.
+The record's reader refuses a record whose offers in a round are not the
 file's, from each node's `enter_round`, with every `offer` and
 `withdraw-offer` that succeeded applied in the record's order.
 `kept` is split ticket by ticket, as R-03 floors each ticket's
