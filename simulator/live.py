@@ -48,7 +48,7 @@ c.RPC_FILE = c.RUN / "rpc-url"
 # Each runner a scenario's capability may name: the example app and the path a job calls.
 RUNNERS = {"hello-world": ("hello-world/runner.py", "/hello")}
 # Accounts the run makes for itself; a participant may not take their names.
-RESERVED = {"deployer", "Treasury", "Keeper", "G", "Upgrader", "Pauser", "Claims", "StakeLedger"}
+RESERVED = {"deployer", "Treasury", "Keeper", "Redeemer", "G", "Upgrader", "Pauser", "Claims", "StakeLedger"}
 ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should take to end
 EXPLORER_WAIT = 120
 NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-25)
@@ -56,6 +56,7 @@ CLAIM_WINDOW = 21  # rounds after the reward delay (R-12)
 MOST_ROUNDS = 840  # the longest unbonding period or reward delay (R-25)
 ACTING = 16        # participants whose acts on stake are sent at once
 RESENDS = 3        # times an act that reverted with no refusal is sent again, alone
+REDEEM = "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"
 CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
 PARTS_WITHDRAWN = "PartsWithdrawn(address,address,uint256[],uint256)"
 # A test fault, never set by a scenario file: LP2_SIMULATOR_TEST_FAULT=advertise-at-price:<node>/<capability>
@@ -63,6 +64,8 @@ PARTS_WITHDRAWN = "PartsWithdrawn(address,address,uint256[],uint256)"
 # sends one ticket more than its price: the run must end SETTLED_OVER_BOOKED.
 TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
 STAND_INS = ("An earmark of one ticket face for each node, beside the budget",
+             "The run's own account sends again a node's ticket redemption that ran out of gas;"
+             " the unmodified node does not",
              "The hello-world runner example serves every capability",
              "cost_micro_usdc, the file's assumed cost of a job",
              "Builder Core with no usage source: its cost record stays pending")
@@ -175,6 +178,8 @@ class LiveWorld:
         self.delays: dict[int, int] = {}              # the reward delay in force for each earning round
         self.resent: list[str] = []                   # each act sent again this round, after running out of gas
         self.resent_total = 0
+        self.scanned = 0                              # the last block searched for redemptions out of gas
+        self.redeemed_again: list[str] = []           # each node's redemption the run sent again
 
     # --- setup ----------------------------------------------------------------
 
@@ -206,9 +211,9 @@ class LiveWorld:
         pw.chmod(0o600)
         self.keys = {}
         authority = ["G"] if s.deployment else []  # Parameters' authority, to announce [deployment]
-        for who in ("deployer", "Treasury", "Keeper", *authority, *self.names()):
+        for who in ("deployer", "Treasury", "Keeper", "Redeemer", *authority, *self.names()):
             c.new_key(who)
-            if who not in ("deployer", "Treasury"):
+            if who not in ("deployer", "Treasury", "Redeemer"):
                 self.keys[who] = c.keystore(who, pw)
         c.deploy_system(c.FULL)
         self.say(f"  local chain {c.RPC}; contracts deployed ({DEPLOYMENT})")
@@ -269,6 +274,7 @@ class LiveWorld:
         if c.current_round() != first:
             raise c.Failed(f"chain round {c.current_round()} began before the run could start in round {first}")
         self.chain_round = self.first = first
+        self.scanned = c.block_number()
         self.round_start = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
         self.say(f"  explorer on http://127.0.0.1:{c.PORT['explorer']}/, keeper running; the file's round 1 is chain round {first}")
         fault = [f"Test fault: {self.at_price[0]} advertises {self.at_price[1]} at exactly its price"] if self.at_price else []
@@ -572,6 +578,7 @@ Unit = "fixed"
         settlements and stakes, and the explorer's figures for it."""
         r = self.chain_round
         wait(f"chain round {r} to end", lambda: c.current_round() > r, ROUND_WAIT)
+        self.redeem_again()
         ended = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
         fees, settled, tickets = self.settled(r)
         stake = self.stakes(r)
@@ -583,6 +590,44 @@ Unit = "fixed"
         self.ended_block = self.round_start = ended
         self.chain_round = r + 1
         return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets)
+
+    def redeem_again(self) -> None:
+        """Send again, from the run's own account, each of a node's ticket
+        redemptions mined since the last search whose receipt failed and
+        whose trace shows a call out of gas (world.mined_outcome).
+
+        The node estimates a redemption's gas against the newest block and
+        adds nothing. When the keeper's round start is mined ahead of it, the
+        redemption is the new round's first and writes the round's fee
+        totals for the first time, which the estimate did not pay for; it
+        runs out of gas, the ticket stays unused, and the unmodified node
+        never sends it again. Anyone may submit a ticket, and its node's
+        half still goes to the node's payout (R-03); it counts in the round
+        it is mined in (R-04). Any other revert is left as it is."""
+        head = c.block_number()
+        if head <= self.scanned:
+            return
+        nodes = {c.ADDR[o.name].lower(): o.name for o in self.s.orchestrators}
+        blocks = c.rpc_batch([("eth_getBlockByNumber", [hex(b), True]) for b in range(self.scanned + 1, head + 1)])
+        self.scanned = head
+        sent = [t for b in blocks for t in b["result"]["transactions"]
+                if (t.get("to") or "").lower() == c.C["Broker"].lower() and t["from"].lower() in nodes
+                and t["input"][:10] == c.sel(REDEEM)]
+        for t in sent:
+            if c.receipt(t["hash"])["status"] == "0x1":
+                continue
+            outcome, _, detail = reverted_with(t["hash"])
+            if outcome != "out_of_gas":
+                continue
+            try:
+                gas = int(c.rpc("eth_estimateGas", [{"from": c.ADDR["Redeemer"], "to": c.C["Broker"], "data": t["input"]}]), 16)
+                again = c.send(c.KEY["Redeemer"], c.C["Broker"], t["input"], gas=gas + gas // 5)
+                line = (f"{nodes[t['from'].lower()]}'s redemption {detail}; sent again as {again['transactionHash']},"
+                        f" {'settled' if again['status'] == '0x1' else 'reverted'}")
+            except c.Failed as refused:
+                line = f"{nodes[t['from'].lower()]}'s redemption {detail}; not sent again: {refused}"
+            self.redeemed_again.append(line)
+            self.say(f"    {line}")
 
     def explorer_round(self, r: int, block: int) -> dict:
         """The explorer's fees, stake and eligible reward for each node in chain

@@ -187,6 +187,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
         for changed in run["changed_parameters"]:
             say(f"  stand-in: {changed['name']} {changed['value']} (rulebook {changed['rulebook']})")
         say(f"  acts on stake sent again after running out of gas: {world.resent_total}")
+        say(f"  node redemptions sent again after running out of gas: {len(world.redeemed_again)}")
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
         # The fee cut as the chain applied it: each node's node amounts over the
         # run against the record's kept, the calculator's ticket by ticket.
