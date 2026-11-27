@@ -18,7 +18,7 @@ ARG RUN_IMAGE=debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a6
 
 FROM ${GO_IMAGE} AS fetch
 ARG NODE_SOURCE=https://github.com/livepeer/node
-ARG NODE_COMMIT=e2b331958a5704016310153a7d33b7a634758f38
+ARG NODE_COMMIT=f45d83fd68f73d195dffe8b45f6cac296d023c49
 WORKDIR /src
 RUN git init -q && git fetch -q --depth 1 "$NODE_SOURCE" "$NODE_COMMIT" && git checkout -q FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = "$NODE_COMMIT"

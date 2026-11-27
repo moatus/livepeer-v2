@@ -84,7 +84,7 @@
   ],
   "node": {
     "source": "https://github.com/livepeer/node",
-    "commit": "e2b331958a5704016310153a7d33b7a634758f38",
+    "commit": "f45d83fd68f73d195dffe8b45f6cac296d023c49",
     "changes": "none: the unmodified node, configured by flags alone",
     "programs": [
       "livepeer-orchestrator",
