@@ -222,6 +222,9 @@ def check_ports(_: scenario.Scenario) -> None:
     expect("51 apps: every port its own", len(set(ports.values()) | set(demo.values())), len(ports) + len(demo))
     expect("51 apps: the run's ports above the demo's", min(ports.values()) > max(demo.values()), True)
     expect("51 apps: the last port", max(ports.values()), base + 100 + 2 * (4 + 51) + 2 + 1)
+    named = scenario.parse((FORMATS / "first-loop.toml").read_text().replace("borealis", "atlas-metrics"))
+    expect("nodes atlas and atlas-metrics: four ports of their own",
+           len({v for k, v in live.layout(named, base).items() if k.startswith("orch-")}), 4)
     # 4 nodes, 50 apps and 2 capabilities end at base + 100 + 2 * (4 + 50) + 2 + 1 = base + 211.
     fits = scenario.parse(text.replace("count = 3 ", "count = 50 "))
     expect("a layout ending at 32767 is laid out", max(live.layout(fits, 32556).values()), 32767)

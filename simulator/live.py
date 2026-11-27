@@ -158,10 +158,10 @@ def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
     run is refused before anything starts."""
     ports, at = {}, base + FIRST_PORT
     for o in s.orchestrators:
-        ports[f"orch-{o.name}"], ports[f"orch-{o.name}-metrics"] = at, at + 1
+        ports[f"orch-{o.name}"], ports[f"orch-{o.name}/metrics"] = at, at + 1  # no name holds a /
         at += 2
     for a in s.apps:
-        ports[f"signer-{a.name}"], ports[f"signer-{a.name}-metrics"] = at, at + 1
+        ports[f"signer-{a.name}"], ports[f"signer-{a.name}/metrics"] = at, at + 1
         at += 2
     ports["sim-discovery"], ports["sim-discovery-metrics"] = at, at + 1
     at += 2
@@ -343,7 +343,7 @@ class LiveWorld:
         nodes = [c.PORT[f"orch-{o.name}"] for o in s.orchestrators]
         for a in s.apps:
             c.start_signer(a.name, node_bin, self.keys[a.name], pw, c.PORT[f"signer-{a.name}"],
-                           c.PORT[f"signer-{a.name}-metrics"], nodes)
+                           c.PORT[f"signer-{a.name}/metrics"], nodes)
         config = c.RUN / "discovery.toml"
         config.write_text(f'Listen = "127.0.0.1:{c.PORT["sim-discovery"]}"\n'
                           f'MetricsListen = "127.0.0.1:{c.PORT["sim-discovery-metrics"]}"\n'
@@ -455,7 +455,7 @@ Price = {usd(self.advertised(o.name, x))}
 Currency = "USD"
 Unit = "fixed"
 """ for x in o.offers))
-        port, metrics = c.PORT[f"orch-{o.name}"], c.PORT[f"orch-{o.name}-metrics"]
+        port, metrics = c.PORT[f"orch-{o.name}"], c.PORT[f"orch-{o.name}/metrics"]
         c.start(f"orchestrator-{o.name}", [
             str(node_bin / "livepeer-orchestrator"), "--config=", "--network", "lp2-demo", "--data-dir", str(d),
             "--listen", f"127.0.0.1:{port}", "--metrics-listen", f"127.0.0.1:{metrics}",
