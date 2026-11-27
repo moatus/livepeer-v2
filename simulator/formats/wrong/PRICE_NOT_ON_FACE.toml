@@ -1,0 +1,22 @@
+# atlas' face is its smallest price, 250000; 900000 is not a whole number of faces.
+name = "price-not-on-face"
+seed = 7
+rounds = 3
+
+[capabilities]
+caption = { runner = "hello-world" }
+upscale = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 },
+  { capability = "upscale", price_micro_usdc = 900000, capacity = 2, cost_micro_usdc = 400000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 3, upscale = 1 }

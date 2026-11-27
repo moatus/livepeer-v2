@@ -1,0 +1,4 @@
+# Not TOML: the string is never closed.
+name = "first-loop
+seed = 7
+rounds = 10
