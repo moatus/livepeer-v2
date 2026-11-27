@@ -321,6 +321,13 @@ def check_mints(per: list[dict], rounds: list[dict], acts: list[dict]) -> list[s
                         f" its claims {claimed.get(n, 0)}")
                 rows[line["chain_round"]]["differs"].append(said)
                 found.append(said)
+                # The chain and the claims disagree: none of the node's claims run in this round is checked.
+                for a in acts:
+                    if (a["round"] == line["round"] and a["act"] == "claim" and a["outcome"] == "succeeded"
+                            and a["node"] == n and a["earned_round"] in rows):
+                        earned = rows[a["earned_round"]]
+                        earned["nodes"][n]["mint_checked"] = False
+                        earned["differs"].append(f"{n}'s claim of chain round {a['earned_round']} is not checked: {said}")
     return found
 
 
@@ -441,6 +448,8 @@ tr.drain td{color:#7a7974}tr.differs td{background:#fdf0ee}.note{color:#52514e;f
 svg text{font:11px system-ui,sans-serif;fill:#52514e}
 """
 STAKE, FEE, REWARD, MINTED, UNMINTED, CAPPED = "#2a78d6", "#eb6834", "#c9c7bf", "#1baf7a", "#a7dfc9", "#b9b8b2"
+DISPUTED = "#f2a7a6"  # a claimed entitlement whose mint the calculator does not agree with
+DISPUTED_LABEL = "disputed: not checked"
 
 
 def share_chart(node: str, per: list[dict]) -> str:
@@ -516,8 +525,10 @@ def reward_chart(per: list[dict]) -> str:
         minted, eligible, capped = int(r["minted_wei"]), int(r["eligible_wei"]), int(r["capped_wei"])
         unchecked = [n for n, x in r["nodes"].items() if not x["mint_checked"]]
         base = 0
+        disputed = sum(int(r["nodes"][n]["eligible_wei"]) for n in unchecked)
         for value, colour, label in ((minted, MINTED, "minted for this round"),
-                                     (eligible - minted, UNMINTED, "eligible, not minted"),
+                                     (disputed, DISPUTED, DISPUTED_LABEL),
+                                     (eligible - minted - disputed, UNMINTED, "eligible, not minted"),
                                      (capped, CAPPED, "capped")):
             if value > 0:
                 parts.append(f'<rect x="{x0:.1f}" y="{y(base + value):.1f}" width="{width:.1f}"'
@@ -601,7 +612,7 @@ def headline(f: dict) -> str:
     tiles = [
         (f"{usdc(t['fees'])} USDC", f"fees settled; the network's half {usdc(t['network'])} USDC"),
         (pct(balance(per)), f"of the nodes' emission earned over all {len(per)} recorded rounds, the drain included"
-                            f" ({pct(balance(half))} over the last {len(half)} of the file's rounds, the drain left out);"
+                            f" ({pct(balance(half))} over the last {len(half)} of the file's rounds the record holds, the drain left out);"
                             " the rest is capped_wei: the stake cap, rounding, and rounds with no fees or no stake"),
         minted,
         (", ".join(f"{n} {pct(last['nodes'][n]['stake_share'])}" for n in nodes),
@@ -649,7 +660,9 @@ def render(f: dict) -> str:
                 " that mint is not shown as minted.</p>")
     body.append(f'<p class="legend"><span><i class="sw" style="background:{MINTED};height:10px"></i>minted for the round</span>'
                 f'<span><i class="sw" style="background:{UNMINTED};height:10px"></i>eligible, not minted</span>'
-                f'<span><i class="sw" style="background:{CAPPED};height:10px"></i>capped</span></p>')
+                + (f'<span><i class="sw" style="background:{DISPUTED};height:10px"></i>{DISPUTED_LABEL}: claimed, its mint'
+                   " not the calculator's</span>" if f["mint_differs"] else "")
+                + f'<span><i class="sw" style="background:{CAPPED};height:10px"></i>capped</span></p>')
     body.append(reward_chart(per))
     nm = f["never_minted"]
     if not nm["final_rounds"]:
@@ -697,8 +710,6 @@ def render(f: dict) -> str:
     d = f["delegators"]
     if d is None:
         body.append(f"<p>No delegator figures: {E(f['delegators_why'])}.</p>")
-    if f["delegators_usdc"]:
-        body.append(f"<p>{E(f['delegators_usdc'])}</p>")
     else:
         body.append(table(["strategy", "delegators", "mean yield", "min yield", "max yield", "mean LPT", "min LPT",
                            "max LPT"],
@@ -709,6 +720,8 @@ def render(f: dict) -> str:
             ["delegator", "strategy", "average bonded LPT", "LPT reward", "yield"],
             [[h["name"], h["strategy"], lpt(h["average_bonded_wei"]), lpt(h["lpt_wei"]), pct(h["yield_ppm"])]
              for h in d["holders"]]) + "</details>")
+    if f["delegators_usdc"]:
+        body.append(f"<p>{E(f['delegators_usdc'])}</p>")
     body.append("<h2>By round</h2>")
     body.append('<p class="note">Fees are those settled in the round\'s chain round. Minted is what claims minted for'
                 " that round as the earning round. Grey rows are the drain; a red row is one where the record's own"

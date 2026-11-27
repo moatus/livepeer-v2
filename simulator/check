@@ -62,6 +62,9 @@ reader and the calculator. No chain, node or network; seconds.
   is left out of every minted figure, flagged, and holders get no LPT; the
   run row gives fee and stake shares; a round with no fees says so; nodes
   claiming on their own bonds with no delegators get their own LPT; a
+  disputed claim has its own chart segment, a chain round minting other
+  than its claims leaves them unchecked, and live-start's page shows its
+  22 delegators and the strategy table; a
   300-round page draws every bar wider than nothing.
 
 Exit 0 passed, 1 failed, 2 could not run.
@@ -977,6 +980,29 @@ def check_report_cases(_: scenario.Scenario) -> None:
             g["run"]["minted_wei"], g["run"]["minted_unchecked_wei"], earned["nodes"][claim["node"]]["mint_checked"],
             bool(earned["differs"]), g["delegators"], 'stroke="#e34948"' in page, "A mint differs from the calculator" in page),
             (str(int(f["run"]["minted_wei"]) - real), str(real + scenario.LPT_WEI), False, True, None, True, True))
+        disputed = f'<title>round {earned["round"]}: {report.DISPUTED_LABEL} {report.lpt(real)} LPT</title>'
+        expect("the disputed claim's own chart segment, not counted as eligible and not minted",
+               (disputed in page, f'<title>round {earned["round"]}: eligible, not minted' in page), (True, False))
+        # The chain's minted for a round one LPT above its claims, the claims unchanged.
+        chain = tmp / "chain-mint"
+        shutil.copytree(folder, chain)
+        lines = record.read_lines(chain / "rounds.jsonl")
+        line = next(x for x in lines if int(x["orchestrators"][claim["node"]]["minted_wei"]))
+        line["orchestrators"][claim["node"]]["minted_wei"] = str(int(line["orchestrators"][claim["node"]]["minted_wei"])
+                                                                + scenario.LPT_WEI)
+        (chain / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        claims = [a for a in record.read_lines(folder / "acts.jsonl") if a["act"] == "claim" and a["outcome"] == "succeeded"
+                  and a["round"] == line["round"] and a["node"] == claim["node"]]
+        g = report.figures_of(chain)
+        page = report.render(g)
+        left = sum(int(a["minted_wei"]) for a in claims)
+        print(f"   the chain minting 1 LPT above {claim['node']}'s claims in chain round {line['chain_round']}: left out"
+              f" {report.lpt(g['run']['minted_unchecked_wei'])} LPT")
+        expect("a chain round's mint above its claims leaves those claims unchecked", (
+            g["run"]["minted_wei"], g["run"]["minted_unchecked_wei"], g["delegators"],
+            all(f'<title>round {next(r["round"] for r in g["per_round"] if r["chain_round"] == a["earned_round"])}:'
+                f' {report.DISPUTED_LABEL} ' in page for a in claims)),
+            (str(int(f["run"]["minted_wei"]) - left), str(left), None, True))
         own = own_bonds_only(folder, tmp)
         h = report.figures_of(own)
         mine = {n: x["own_lpt_wei"] for n, x in h["run"]["nodes"].items()}
@@ -985,6 +1011,12 @@ def check_report_cases(_: scenario.Scenario) -> None:
                {n: v is not None and int(v) > 0 for n, v in mine.items()}, h["delegators_why"]),
                (None, [], {n: True for n in mine}, "the file has no delegators"))
     page = report.render(f)
+    shown = page[page.index("<summary>Each delegator</summary>"):] if "<summary>Each delegator</summary>" in page else ""
+    holders = shown[:shown.index("</details>")].count("<tr><td>") if shown else 0
+    print(f"   live-start's page: the strategy table {'<th>mean yield</th>' in page}, each delegator {holders}")
+    expect("live-start's page shows the strategy table and each delegator", ("<th>mean yield</th>" in page, holders),
+           (True, len(f["delegators"]["holders"]) if f["delegators"] else -1))
+    expect("live-start's delegators", len((f["delegators"] or {}).get("holders", [])), 22)
     for n, x in f["run"]["nodes"].items():
         fees = sum(r["nodes"][n]["fees"] for r in f["per_round"])
         stake = sum(int(r["nodes"][n]["stake_wei"]) for r in f["per_round"])
