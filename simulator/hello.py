@@ -2,6 +2,10 @@
 as one offer, with the GET /health a node checks. With hold_ms, each job is
 held that many milliseconds before the example answers it, so a node's
 capacity can bind.
+A job whose JSON body says "fail": true is answered 500 with the
+launcher's own error before it reaches the example: the simulator's own
+failure of a node that serves badly, sent by the run for the jobs its
+draws fail.
 
     python hello.py <runner.py> <port> <hold_ms> <node url> <secret file> <app> <price USD> <capacity>
 
@@ -52,10 +56,23 @@ async def hold(request, handler):
     return await handler(request)
 
 
+@web.middleware
+async def failing(request, handler):
+    if request.method == "POST" and request.can_read_body:
+        try:
+            body = await request.json()  # aiohttp keeps the body, so the example reads it again
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get("fail") is True:
+            return web.Response(status=500, text="failed by the simulator")
+    return await handler(request)
+
+
 def run_app(app, **kwargs):
     app.router.add_get("/health", health)
     if hold_ms:
         app.middlewares.append(hold)
+    app.middlewares.append(failing)
     return serve(app, **{**kwargs, "port": int(port)})
 
 

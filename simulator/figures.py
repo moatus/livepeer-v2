@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RULEBOOK = "october-main-text-v8"  # the rulebook the record's figures are read under
-SCORE = 10**6  # nobody votes in these runs: every node at the full score
+SCORE = 10**6  # the full score: a node's eligible reward is its pay at it (R-11)
 
 
 class CalculatorMissing(Exception):
@@ -95,3 +95,40 @@ def buyback_split() -> dict[str, int]:
     the treasury, to the validators (R-16). A scenario does not change them."""
     values = calculator()[2]
     return {k: int(values[f"buyback_{k}_ppm"]) for k in ("burn", "treasury", "validator")}
+
+
+def paid_at(chain_round: int, fees: dict[str, int], stake_wei: dict[str, int], node: str, score: int,
+            changed: dict[str, int] | None = None) -> int:
+    """The calculator's pay of one node's claim of a chain round with these
+    fees and stakes, at the score the claim read (R-08, R-11: the score
+    applied inside the one division)."""
+    calculate, parameters, _ = changed_calculator(tuple(sorted((changed or {}).items())))
+    nodes = [{"node": n, "fees_micro_usdc": str(fees.get(n, 0)), "stake_wei": str(stake_wei[n]),
+              "score": str(score if n == node else SCORE)} for n in stake_wei]
+    return int(calculate("round", {"round": str(chain_round - 1), "nodes": nodes}, parameters, {})["paid_wei"][node])
+
+
+def scores(stakes: list[tuple[int, dict[str, int]]], steps: list[dict], changed: dict[str, int] | None = None) -> dict:
+    """The calculator's validators case (R-11, R-13): `stakes` gives each
+    node's stake at the start of each chain round from that round on, as
+    (chain round, {node: wei}); `steps` are opt_in, vote and observe steps,
+    each with its `step` label and chain `round`. {"observed": [{"step",
+    "members", "score"}], "refused": [{"step", "code"}]}, scores as int."""
+    calculate, parameters, _ = changed_calculator(tuple(sorted((changed or {}).items())))
+    out = calculate("validators", {"stakes": [{"from_round": str(r), "stake_wei": {n: str(v) for n, v in st.items()}}
+                                              for r, st in stakes], "steps": steps}, parameters, {})
+    return {"observed": [{**x, "score": int(x["score"])} for x in out["observed"]], "refused": out["refused"]}
+
+
+def validator_pay(chain_round: int, members: dict[str, int], changed: dict[str, int] | None = None) -> dict:
+    """R-10's two amounts for a chain round and each member's pay (R-14), the
+    calculator's, for the round's members and their stakes at its start:
+    {"validators_wei": int, "treasury_wei": int, "paid_wei": {member: int}}.
+    What the division leaves goes to the treasury beside its own amount."""
+    calculate, parameters, _ = changed_calculator(tuple(sorted((changed or {}).items())))
+    shares = calculate("ceiling", {"round": str(chain_round - 1)}, parameters, {})
+    paid = calculate("validator-pay", {"round": str(chain_round - 1),
+                                       "members": [{"node": n, "stake_wei": str(v)} for n, v in members.items()]},
+                     parameters, {})["paid_wei"] if members else {}
+    return {"validators_wei": int(shares["validators_wei"]), "treasury_wei": int(shares["treasury_wei"]),
+            "paid_wei": {n: int(paid[n]) for n in members}}

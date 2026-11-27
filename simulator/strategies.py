@@ -310,3 +310,69 @@ def delegate(delegator: scenario.Delegator, view: View, draw) -> list:
 def operate(orchestrator: scenario.Orchestrator, view: View, draw) -> list:
     """An orchestrator's acts for the round, by the strategy the file names."""
     return ORCHESTRATOR_STRATEGIES[orchestrator.strategy](orchestrator, view, draw)
+
+
+# --- the validator role ---------------------------------------------------------
+
+def served(view: View, back: int) -> dict[str, int]:
+    """honest's scores for the ended round `back` rounds before the last: for
+    each node with at least one job sent in it, floor(served x 10^6 / sent).
+    None of a node with no jobs that round, nor of a round before the run."""
+    out = {}
+    for name, node in view.nodes.items():
+        if len(node.jobs_sent_by_round) > back:
+            sent = node.jobs_sent_by_round[-1 - back]
+            if sent:
+                out[name] = (sent - node.jobs_failed_by_round[-1 - back]) * scenario.MILLION // sent
+    return out
+
+
+def honest(s: scenario.Scenario, o: scenario.Orchestrator, view: View) -> dict[str, int]:
+    """What it saw of the last ended round."""
+    return served(view, 0)
+
+
+def absent(s: scenario.Scenario, o: scenario.Orchestrator, view: View) -> dict[str, int]:
+    """Opted in and seated, it never votes."""
+    return {}
+
+
+def late(s: scenario.Scenario, o: scenario.Orchestrator, view: View) -> dict[str, int]:
+    """What honest would have voted late_rounds rounds earlier."""
+    return served(view, o.late_rounds)
+
+
+def colluding(s: scenario.Scenario, o: scenario.Orchestrator, view: View) -> dict[str, int]:
+    """10^6 for every node of its group (the file's colluding validators of
+    the same validator_group, itself included) and 0 for every other node."""
+    group = {x.name for x in s.orchestrators if x.validator == "colluding" and x.validator_group == o.validator_group}
+    return {n: scenario.MILLION if n in group else 0 for n in view.nodes}
+
+
+VALIDATOR_STRATEGIES = {"honest": honest, "absent": absent, "late": late, "colluding": colluding}
+
+
+def validate(s: scenario.Scenario, o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """A validator's votes for the round: while it is a member of the round
+    (`me["member"]`), one vote for each node, in byte order of name, whose
+    score by its strategy differs from its own standing vote on it
+    (`me["votes"]`; none counts as 10^6, R-11). Every node is scored alike,
+    its own included."""
+    if not view.me.get("member"):
+        return []
+    standing = view.me.get("votes", {})
+    wanted = VALIDATOR_STRATEGIES[o.validator](s, o, view)
+    return [StakeAct(o.name, "vote", {"node": o.name, "target": n, "score": wanted[n]})
+            for n in by_name(wanted) if wanted[n] != standing.get(n, scenario.MILLION)]
+
+
+def opt_in_round(o: scenario.Orchestrator) -> int:
+    """The file's round a validator opts in: the first in which its node's own
+    bond counts, round 1 for a node there from the start, else the round
+    after it entered (a bond counts from the round after it was made)."""
+    return 1 if o.enter_round <= 1 else o.enter_round + 1
+
+
+def opt_in(o: scenario.Orchestrator) -> StakeAct:
+    """The validator role's act at the run's start: its node opts in (R-13)."""
+    return StakeAct(o.name, "opt-in", {"node": o.name})

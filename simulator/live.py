@@ -55,7 +55,8 @@ from pathlib import Path
 import record
 import scenario
 import upstream
-from world import ACTS, OFFER_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, View, mined_outcome
+from world import ACTS, OFFER_ACTS, VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, \
+    fails, mined_outcome
 
 sys.path.insert(0, str(upstream.ROOT / "demo"))
 import common as c  # noqa: E402
@@ -84,6 +85,11 @@ FEE_SHARE_SET = "FeeShareSet(address,uint256,uint256)"
 REDEEM = "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"
 CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
 PARTS_WITHDRAWN = "PartsWithdrawn(address,address,uint256[],uint256)"
+SHARES_MINTED = "RoundSharesMinted(uint256,uint256,uint256)"
+VALIDATOR_PAID = "ValidatorPaid(uint256,address,address,uint256,uint256,uint256)"
+# The validator role's acts, as Scores takes them (R-11, R-13), sent as the validator's own key.
+SCORES = {"opt-in": "optIn(address)", "vote": "vote(address,address,uint256)"}
+MINT_WAIT = 60  # seconds: the keeper mints a round's shares once it has started the next
 # A test fault, never set by a scenario file: LP2_SIMULATOR_TEST_FAULT=advertise-at-price:<node>/<capability>
 # has that node advertise that offer at exactly its price, not one less, so a job
 # sends one ticket more than its price: the run must end SETTLED_OVER_BOOKED.
@@ -345,6 +351,10 @@ class LiveWorld:
         self.bb: dict | None = None                   # run.json's buyback, with buys on schedule
         self.market_read: dict | None = None          # the round's market step, for its read
         self.offers: dict[str, dict[str, tuple[int, int]]] = {}  # each entered node's offers in force: (price, capacity)
+        self.tally = Tally([o.name for o in s.orchestrators])  # what a validator observes, from the apps' outcomes
+        self.node_jobs: dict[str, int] = {}           # each node's jobs so far this round, for its failure draws
+        self.validating = any(o.validator for o in s.orchestrators)
+        self.votes: dict[str, dict[str, int]] = {o.name: {} for o in s.orchestrators if o.validator}
 
     # --- setup ----------------------------------------------------------------
 
@@ -714,6 +724,8 @@ class LiveWorld:
         nodes = self.public[1]
         if name in self.engines:
             me = {"deposit_micro_usdc": c.call(c.C["Broker"], "getSenderInfo(address)", c.ADDR[name])}
+        elif name in self.votes:
+            me = {"member": name in self.members(self.chain_round), "votes": dict(self.votes[name])}
         elif any(d.name == name for d in self.s.delegators):
             me = self.holder(name, nodes)
         else:
@@ -763,8 +775,15 @@ class LiveWorld:
                               and n + self.delays[n] <= r <= n + self.delays[n] + record.CLAIM_WINDOW)
             nodes[o] = NodeView(offers.get(o, {}), by_round.get(r - 1, {}).get(o, 0), stake[o], due[o],
                                 tuple(by_round.get(n, {}).get(o, 0) for n in earned), claimable,
-                                tuple(n for n, _, cl in mine if cl), cut, after if after_from else kept)
+                                tuple(n for n, _, cl in mine if cl), cut, after if after_from else kept,
+                                jobs_sent_by_round=self.tally.of(o)[0], jobs_failed_by_round=self.tally.of(o)[1])
         return nodes
+
+    def members(self, chain_round: int, block="latest") -> list[str]:
+        """Scores' members of the chain round, by name, in byte order."""
+        words = c.words(c.C["Scores"], "membersAt(uint256)", chain_round, block=block)
+        by = {c.ADDR[o.name].lower(): o.name for o in self.s.orchestrators}
+        return sorted((by[f"0x{w:040x}"] for w in words[2:2 + words[1]]), key=str.encode)
 
     def apply(self, act: Job) -> dict:
         """What came of one job: its outcome, Builder Core's failure kind when
@@ -772,12 +791,18 @@ class LiveWorld:
         if act.to is None:
             return {"outcome": "refused", "code": "no_offering", "booked_micro_usdc": 0}
         self.in_round(f"{act.who}'s {act.capability} job")
-        return self.loop.run_until_complete(self.job(act))
+        self.node_jobs[act.to] = self.node_jobs.get(act.to, 0) + 1
+        fail = fails(self.s, act.to, self.chain_round - self.first + 1, self.node_jobs[act.to])
+        done = self.loop.run_until_complete(self.job(act, fail))
+        self.tally.job(act.to, done["outcome"] == "succeeded")
+        return done
 
     def stake_act(self, act: StakeAct) -> dict:
         """One act on stake by lp2-stake, as `act.who`: succeeded, or refused
         with the contract's code; a claim's mint and a withdrawal's LPT read
         from its transaction's events."""
+        if act.act in VALIDATOR_ACTS:
+            return self.validator_act(act)
         if act.act in OFFER_ACTS:
             return self.offer_act(act)
         argv = [act.act]
@@ -805,8 +830,9 @@ class LiveWorld:
         got = c.receipt(last.split("tx ")[-1].rstrip(")"))
         results = {}
         if act.act == "claim":
-            results["minted_wei"] = sum(int(lg["data"][2 + 64 * 2:2 + 64 * 3], 16) for lg in got["logs"]
-                                        if lg["topics"][0] == c.topic(CLAIMED))
+            claimed = [lg["data"][2:] for lg in got["logs"] if lg["topics"][0] == c.topic(CLAIMED)]
+            results["minted_wei"] = sum(int(d[64 * 2:64 * 3], 16) for d in claimed)
+            results["score"] = int(claimed[0][64:128], 16)  # Claimed: (payout, score, paid, cut, pot)
         elif act.act == "withdraw-parts":
             results["received_wei"] = sum(int(lg["data"][2 + 64:2 + 128], 16) for lg in got["logs"]
                                           if lg["topics"][0] == c.topic(PARTS_WITHDRAWN))
@@ -839,6 +865,32 @@ class LiveWorld:
         self.say(f"    read back: {node}'s {'reward cut' if cut else 'fee share'} is {read:,} from chain round {start}"
                  f" ({'StakeLedger.cutAt' if cut else 'TicketBroker.feeShareOf'}), as set")
 
+    def validator_act(self, act: StakeAct) -> dict:
+        """An opt-in or a vote, sent to Scores as the validator's own key, as
+        the demo sends them: asked first, and refused with the contract's own
+        code when it would revert; else sent with a fifth over its estimate,
+        as lp2-stake sends, and refused with the code it reverted with when
+        mined, if it did."""
+        a = act.args
+        args = (c.ADDR[a["node"]],) if act.act == "opt-in" else (c.ADDR[a["node"]], c.ADDR[a["target"]], a["score"])
+        call = {"from": c.ADDR[act.who], "to": c.C["Scores"], "data": c.calldata(SCORES[act.act], *args)}
+        asked = c.rpc_batch([("eth_estimateGas", [call])])[0]
+        if "error" in asked:
+            data = asked["error"].get("data") or "0x"
+            data = data if isinstance(data, str) else data.get("data", "0x")
+            return {"outcome": "refused", "code": errors().get(data[:10], data), "results": {}}
+        gas = int(asked["result"], 16)
+        got = c.send(c.KEY[act.who], c.C["Scores"], SCORES[act.act], *args, gas=gas + gas // 5)
+        if got["status"] != "0x1":
+            outcome, code, detail = reverted_with(got["transactionHash"])
+            if outcome == "out_of_gas":
+                return {"outcome": "out_of_gas", "code": None, "results": {}, "detail": detail}
+            self.say(f"    {act.who}'s {act.act} was accepted when asked and refused when mined: {code} ({detail})")
+            return {"outcome": "refused", "code": code, "results": {}}
+        if act.act == "vote":
+            self.votes[act.who][a["target"]] = a["score"]
+        return {"outcome": "succeeded", "code": None, "results": {}}
+
     def apply_all(self, acts: dict[str, list]) -> dict[str, list[dict]]:
         """Each participant's acts on stake, in its order, the participants at
         once: their keys are their own. What came of each, by participant.
@@ -865,12 +917,12 @@ class LiveWorld:
         self.in_round("the round's acts on stake and offers")
         return done
 
-    async def job(self, act: Job) -> dict:
+    async def job(self, act: Job, fail: bool = False) -> dict:
         from livepeer_builder import JobRequest
         from livepeer_builder.errors import JobFailed
         engine, actor, _ = self.engines[act.who]
         request = JobRequest(app=act.capability, path=RUNNERS[self.s.capabilities[act.capability]][1],
-                             payload={"name": act.who})
+                             payload={"name": act.who, **({"fail": True} if fail else {})})
         try:
             job = (await on_node(self.url(act.to), lambda: engine.jobs.run(actor, request))).job
         except JobFailed as failed:
@@ -880,12 +932,21 @@ class LiveWorld:
     def apply_at_once(self, acts: list[Job]) -> list[dict]:
         """Jobs sent together: each as `apply` does it, all at once. Which of
         them a full node refuses is the race's."""
+        failing = {}
+        for i, a in enumerate(acts):
+            if a.to is not None:
+                self.node_jobs[a.to] = self.node_jobs.get(a.to, 0) + 1
+                failing[i] = fails(self.s, a.to, self.chain_round - self.first + 1, self.node_jobs[a.to])
+
         async def all_of():
-            return await asyncio.gather(*[self.job(a) for a in acts if a.to is not None])
+            return await asyncio.gather(*[self.job(a, failing[i]) for i, a in enumerate(acts) if a.to is not None])
         self.in_round(f"{len(acts)} job(s) at once")
         began = time.monotonic()
         got = iter(self.loop.run_until_complete(all_of()))
         out = [next(got) if a.to is not None else self.apply(a) for a in acts]
+        for a, o in zip(acts, out):
+            if a.to is not None:
+                self.tally.job(a.to, o["outcome"] == "succeeded")
         counts = {}
         for o in out:
             counts[o["code"] or "succeeded"] = counts.get(o["code"] or "succeeded", 0) + 1
@@ -911,8 +972,34 @@ class LiveWorld:
         self.ended_block = self.round_start = ended
         self.chain_round = r + 1
         market, self.market_read = self.market_read, None
-        return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets, market,
+        self.tally.end_round()
+        self.node_jobs = {}
+        read = RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets, market,
                          offers=self.listing())
+        if self.validating:
+            read = self.validated(read, ended)
+        return read
+
+    def validated(self, read: RoundRead, ended: int) -> RoundRead:
+        """The round's scores, read at its last block, its members, and R-10's
+        two amounts with each member's pay, from the mint the keeper sends
+        once the next round has started (RoundSharesMinted, ValidatorPaid)."""
+        import dataclasses
+        r, nodes = read.chain_round, [o.name for o in self.s.orchestrators]
+        scores = dict(zip(nodes, c.calls([(c.C["Scores"], "scoreOf(address)", (c.ADDR[n],)) for n in nodes], ended - 1)))
+        members = self.members(r, ended - 1)
+        round_topic = f"0x{r:064x}"
+
+        def minted():
+            return [lg for lg in c.logs(c.C["Claims"], SHARES_MINTED) if lg["topics"][1] == round_topic]
+        shares = wait(f"the keeper's mint of chain round {r}'s shares", minted, MINT_WAIT)[0]
+        words = [int(shares["data"][2 + i:66 + i], 16) for i in (0, 64)]
+        paid = {}
+        for lg in c.logs(c.C["Claims"], VALIDATOR_PAID):
+            if lg["topics"][1] == round_topic:
+                paid[c.name("0x" + lg["topics"][2][-40:])] = int(lg["data"][2 + 64:2 + 128], 16)  # (payout, paid, cut, pot)
+        return dataclasses.replace(read, scores=scores, members=members,
+                                   validator_pay={"validators_wei": words[0], "treasury_wei": words[1], "paid_wei": paid})
 
     def wait_round_end(self, r: int) -> None:
         """Wait for chain round r to end, searching for a node's redemption

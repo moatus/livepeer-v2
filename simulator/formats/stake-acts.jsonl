@@ -9,3 +9,7 @@
 {"round":4,"who":"holder-01","act":"rebond","node":"borealis","amount_wei":"20000000000000000000","outcome":"succeeded"}
 {"round":4,"who":"holder-01","act":"withdraw-unbonded","outcome":"refused","code":"UNBOND_NOT_READY"}
 {"round":4,"who":"holder-01","act":"withdraw-fees","node":"borealis","earned_rounds":[11],"outcome":"refused","code":"CLAIM_TOO_EARLY"}
+{"round":1,"who":"atlas","act":"opt-in","node":"atlas","outcome":"succeeded"}
+{"round":1,"who":"atlas","act":"vote","node":"atlas","target":"fornax","score":500000,"outcome":"refused","code":"NOT_VALIDATOR"}
+{"round":2,"who":"atlas","act":"vote","node":"atlas","target":"fornax","score":500000,"outcome":"succeeded"}
+{"round":2,"who":"atlas","act":"vote","node":"atlas","target":"fornax","score":1000001,"outcome":"refused","code":"SCORE_OUT_OF_RANGE"}

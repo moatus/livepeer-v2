@@ -237,7 +237,8 @@ def figures_of(folder: Path) -> dict:
            "nodes": [], "per_round": [], "run": None, "unsettled": [], "never_minted": None,
            "buyback": None, "market": None, "changes": [], "delegators": None, "delegators_why": None,
            "delegators_usdc": None, "mint_differs": [], "stand_ins": run.get("stand_ins", []),
-           "warnings": run.get("warnings", []), "offers": None}
+           "warnings": run.get("warnings", []), "offers": None,
+           "validators": None}
     if s is not None and refused is None:
         out["reconciled_again"] = record.reconcile(s, run, acts, rounds)
     if not rounds:
@@ -280,7 +281,7 @@ def figures_of(folder: Path) -> dict:
         row["eligible_wei"] = str(sum(int(x["eligible_wei"]) for x in row["nodes"].values()))
         out["per_round"].append(row)
     per = out["per_round"]
-    out["mint_differs"] = check_mints(per, rounds, acts)
+    out["mint_differs"] = check_mints(per, rounds, acts, s.in_force if s is not None else None)
     for row in per:
         row["minted_wei"] = str(sum(int(x["minted_wei"]) for x in row["nodes"].values() if x["mint_checked"]))
     total = {k: sum(r[k] for r in per) for k in ("fees", "kept", "network")}
@@ -317,6 +318,8 @@ def figures_of(folder: Path) -> dict:
                            "first_closes": closes[0], "final_rounds": sum(1 for c in closes if c < last)}
     delegators(out, s, run, acts, rounds, claims, refused)
     out["offers"] = offers_by_round(s, acts, rounds)
+    if s is not None and refused is None and "members" in rounds[0]:
+        out["validators"] = validators(s, acts, rounds, per)
     return out
 
 
@@ -343,9 +346,68 @@ def offers_by_round(s, acts: list[dict], rounds: list[dict]) -> list[dict] | Non
     return out
 
 
-def check_mints(per: list[dict], rounds: list[dict], acts: list[dict]) -> list[str]:
-    """Each claim's mint against the calculator's eligible reward of its
-    earning round (every score is 10^6), and each round's minted on the chain
+def validators(s: scenario.Scenario, acts: list[dict], rounds: list[dict], per: list[dict]) -> dict:
+    """The validator role over the run, each figure a rule defines the
+    calculator's: its validators case for the record's opt-ins and votes
+    gives each round's members and each node's score (R-11, R-13); each
+    validator's standing votes at each round's end are its votes the case
+    took; each claim's pay at the score it read and at 10^6 (R-08, R-11);
+    each member's pay and the treasury's (R-10, R-14)."""
+    stakes, steps, labels = record.validator_steps(acts, rounds)
+    got = figures.scores(stakes, steps, s.deployment)
+    refused = {labels[x["step"]] for x in got["refused"]}
+    seen = {labels[x["step"]][1:]: x for x in got["observed"]}
+    nodes = list(rounds[0]["orchestrators"])
+    kinds = {o.name: o.validator for o in s.orchestrators if o.validator}
+    standing = {v: {} for v in kinds}
+    by_round = []
+    for line in rounds:
+        r = line["round"]
+        for i, a in enumerate(acts):
+            if a["round"] == r and a["act"] == "vote" and i not in refused:
+                standing[a["who"]][a["target"]] = a["score"]
+        members = sorted(seen[(r, nodes[0])]["members"], key=str.encode)
+        pay = figures.validator_pay(line["chain_round"], {m: int(line["orchestrators"][m]["stake_wei"]) for m in members},
+                                    s.in_force(r))
+        by_round.append({"round": r, "drain": r > s.rounds, "members": members,
+                         "scores": {n: seen[(r, n)]["score"] for n in nodes},
+                         "votes": {v: dict(standing[v]) for v in kinds},
+                         "pay_wei": {m: str(x) for m, x in pay["paid_wei"].items()},
+                         "treasury_wei": str(pay["treasury_wei"] + pay["validators_wei"] - sum(pay["paid_wei"].values()))})
+    rows = {x["chain_round"]: x for x in per}
+    paid = {n: {"at_score_wei": 0, "at_full_wei": 0, "claims": 0} for n in nodes}
+    for a in acts:
+        if a["act"] == "claim" and a["outcome"] == "succeeded" and a["earned_round"] in rows:
+            node = rows[a["earned_round"]]["nodes"]
+            fees = {n: x["fees"] for n, x in node.items()}
+            stake = {n: int(x["stake_wei"]) for n, x in node.items()}
+            score = a.get("score", figures.SCORE)
+            paid[a["node"]]["at_score_wei"] += figures.paid_at(a["earned_round"], fees, stake, a["node"], score,
+                                                                s.in_force(rows[a["earned_round"]]["round"]))
+            paid[a["node"]]["at_full_wei"] += int(node[a["node"]]["eligible_wei"])
+            paid[a["node"]]["claims"] += 1
+    served = {n: {"sent": 0, "failed": 0} for n in nodes}
+    for a in acts:
+        if a["act"] == "job" and a["to"] in served:
+            served[a["to"]]["sent"] += 1
+            served[a["to"]]["failed"] += a["outcome"] != "succeeded"
+    groups = {}
+    for o in s.orchestrators:
+        if o.validator == "colluding":
+            groups.setdefault(o.validator_group, []).append(o.name)
+    return {"kinds": kinds, "late_rounds": {o.name: o.late_rounds for o in s.orchestrators if o.validator == "late"},
+            "groups": [groups[g] for g in sorted(groups)],
+            "failing": {o.name: o.fail_millionths for o in s.orchestrators if o.fail_millionths},
+            "by_round": by_round, "served": served,
+            "paid": {n: {k: str(v) if k.endswith("_wei") else v for k, v in x.items()} for n, x in paid.items()},
+            "pay_wei": {v: str(sum(int(x["pay_wei"].get(v, 0)) for x in by_round)) for v in kinds},
+            "treasury_wei": str(sum(int(x["treasury_wei"]) for x in by_round))}
+
+
+def check_mints(per: list[dict], rounds: list[dict], acts: list[dict], in_force=None) -> list[str]:
+    """Each claim's mint against the calculator's pay for its earning round at
+    the score it read (its eligible reward at 10^6, and for a claim with no
+    score, of a record from before scores), and each round's minted on the chain
     against its claims. A claim that differs, or names a round the record has
     no line for, is an observation the page shows as such: its earning
     round's node is marked unchecked and the round flagged. What differs, in words."""
@@ -360,10 +422,15 @@ def check_mints(per: list[dict], rounds: list[dict], acts: list[dict]) -> list[s
                          " round the record has no line for")
             continue
         node = row["nodes"][a["node"]]
-        if a["minted_wei"] != node["eligible_wei"]:
+        want, score = node["eligible_wei"], a.get("score", figures.SCORE)
+        if score != figures.SCORE:
+            want = str(figures.paid_at(a["earned_round"], {n: x["fees"] for n, x in row["nodes"].items()},
+                                       {n: int(x["stake_wei"]) for n, x in row["nodes"].items()}, a["node"], score,
+                                       in_force(row["round"]) if in_force else None))
+        if a["minted_wei"] != want:
             node["mint_checked"] = False
             said = (f"{a['node']}'s claim of chain round {a['earned_round']} minted {a['minted_wei']} wei, the calculator's"
-                    f" eligible reward is {node['eligible_wei']}")
+                    f" pay at score {score:,} is {want}")
             row["differs"].append(said)
             found.append(said)
     for line in rounds:
@@ -647,7 +714,7 @@ h1{font-size:1.6em;margin-bottom:.2em}h2{margin-top:2em;border-bottom:1px solid 
 .tile b{display:block;font-size:1.4em}.tile span{color:#52514e;font-size:.9em}
 table{border-collapse:collapse;margin:.5em 0 1.5em;font-size:13px}th,td{padding:3px 8px;border-bottom:1px solid #eee;text-align:right}
 th{background:#f3f2ef;position:sticky;top:0}td:first-child,th:first-child{text-align:left}
-tr.drain td{color:#7a7974}tr.differs td{background:#fdf0ee}.note{color:#52514e;font-size:.92em}
+tr.drain td{color:#7a7974}tr.differs td{background:#fdf0ee}tr.median td{font-weight:600;border-bottom:2px solid #ccc}.note{color:#52514e;font-size:.92em}
 .charts{display:flex;flex-wrap:wrap;gap:16px}.legend span{display:inline-block;margin-right:1em}
 .sw{display:inline-block;width:14px;height:4px;vertical-align:middle;margin-right:4px}
 svg text{font:11px system-ui,sans-serif;fill:#52514e}
@@ -910,7 +977,111 @@ def summary(f: dict) -> list[str]:
                  f" {lpt(emitted).split('.')[0]} LPT a round on average, against a starting stake of"
                  f" {lpt(stake).split('.')[0]} LPT, so LPT amounts and yields are large and no forecast")
     out.append("Read it knowing these stand-ins: " + "; ".join(stand) + ".")
+    return validators_said(f) + out
+
+
+def names(xs) -> str:
+    xs = list(xs)
+    return ", ".join(xs[:-1]) + (" and " if len(xs) > 1 else "") + (xs[-1] if xs else "")
+
+
+KIND_SAID = {"honest": "voted, for each node, the share of the jobs the apps sent it in the last round that succeeded",
+             "absent": "never voted, which counts as 100% (R-11)"}
+
+
+def validators_said(f: dict) -> list[str]:
+    """The validator role in plain sentences: which node served badly and how
+    its score moved; what each kind of validator voted and what the median
+    did with it; and each node's reward against what 100% would have paid."""
+    v = f["validators"]
+    if v is None:
+        return []
+    out = []
+    rounds = [x for x in v["by_round"] if not x["drain"]]
+    for n in v["failing"]:
+        sv = v["served"][n]
+        moved = ", ".join(pct(x["scores"][n]) for x in rounds)
+        out.append(f"{n} failed {sv['failed']} of the {sv['sent']} jobs the apps sent it"
+                   f" ({pct(record.share(sv['failed'], sv['sent']))}). Its score, the median of the validators' votes,"
+                   f" was by round {moved}.")
+    kinds = v["kinds"]
+    said = []
+    for kind in ("honest", "absent", "late", "colluding"):
+        who = [n for n, k in kinds.items() if k == kind]
+        if not who:
+            continue
+        if kind == "late":
+            for n in who:
+                said.append(f"{n} (late) voted what an honest validator would have voted {rounds_said(str(v['late_rounds'][n]))}"
+                            " earlier")
+        elif kind == "colluding":
+            for g in v["groups"]:
+                said.append(f"{names(g)} (colluding) voted 100% for {'themselves' if len(g) > 1 else 'itself'} and 0% for"
+                            " every other node")
+        else:
+            said.append(f"{names(who)} ({kind}) {KIND_SAID[kind]}")
+    seated = max((len(x["members"]) for x in rounds), default=0)
+    out.append(f"Of {len(kinds)} validators, {seated} were seated: " + "; ".join(said) + ".")
+    for g in v["groups"]:
+        others = [n for n in f["nodes"] if n not in g]
+        clean = [n for n in others if not v["served"][n]["failed"]]
+        voted = rounds[1:]  # the first round's validators only opt in
+        if not clean or not voted:
+            continue
+        low = min(x["scores"][n] for x in voted for n in clean)
+        high = max(x["scores"][n] for x in voted for n in clean)
+        what = (f"with {len(g)} colluders of {seated}, their zeros moved no median: every node outside their group that"
+                f" failed no job scored 100% in every round" if low == MILLION else
+                f"with {len(g)} colluders of {seated}, a majority, their zeros were the median: every node outside their"
+                f" group that failed no job scored {pct(high)} from round {voted[0]['round']}" if high == low else
+                f"every node outside the colluders' group that failed no job scored {pct(low)} to {pct(high)}")
+        out.append(f"The median: {what}.")
+    if any(x["claims"] for x in v["paid"].values()):
+        each = "; ".join(f"{n} {lpt(x['at_score_wei'])} of {lpt(x['at_full_wei'])} LPT"
+                         f" ({pct(record.share(int(x['at_score_wei']), int(x['at_full_wei'])))})"
+                         for n, x in v["paid"].items() if x["claims"])
+        out.append(f"What each node's claims were paid at the scores they read, against the same claims at 100%: {each}.")
+    out.append(f"The validators were paid by their stake, whatever they voted (R-14): "
+               + ", ".join(f"{n} {lpt(w)} LPT" for n, w in v["pay_wei"].items())
+               + f"; the treasury received {lpt(v['treasury_wei'])} LPT (R-10).")
     return out
+
+
+def validators_section(f: dict) -> list[str]:
+    """Each node's score by round, and each validator's standing votes against the median."""
+    v = f["validators"]
+    nodes = f["nodes"]
+    body = ["<h2>Validators and scores</h2>",
+            '<p class="note">A node\'s score is the median of the seated validators\' standing votes on it as the'
+            " round ends, a validator with no vote counting as 100% (R-11); a claim reads the score of the round it is"
+            " made in, and pays that share of the node's reward. Every score here is the calculator's for the"
+            " record's opt-ins and votes.</p>"]
+    body.append(table(["round", "members", *nodes],
+                      [[x["round"], len(x["members"]), *(pct(x["scores"][n]) for n in nodes)] for x in v["by_round"]],
+                      ["drain" if x["drain"] else "" for x in v["by_round"]]))
+    body.append("<h3>Each validator's votes against the median</h3>")
+    body.append('<p class="note">A validator\'s standing vote on each node at the round\'s end; a dash is no vote,'
+                " which counts as 100%.</p>")
+    rows, classes = [], []
+    for x in v["by_round"]:
+        if x["drain"]:
+            continue
+        for who, kind in v["kinds"].items():
+            rows.append([x["round"], f"{who} ({kind})", *(pct(x["votes"][who][n]) if n in x["votes"][who] else "–"
+                                                         for n in nodes)])
+            classes.append("")
+        rows.append([x["round"], "median", *(pct(x["scores"][n]) for n in nodes)])
+        classes.append("median")
+    body.append(table(["round", "validator", *nodes], rows, classes))
+    body.append("<h3>Reward at the score read, against 100%</h3>")
+    body.append(table(["node", "jobs sent", "failed", "claims", "paid LPT", "at 100% LPT", "share"],
+                      [[n, v["served"][n]["sent"], v["served"][n]["failed"], x["claims"], lpt(x["at_score_wei"]),
+                        lpt(x["at_full_wei"]), pct(record.share(int(x["at_score_wei"]), int(x["at_full_wei"])))]
+                       for n, x in v["paid"].items()]))
+    body.append('<p class="note">At 100% is the calculator\'s pay for the same claims at a score of 10^6. It is what'
+                " the node would have been paid only because its stake does not depend on its rewards: its holders"
+                " hold.</p>")
+    return body
 
 
 def outcome_block(f: dict) -> str:
@@ -1056,6 +1227,8 @@ def render(f: dict) -> str:
                     " the values in force in that round.</p>")
     if f["market"]:
         body.append(market_section(f))
+    if f["validators"]:
+        body += validators_section(f)
     body.append("<h2>Fees, the network's share and the buyback</h2>")
     body.append(f"<p>The apps' fees came to {usdc(t['fees'])} USDC: the nodes kept {usdc(t['kept'])} USDC and the"
                 f" network's share, {usdc(t['network'])} USDC, is allocated for the buyback."

@@ -34,6 +34,8 @@ DEPLOYMENT = "full-local.json"  # the deployment a live run pins, in deployments
 OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",),
            "switch_capability": ("patience_rounds",), "draw_stake": ("step_millionths",),
            "leave_when_unpaid": ("unpaid_rounds", "least_fees_micro_usdc")}
+# Each validator strategy's options, the same way: required ones, then optional ones.
+VALIDATOR_OPTIONS = {"late": (("late_rounds",), ()), "colluding": ((), ("validator_group",))}
 
 # [deployment]: the parameters a scenario may change, by their shared-examples
 # names, with R-25's group and range for each. A changed value comes into force
@@ -90,6 +92,12 @@ class Orchestrator:
     step_millionths: int = 0  # draw_stake's option
     unpaid_rounds: int = 0  # leave_when_unpaid's options
     least_fees_micro_usdc: int = 0
+    # The validator role (formats/README.md, "Validators"): its strategy, or
+    # None for a node that never opts in, and that strategy's options.
+    validator: str | None = None
+    late_rounds: int = 0  # late: the rounds its votes trail honest's by
+    validator_group: str = ""  # colluding: the group it votes with
+    fail_millionths: int = 0  # the share of the jobs sent to it that fail, drawn per job
 
     def terms(self, capability: str) -> Offer | None:
         """Its terms for a capability: of its offers, else of may_offer."""
@@ -250,7 +258,8 @@ CAPABILITY = {"runner": str, "hold_ms": int}
 # An orchestrator's or app's `count` is read by members(), before its entry.
 ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int, "strategy": str,
                 "may_offer": list, "enter_round": int, "switch_cost_micro_usdc": int, "patience_rounds": int,
-                "step_millionths": int, "unpaid_rounds": int, "least_fees_micro_usdc": int}
+                "step_millionths": int, "unpaid_rounds": int, "least_fees_micro_usdc": int,
+                "validator": str, "late_rounds": int, "validator_group": str, "fail_millionths": int}
 OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micro_usdc": int}
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
        "demand_from": list, "send": str, "first_route": str}
@@ -275,11 +284,12 @@ DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on":
              "fee_rounds": int}
 OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from", "strategy", "chance_millionths",
             "fee_rounds", "hold_ms", "send", "first_route", "buys", "may_offer", "enter_round",
-            "switch_cost_micro_usdc", "patience_rounds", "step_millionths", "unpaid_rounds", "least_fees_micro_usdc"}
+            "switch_cost_micro_usdc", "patience_rounds", "step_millionths", "unpaid_rounds", "least_fees_micro_usdc",
+            "validator", "late_rounds", "validator_group", "fail_millionths"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
 POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds", "pool_usdc_micro_usdc", "pool_lpt",
             "usdc_in_micro_usdc", "lpt_in", "add_usdc_micro_usdc", "add_lpt", "enter_round", "patience_rounds",
-            "step_millionths", "unpaid_rounds"}
+            "step_millionths", "unpaid_rounds", "late_rounds"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -340,6 +350,12 @@ def parse(text: str) -> Scenario:
             within_ceiling(name, checked[key][-1])
         strategy = raw.get("strategy", "hold")
         known(strategy, strategies.ORCHESTRATOR_STRATEGIES, name, "orchestrator strategy")
+        validator = raw.get("validator")
+        if validator is not None:
+            known(validator, strategies.VALIDATOR_STRATEGIES, name, "validator strategy")
+        validator_options(raw, validator)
+        if raw.get("fail_millionths", 0) > MILLION:
+            raise ScenarioError(SCENARIO_UNREADABLE, name, "fail_millionths is at most 1000000")
         options(raw, strategy)
         if not raw.get("enter_round", 1) <= top["rounds"]:
             raise ScenarioError(SCENARIO_UNREADABLE, name, f"enter_round is 1 to {top['rounds']}")
@@ -347,7 +363,9 @@ def parse(text: str) -> Scenario:
                                           tuple(checked["may_offer"]), raw.get("enter_round", 1),
                                           raw.get("switch_cost_micro_usdc", 0), raw.get("patience_rounds", 0),
                                           raw.get("step_millionths", 0), raw.get("unpaid_rounds", 0),
-                                          raw.get("least_fees_micro_usdc", 0)))
+                                          raw.get("least_fees_micro_usdc", 0), validator,
+                                          raw.get("late_rounds", 0), raw.get("validator_group", ""),
+                                          raw.get("fail_millionths", 0)))
         if orchestrators[-1].enter_round > 1 and not orchestrators[-1].self_stake_lpt:
             raise ScenarioError(SCENARIO_UNREADABLE, name, "a node that enters later bonds its own stake: self_stake_lpt"
                                 " is at least one")
@@ -627,6 +645,19 @@ def options(raw: dict, strategy: str) -> None:
     for option in ("chance_millionths", "step_millionths"):
         if raw.get(option, 0) > MILLION:
             raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{option} is at most 1000000")
+
+
+def validator_options(raw: dict, validator: str | None) -> None:
+    """A validator strategy's options are given with it and no other: each
+    required one present, and none of another strategy's, nor on a node with
+    no validator role."""
+    required, optional = VALIDATOR_OPTIONS.get(validator, ((), ()))
+    for option in {o for r, p in VALIDATOR_OPTIONS.values() for o in (*r, *p)}:
+        if option in raw and option not in (*required, *optional):
+            raise ScenarioError(UNKNOWN_FIELD, raw["name"], f"{option} is not an option of validator {validator}"
+                                if validator else f"{option} is an option of a validator role, and this node has none")
+        if option in required and option not in raw:
+            raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"validator {validator} needs {option}")
 
 
 def rulebook_parameters() -> dict[str, int]:

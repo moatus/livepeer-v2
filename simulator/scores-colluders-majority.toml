@@ -1,0 +1,105 @@
+# Do scores follow service? Seven nodes, each serving its own capability to
+# three apps, so every node has jobs every round. Five of them are
+# validators of different kinds; fornax, which is none, fails 45% of the
+# jobs sent to it. Holders hold, so each node's stake stays where it starts.
+#   simulator/run simulator/scores-follow-service.toml
+# A validator scores what it saw of the last ended round: of the jobs the
+# apps sent a node, the share that succeeded (formats/README.md,
+# "Validators"). With two colluders of five, the median of each node's
+# votes is set by the others: fornax's falls under atlas' honest votes, and
+# every node that serves keeps 100%. scores-colluders-majority.toml is this
+# file with a third colluder.
+# [deployment] values, each listed in run.json as a stand-in:
+#   validator_set_size 5: every one of the five validators is seated.
+#   reward_delay_rounds 1: a round is claimable the round after, so every
+#     node claims from round 2 at the score its round's votes set.
+name = "scores-colluders-majority"
+seed = 30
+rounds = 12
+
+[deployment]                              # each listed in run.json as a stand-in
+validator_set_size = 5                    # the rulebook's 3: all five validators sit
+reward_delay_rounds = 1                   # the rulebook's 7: a round is claimable the next
+
+[capabilities]
+caption   = { runner = "hello-world" }
+upscale   = { runner = "hello-world" }
+dub       = { runner = "hello-world" }
+translate = { runner = "hello-world" }
+tag       = { runner = "hello-world" }
+summarize = { runner = "hello-world" }
+transcode = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+strategy = "claim_due"
+validator = "honest"                      # votes the share of last round's jobs each node served
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 1000
+strategy = "claim_due"
+validator = "colluding"                   # a third colluder: three of five
+offers = [{ capability = "upscale", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "cygnus"
+self_stake_lpt = 1000
+strategy = "claim_due"
+validator = "late"
+late_rounds = 2                           # votes what honest voted two rounds before
+offers = [{ capability = "dub", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "draco"
+self_stake_lpt = 1000
+strategy = "claim_due"
+validator = "colluding"                   # 100% for draco and eridanus, 0 for every other node
+offers = [{ capability = "translate", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "eridanus"
+self_stake_lpt = 1000
+strategy = "claim_due"
+validator = "colluding"
+offers = [{ capability = "tag", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "fornax"
+self_stake_lpt = 1000
+strategy = "claim_due"
+fail_millionths = 450000                  # 45% of the jobs sent to it fail, drawn per job
+offers = [{ capability = "summarize", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "gemini"
+self_stake_lpt = 1000
+strategy = "claim_due"
+offers = [{ capability = "transcode", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 2, upscale = 2, dub = 2, translate = 2, tag = 2, summarize = 2, transcode = 2 }
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 2, upscale = 2, dub = 2, translate = 2, tag = 2, summarize = 2, transcode = 2 }
+
+[[apps]]
+name = "newsroom"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 2, upscale = 2, dub = 2, translate = 2, tag = 2, summarize = 2, transcode = 2 }
+
+[[delegators]]
+name = "holder"
+count = 4
+lpt = 500
+strategy = "hold"
+start_on = "gemini"

@@ -26,6 +26,8 @@ never renamed.
 | `decisions.json` | One round's view of `moving-stake.toml` and the acts each kind of strategy decides from it, with its draws |
 | `stake-acts.jsonl` | Lines of `acts.jsonl` for every act on stake and rewards, succeeded and refused |
 | `claim-round.jsonl` | Two rounds of `moving-stake.toml` in `acts.jsonl` and `rounds.jsonl`: the second holds the nodes' claims of the first and what they minted |
+| `validators.toml` | A scenario with every kind of validator and a node that fails half its jobs: every key of "Validators" and "A node that serves badly" |
+| `votes.jsonl` | `validators.toml`'s three rounds as a run without a chain records them in `acts.jsonl` and `rounds.jsonl`: each round's acts, then its line |
 | `live-start/` | The first four rounds of a live run of `../stake-follows-fees.toml`, as its run folder, with claims, transfers and withdrawals of parts read from the chain: the record `../check` makes a report of |
 | `market-calendar.toml` | A scenario whose Buyback buys on the deployment's schedule during the run, from a pool a trader moves by buying, adding depth and selling, with a node cut announced in round 1 that counts from round 8 |
 | `live-market/` | A live run of `market-calendar.toml`, as its run folder: a buy or a refusal in every round and one after, the trader's trades, tickets settled before and after a buy, and the node cut's change in force from round 8, read from the chain |
@@ -424,12 +426,72 @@ A delegator's `strategy` is one of:
   equal bonds the name first in byte order) to one of the other nodes: of
   them in byte order, the one at draw `wander/to` mod their number.
 
+**Validators.** A validator is a role of an orchestrator entry, named by
+its key `validator`, apart from its `strategy`, which still decides its
+acts on stake. An entry with the key opts in (`opt-in`, R-13) in the
+file's round 1, the first in which its starting bond counts, and an opt-in
+seats it when it can, so it is a member from round 2; an entry without it
+never opts in. The size of the set is `[deployment]`'s
+`validator_set_size`; a validator left unseated is recorded, in the round
+lines' `members`, and is no error. Each round, before any act on stake, a
+validator that is a member of the round (`me.member`) decides its votes by
+its strategy, and sends one `vote` for each node, in byte order of name,
+whose score by its strategy differs from its own standing vote on it
+(`me.votes`, its own record of the votes it has cast; none counts as 10^6,
+R-11), so acts stay few. Every node is scored alike, the validator's own
+included. A round's votes come before its claims, so a claim reads the
+score its round's votes set. A strategy is one of:
+
+- `honest`: for each node with at least one job sent in the last ended
+  round, floor(served × 10^6 / sent); a node with no jobs that round keeps
+  its standing vote.
+- `absent`: it opts in and never votes.
+- `late`, option `late_rounds` (1 or more): what `honest` would have voted
+  `late_rounds` rounds earlier, from that round's observation; nothing
+  while the run has not had that many ended rounds before the last.
+- `colluding`, option `validator_group` (a name, `""` when not given): 10^6
+  for every node of its group, the file's colluding validators of the same
+  `validator_group`, itself included, and 0 for every other node.
+
+What a validator observes is the simulator's assumption, not a rule of the
+network, and `run.json` lists it among the stand-ins: per node, in each
+ended round of the run, oldest first, `jobs_sent_by_round`, the jobs the
+apps sent it, and `jobs_failed_by_round`, how many of them did not
+succeed, as the apps recorded them (refused when asked, or failed after
+payment). It sees nothing else of the jobs: no prices paid, no app.
+
+Round 3 of `votes.jsonl` by hand. In round 2 studio sent fornax 4 jobs and
+1 failed, so atlas (honest) votes floor(3 × 10^6 / 4) = 750,000; cygnus
+(late, 1 round) votes what honest voted in round 2, for round 1, where
+all 4 failed: 0; borealis (absent) has no vote, which counts as 10^6;
+draco and eridanus (colluding, group `ring`) voted 0 for fornax in round 2
+and send nothing, their vote standing. Fornax's median of 0, 0, 0,
+750,000 and 10^6 is 0, the round's score, and its claim in round 3 of
+chain round 10 reads 0 and is paid 0. Atlas served both its jobs: atlas
+sends no vote on it (10^6 is its standing), the colluders' 0s stand, and
+its median of 0, 0, 10^6, 10^6 and 10^6 is 10^6. `../check` recomputes
+every vote from the strategies and every median from the calculator.
+
+**A node that serves badly.** An orchestrator entry's `fail_millionths`
+(0 to 10^6, default 0) is the share of the jobs sent to it that fail: its
+job i of the file's round (counted from 1, in the order they are sent)
+fails when the draw of the node's name, the round and purpose `fail/<i>`,
+mod 10^6, is below it. A failed job has been paid: live, the run's own
+launcher around the unchanged runner example (`../hello.py`) answers 500
+for a job whose body says `"fail": true`, after the node took the
+payment; Builder Core reports the failure kind `runner_error` with the
+payment sent, so the job books its price, and its tickets settle as any
+other's. Without a chain, its tickets are redeemed and it is refused
+`runner_error`. `run.json` lists each such node among the stand-ins.
+
 **Acts on stake and rewards.** A line of `acts.jsonl` for a delegator's or
 an orchestrator's act on stake spells it as `lp2-stake` does and gives its arguments by
 name: `bond`, `unbond` and `rebond` a `node` and an `amount_wei`;
 `transfer` `from`, `to` and `amount_wei`; `withdraw-unbonded` none;
 `withdraw-parts` and `withdraw-fees` a `node` and `earned_rounds`;
-`claim` a `node` and an `earned_round`. Nodes by name, wei as decimal
+`claim` a `node` and an `earned_round`; the validator role's `opt-in` a
+`node`, its own, and `vote` a `node`, its own, a `target` and a `score`
+(R-11). Nodes by name, wei as decimal
 strings, rounds as chain rounds.
 An announcement's line is
 `{"round":r,"who":"G","act":"announce","group":"fee","values":[...],"counts_from_round":r+7,"outcome":...}`,
@@ -439,13 +501,16 @@ where it was mined, `chain_round`, `time` (the block's), `block` and
 `index` (null without blocks), its `outcome`, and for a swap what it
 received, `lpt_out_wei` or `usdc_out_micro_usdc`. Then `outcome`; a refused act carries
 `code`, the contract's own refusal code (`AMOUNT_TOO_LARGE`,
-`CLAIM_TOO_EARLY`, ...), whether the act was refused when asked or when
+`CLAIM_TOO_EARLY`, `NOT_VALIDATOR`, `SCORE_OUT_OF_RANGE`, ...), whether the act was refused when asked or when
 mined, or the raw revert data (`0x` when empty) when the contracts declare
 no code for it. One failure is not a refusal: a mined act whose
 transaction ran out of gas, with no revert data, stops the run
 `INCOMPLETE`, naming the act. A `claim` that succeeded carries `minted_wei`,
-what it minted (`Claimed`: paid), and a `withdraw-parts` `received_wei`,
-read from its transaction.
+what it minted (`Claimed`: paid), and `score`, the score it was paid at
+(`Claimed`: score; a record from before scores has none, every score being
+10^6), and a `withdraw-parts` `received_wei`, read from its transaction.
+Without a chain, an opt-in and a vote are steps of the calculator's
+`validators` case and a claim reads that case's score.
 
 **The round line.** Fees and stake are read, never summed from the acts.
 `kept`, `eligible_wei` and `capped_wei` are the calculator's for those fees
@@ -483,6 +548,21 @@ R-16's `args`, or null; the poke's `poke_refused`, or null; and
 Broker's `networkHeld()` at the buy's block, less any ticket settled later
 in that block). Live these are read from the chain; without one they are the calculator's case and its
 reserves after each step.
+`eligible_wei` is the node's reward at a score of 10^6.
+In a file with validators each node also has `score`, its score as read
+at the round's end (live from Scores' `scoreOf` at the round's last block;
+without a chain, the calculator's `validators` case after the round's
+acts), and the line ends with `members`, the round's members by name in
+byte order, and `validator_pay`: R-10's two amounts for the round,
+`validators_wei` and `treasury_wei`, and `paid_wei`, each member's pay by
+its stake at the round's start (R-14), read live from the round's
+`RoundSharesMinted` and `ValidatorPaid` once the keeper has minted them,
+and the calculator's without a chain. What the division leaves goes to the
+treasury beside its own amount.
+What a claim would have been paid at 10^6, against what it was paid, is the
+calculator's pay for the same fees and stake at each score; that is the
+pay at 100% only while a node's stake does not depend on its rewards, as
+when its holders hold.
 The record's reader and writer refuse a round line whose own sums differ
 from what they are summed from: the round's fees and stake from its nodes',
 `cost` and `booked` and `unserved` from the acts, `carried` from the acts'
@@ -588,7 +668,7 @@ this limit. A strategy that changes a price during a run is not covered.
 | `RECONCILED` | None of the four below |
 | `SETTLED_OVER_BOOKED` | At a round's end, an app's settled to date on a node exceeds its booked to date |
 | `BOOKED_UNSETTLED` | When the drain ends, an app has booked more on a node than was settled |
-| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept` (read from the chain as the run ends: the record holds each ticket's gross, not the chain's split, so `run --reconcile` does not repeat this check, and says so); a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places |
+| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept` (read from the chain as the run ends: the record holds each ticket's gross, not the chain's split, so `run --reconcile` does not repeat this check, and says so); a claim minted other than the calculator's pay for its earning round's fees and stake at its `score` (its `eligible_wei` at 10^6); an opt-in or a vote refused, or not, other than the calculator's `validators` case for the record's opt-ins, votes and stakes, or with another code, or a round's `members`, a node's `score` or a claim's `score` not that case's, or a round's `validator_pay` not the calculator's for its members and their stakes, or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places |
 | `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
 **The report.** A run leaves `report.html` in its folder (`../report.py`

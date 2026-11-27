@@ -13,7 +13,7 @@ from pathlib import Path
 
 import figures
 import scenario
-from world import ACTS, RoundRead, StakeAct
+from world import ACTS, VALIDATOR_ACTS, RoundRead, StakeAct
 
 RECONCILED = "RECONCILED"
 SETTLED_OVER_BOOKED = "SETTLED_OVER_BOOKED"
@@ -39,6 +39,10 @@ NODE = ("fees", "kept", "stake_wei", "eligible_wei", "cost", "fee_share_milliont
 # A node's offers in force at the round's end and its switches in the round; a record from before them has neither.
 NODE_WITH_OFFERS = NODE + ("offers", "switches")
 APP = ("booked", "settled", "unserved")
+# A file with validators adds these at the end of each round line and each of its nodes.
+VALIDATED_ROUND = ROUND + ("members", "validator_pay")
+VALIDATED_NODE = NODE + ("score",)
+VALIDATOR_PAY = ("validators_wei", "treasury_wei", "paid_wei")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
 # After explorer, two keys a record from before them lacks: warnings, read as [] without it, and the
@@ -71,7 +75,8 @@ EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei", 
 CHANGED = ("name", "value", "rulebook", "counts_from_chain_round")
 ANNOUNCED = CHANGED + ("announced_chain_round",)  # a change in time, by [[announcements]]
 # What a stake act that succeeded carries beyond its arguments, read from its transaction.
-RESULTS = {"claim": ("minted_wei",), "withdraw-parts": ("received_wei",)}
+# A claim's score is the one it was paid at (R-11); a record from before has none, every score being 10^6.
+RESULTS = {"claim": ("minted_wei", "score"), "withdraw-parts": ("received_wei",)}
 OUTCOME = ("code", "round", "detail")
 
 
@@ -108,7 +113,8 @@ def stake_line(round_: int, act: StakeAct, outcome: str, code: str | None, resul
         line["code"] = code
     else:
         for key in RESULTS.get(act.act, ()):
-            line[key] = str((results or {})[key])
+            value = (results or {})[key]
+            line[key] = str(value) if key.endswith("_wei") else value
     return line
 
 
@@ -165,6 +171,12 @@ def stand_ins(s: scenario.Scenario) -> list[str]:
         out.append(f"The test pool seeded with {b.pool_usdc_micro_usdc:,} micro-USDC and {b.pool_lpt:,} LPT,"
                    f" {price(b.pool_usdc_micro_usdc, b.pool_lpt)} USDC per LPT, for a market's price and depth"
                    " ([buyback]): the LPT the buy takes and burns follows from it")
+    if any(o.validator for o in s.orchestrators):
+        out.append("What a validator observes: for each node and ended round, the jobs the apps sent it and how many"
+                   " did not succeed, as the apps recorded them; nothing else (the simulator's, not a rule)")
+    out += [f"{o.name} fails {o.fail_millionths:,} millionths of the jobs sent to it, drawn per job: the simulator's"
+            " launcher around the runner example fails the job after the node took its payment"
+            for o in s.orchestrators if o.fail_millionths]
     return out
 
 
@@ -289,6 +301,13 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
             "orchestrators": orchestrators, "apps": apps, "carried_micro_usdc": carried}
     if read.market is not None:
         line["market"] = read.market
+    if read.scores is not None:
+        for n, o in orchestrators.items():
+            o["score"] = read.scores[n]
+        pay = read.validator_pay
+        line["members"] = list(read.members)
+        line["validator_pay"] = {"validators_wei": str(pay["validators_wei"]), "treasury_wei": str(pay["treasury_wei"]),
+                                 "paid_wei": {m: str(v) for m, v in pay["paid_wei"].items()}}
     return line
 
 
@@ -317,6 +336,8 @@ def check_act(line: dict) -> None:
     if act not in ACTS:
         raise RecordError(f"an act line's act: {act!r}")
     tail = ("code",) if line["outcome"] != "succeeded" else RESULTS.get(act, ())
+    if act == "claim" and "score" not in line:
+        tail = tail[:-1] if tail[-1:] == ("score",) else tail  # a record from before scores
     keys(f"a {act} line", line, ("round", "who", "act", *ACTS[act], "outcome", *tail))
     for key in (*ACTS[act], *tail):
         value = line[key]
@@ -327,6 +348,8 @@ def check_act(line: dict) -> None:
             good = isinstance(value, str) and value.isdigit()
         elif key == "earned_round":
             good = isinstance(value, int) and not isinstance(value, bool) and value > 0
+        elif key == "score":
+            good = isinstance(value, int) and not isinstance(value, bool) and value >= 0
         elif key == "earned_rounds":
             good = isinstance(value, list) and value and all(isinstance(v, int) and not isinstance(v, bool) and v > 0
                                                               for v in value)
@@ -337,13 +360,25 @@ def check_act(line: dict) -> None:
 
 
 def check_round(line: dict) -> None:
-    keys("a round line", line, ROUND_WITH_MARKET if "market" in line else ROUND)
+    validated = "members" in line
+    keys("a round line", line, ROUND + (("market",) if "market" in line else ()) + (VALIDATED_ROUND[len(ROUND):]
+                                                                                    if validated else ()))
     if "market" in line:
         keys(f"round {line['round']} market", line["market"], MARKET)
         if line["market"]["buy"] is not None:
             keys(f"round {line['round']} market buy", line["market"]["buy"], MARKET_BUY)
+    if validated:
+        keys(f"round {line['round']} validator_pay", line["validator_pay"], VALIDATOR_PAY)
+        if not (isinstance(line["members"], list) and all(m in line["orchestrators"] for m in line["members"])):
+            raise RecordError(f"round {line['round']}: members {line['members']!r} are not nodes of the line")
+        if set(line["validator_pay"]["paid_wei"]) != set(line["members"]):
+            raise RecordError(f"round {line['round']}: validator pay of {sorted(line['validator_pay']['paid_wei'])},"
+                              f" its members {line['members']}")
     for name, node in line["orchestrators"].items():
-        keys(f"round {line['round']} node {name}", node, NODE_WITH_OFFERS if "offers" in node else NODE)
+        keys(f"round {line['round']} node {name}", node, (NODE_WITH_OFFERS if "offers" in node else NODE)
+             + (("score",) if validated else ()))
+        if validated and not (isinstance(node["score"], int) and 0 <= node["score"]):
+            raise RecordError(f"round {line['round']} node {name}: score {node['score']!r}")
         tickets = node["tickets_micro_usdc"]
         if not isinstance(tickets, dict) or not all(isinstance(g, str) and g.isdigit() and int(g) > 0 and isinstance(c, int)
                                                     and not isinstance(c, bool) and c > 0 for g, c in tickets.items()):
@@ -429,7 +464,8 @@ def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bo
                          minted_wei={n: int(o.get("minted_wei", 0)) for n, o in nodes.items()},
                          tickets_micro_usdc={n: tickets_of(o) for n, o in nodes.items()}, market=line.get("market"),
                          offers={n: {c: (x["price_micro_usdc"], x["capacity"]) for c, x in o["offers"].items()}
-                                 for n, o in nodes.items()} if all("offers" in o for o in nodes.values()) else None)
+                                 for n, o in nodes.items()} if all("offers" in o for o in nodes.values()) else None,
+                         **validated_of(line))
         want = round_line(s, r, read, by_round.get(r, []), booked - settled)
         want["capped_wei"] = line["capped_wei"]
         for n, o in want["orchestrators"].items():
@@ -437,6 +473,17 @@ def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bo
                 o[figure] = nodes.get(n, {}).get(figure)
         if line != want:
             raise RecordError(f"round {r}: " + "; ".join(differences(line, want)))
+
+
+def validated_of(line: dict) -> dict:
+    """A round line's scores, members and validator pay, as a RoundRead takes
+    them, or nothing for a line without validators."""
+    if "members" not in line:
+        return {}
+    pay = line["validator_pay"]
+    return {"scores": {n: o["score"] for n, o in line["orchestrators"].items()}, "members": list(line["members"]),
+            "validator_pay": {"validators_wei": int(pay["validators_wei"]), "treasury_wei": int(pay["treasury_wei"]),
+                              "paid_wei": {m: int(v) for m, v in pay["paid_wei"].items()}}}
 
 
 def tickets_of(node: dict) -> dict[int, int]:
@@ -534,11 +581,16 @@ def balance(acts: list[dict], rounds: list[dict]) -> dict[tuple[str, str], int]:
 
 # --- reconciliation ---------------------------------------------------------------
 
-def minted(line: dict, acts: list[dict], by_chain_round: dict[int, dict]) -> tuple[str, str] | None:
+def minted(line: dict, acts: list[dict], by_chain_round: dict[int, dict],
+           in_force=None) -> tuple[str, str] | None:
     """A round's claims against the calculator: each claim that succeeded
-    minted its earning round's eligible_wei (every score is 10^6), and each
-    node's minted_wei, read from the chain, is what its claims of the round
-    minted. The first difference, as (code, detail), or None."""
+    minted the calculator's pay for its earning round's fees and stake at the
+    score it was paid at (its earning round's eligible_wei at 10^6, a claim
+    with no score being one of a record from before scores), and each node's
+    minted_wei, read from the chain, is what its claims of the round minted.
+    `in_force(file round)` gives the values in force in a file round (the
+    rulebook's when not given). The first difference, as (code,
+    detail), or None."""
     want: dict[str, int] = {}
     for a in acts:
         if a["act"] != "claim" or a["outcome"] != "succeeded":
@@ -547,15 +599,97 @@ def minted(line: dict, acts: list[dict], by_chain_round: dict[int, dict]) -> tup
         if earned is None:
             return INCOMPLETE, f"{a['who']} claimed chain round {a['earned_round']}, which the record has no line for"
         eligible = earned["orchestrators"][a["node"]]["eligible_wei"]
+        score = a.get("score", figures.SCORE)
+        if score != figures.SCORE:
+            nodes = earned["orchestrators"]
+            eligible = str(figures.paid_at(earned["chain_round"], {n: o["fees"] for n, o in nodes.items()},
+                                           {n: int(o["stake_wei"]) for n, o in nodes.items()}, a["node"], score,
+                                           in_force(earned["round"]) if in_force else None))
         if a["minted_wei"] != eligible:
-            return CALCULATOR_DIFFERS, (f"{a['node']}'s claim of chain round {a['earned_round']} minted {a['minted_wei']},"
-                                        f" the calculator's eligible reward {eligible}")
+            return CALCULATOR_DIFFERS, (f"{a['node']}'s claim of chain round {a['earned_round']} at score {score:,}"
+                                        f" minted {a['minted_wei']}, the calculator's {eligible}")
         want[a["node"]] = want.get(a["node"], 0) + int(a["minted_wei"])
     for n, o in line["orchestrators"].items():
         if int(o["minted_wei"]) != want.get(n, 0):
             return CALCULATOR_DIFFERS, (f"the chain minted {o['minted_wei']} for {n}'s claims in chain round"
                                         f" {line['chain_round']}, its claims {want.get(n, 0)}")
     return None
+
+
+def validator_steps(acts: list[dict], rounds: list[dict]) -> tuple[list[tuple[int, dict[str, int]]], list[dict], dict]:
+    """The calculator's validators case for a record: each line's stakes at
+    its chain round's start; each opt-in and vote of acts.jsonl as a step in
+    its chain round, in the record's order, and after the round's acts an
+    observe step of every node. Also each step's label, by what it is: the
+    act's index in `acts`, or ("observe", round, node)."""
+    executed = {line["round"]: line["chain_round"] for line in rounds}
+    stakes = [(line["chain_round"], {n: int(o["stake_wei"]) for n, o in line["orchestrators"].items()}) for line in rounds]
+    by = by_round_of([dict(a, index=i) for i, a in enumerate(acts)])
+    steps, labels = [], {}
+    for line in rounds:
+        r, chain = line["round"], line["chain_round"]
+        for a in by.get(r, []):
+            if a["act"] in VALIDATOR_ACTS:
+                step = {"step": str(len(steps) + 1), "round": str(chain), "action": a["act"].replace("-", "_"),
+                        "node": a["node"]}
+                if a["act"] == "vote":
+                    step.update(target=a["target"], score=str(a["score"]))
+                steps.append(step)
+                labels[step["step"]] = a["index"]
+        for n in line["orchestrators"]:
+            steps.append({"step": str(len(steps) + 1), "round": str(chain), "action": "observe", "target": n})
+            labels[steps[-1]["step"]] = ("observe", r, n)
+    return stakes, steps, labels
+
+
+def scored(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> dict[int, str]:
+    """A record's votes against the calculator's validators case (R-11,
+    R-13) for its opt-ins and votes and its lines' stakes: each act refused
+    or not as the calculator says, with its code; each line's members and
+    each node's score at its round's end; each claim's score, the line's of
+    its round, since a round's votes come before its claims; and each line's
+    validator pay, the calculator's for its members and their stakes (R-10,
+    R-14). What differs, by the file's round; empty for a record without
+    validators."""
+    if not rounds or "members" not in rounds[0]:
+        return {}
+    stakes, steps, labels = validator_steps(acts, rounds)
+    got = figures.scores(stakes, steps, s.deployment)
+    refused = {labels[x["step"]]: x["code"] for x in got["refused"]}
+    seen = {labels[x["step"]][1:]: x for x in got["observed"]}
+    out: dict[int, str] = {}
+
+    def differs(r: int, text: str) -> None:
+        out.setdefault(r, text)
+    for i, a in enumerate(acts):
+        if a["act"] in VALIDATOR_ACTS and a["round"] in {line["round"] for line in rounds}:
+            want = refused.get(i)
+            if (a["outcome"] == "refused") != (want is not None) or a.get("code") != want:
+                differs(a["round"], f"{a['who']}'s {a['act']} {a.get('target', '')} is {a['outcome']} {a.get('code') or ''},"
+                                    f" the calculator's {'refused ' + want if want else 'succeeded'}")
+    lines = {line["round"]: line for line in rounds}
+    for line in rounds:
+        r = line["round"]
+        members = sorted(seen[(r, next(iter(line["orchestrators"])))]["members"], key=str.encode)
+        if line["members"] != members:
+            differs(r, f"the members of chain round {line['chain_round']} are {line['members']}, the calculator's {members}")
+        for n, o in line["orchestrators"].items():
+            if o["score"] != seen[(r, n)]["score"]:
+                differs(r, f"{n}'s score at the end of chain round {line['chain_round']} is {o['score']:,},"
+                           f" the calculator's {seen[(r, n)]['score']:,}")
+        pay = figures.validator_pay(line["chain_round"], {m: int(line["orchestrators"][m]["stake_wei"]) for m in members},
+                                    s.in_force(r))
+        want = {"validators_wei": str(pay["validators_wei"]), "treasury_wei": str(pay["treasury_wei"]),
+                "paid_wei": {m: str(v) for m, v in pay["paid_wei"].items()}}
+        if line["validator_pay"] != want:
+            differs(r, f"chain round {line['chain_round']}'s validator pay is {line['validator_pay']}, the calculator's {want}")
+    for a in acts:
+        if a["act"] == "claim" and a["outcome"] == "succeeded" and a["round"] in lines:
+            want = lines[a["round"]]["orchestrators"][a["node"]]["score"]
+            if a.get("score") != want:
+                differs(a["round"], f"{a['node']}'s claim of chain round {a['earned_round']} read score {a.get('score')},"
+                                    f" the round's {want}")
+    return out
 
 
 def outcome(code: str, round_: int | None = None, detail: str = "") -> dict:
@@ -618,6 +752,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
     if found:
         return outcome(INCOMPLETE, None, f"the record does not hold together: {found}")
     by_round = by_round_of(acts)
+    scored_differ = scored(s, acts, rounds)
     left: dict[tuple[str, str], int] = {}
     for i, line in enumerate(rounds):
         r = i + 1
@@ -641,9 +776,11 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                                                           f" {calc['nodes'][n][figure]}")
         if line["capped_wei"] != calc["capped_wei"]:
             return outcome(CALCULATOR_DIFFERS, r, f"capped_wei is {line['capped_wei']}, the calculator's {calc['capped_wei']}")
-        found = minted(line, [a for a in acts if a["round"] == r], {x["chain_round"]: x for x in rounds})
+        found = minted(line, [a for a in acts if a["round"] == r], {x["chain_round"]: x for x in rounds}, s.in_force)
         if found:
             return outcome(found[0], r, found[1])
+        if r in scored_differ:
+            return outcome(CALCULATOR_DIFFERS, r, scored_differ[r])
         if not live:
             continue
         shown = run["explorer"]["rounds"].get(str(line["chain_round"]))

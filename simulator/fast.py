@@ -58,12 +58,13 @@ refuses such a job instead.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import os
 
 import figures
 import record
 import scenario
-from world import Job, NodeView, OfferView, RoundRead, StakeAct, View
+from world import VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, fails
 
 AUTHORITY = "G"  # the Parameters' authority, which announces [deployment]
 # R-25's group numbers, by the names scenario.ADJUSTABLE gives them.
@@ -78,9 +79,12 @@ STAND_INS = ("Every ticket wins",
              "A job its app's funds pay only in part books its whole price")
 TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
 # Acts on stake the fast world carries, as the calculator's ledger steps.
-CARRIED = ("transfer", "claim", "withdraw-parts")
+CARRIED = ("transfer", "claim", "withdraw-parts", *VALIDATOR_ACTS)
 # A node's acts on its terms and offers the fast world carries: the first two as ledger steps.
 OPERATED = ("set-cut", "set-fee-share", "offer", "withdraw-offer")
+# Builder Core's failure kind for a job the node took payment for and whose
+# runner then failed, as a live run records it (formats/README.md, "A node that serves badly").
+RUNNER_FAILED = "runner_error"
 
 
 class FastWorldError(Exception):
@@ -118,6 +122,13 @@ class FastWorld:
         self.stake: dict[str, int] = {}
         self.begun = 0
         self.lpt_minted = 0  # the ledger's LPT minted, as its result last gave it: only a claim mints
+        self.tally = Tally(self.nodes)
+        # The validator role: the steps of the calculator's validators case so
+        # far, each round's stakes for it, and each validator's own standing votes.
+        self.validating = any(o.validator for o in s.orchestrators)
+        self.vsteps: list[dict] = []
+        self.vstakes: list[tuple[int, dict[str, int]]] = []
+        self.votes: dict[str, dict[str, int]] = {o.name: {} for o in s.orchestrators if o.validator}
         self.round_jobs()
         self.announced: list[dict] = []  # the authority's announce lines, for the buyback case
         self.traded: list[dict] = []  # the trade lines
@@ -217,6 +228,7 @@ class FastWorld:
         self.tickets: dict[str, dict[int, int]] = {}  # the round's tickets by node, {gross: count}
         self.minted: dict[str, int] = {}
         self.jobs = 0
+        self.node_jobs: dict[str, int] = {}  # each node's jobs so far this round, for its failure draws
 
     def begin(self) -> None:
         """The round's start: each node's stake, as the calculator observed it."""
@@ -225,6 +237,19 @@ class FastWorld:
             return
         self.begun = r
         self.stake = {o.name: int(self.step(r, "observe_stake", node=o.name)["stake_wei"]) for o in self.s.orchestrators}
+        if self.validating:
+            self.vstakes.append((r, dict(self.stake)))
+
+    def observe(self, targets) -> tuple[list[str], dict[str, int]]:
+        """The calculator's members of the current round and the score of each
+        target as the votes stand now, from the validators case so far."""
+        r = self.chain_round
+        asked = [{"step": f"o{i}", "round": str(r), "action": "observe", "target": n} for i, n in enumerate(targets)]
+        if not asked:
+            asked = [{"step": "o", "round": str(r), "action": "observe", "target": self.s.orchestrators[0].name}]
+        seen = figures.scores(self.vstakes, self.vsteps + asked, self.s.deployment)["observed"][-len(asked):]
+        return sorted(seen[0]["members"], key=str.encode), {x_["target"]: x["score"] for x_, x in zip(asked, seen)
+                                                             if x_["target"] in targets}
 
     # --- the world --------------------------------------------------------------
 
@@ -235,6 +260,8 @@ class FastWorld:
         nodes = self.public[1]
         if name in self.parts:
             me = self.holder(name)
+        elif name in self.votes:
+            me = {"member": name in self.observe([])[0], "votes": dict(self.votes[name])}
         elif any(a.name == name for a in self.s.apps):
             first = next(o for o in self.s.orchestrators if o.enter_round == 1)
             seen = self.step(self.chain_round, "observe", payer=name, node=first.name)
@@ -273,7 +300,8 @@ class FastWorld:
         return {o.name: NodeView({c: OfferView(p, k) for c, (p, k) in self.offers[o.name].items()},
                                  (self.fees_by_round[o.name] or [0])[-1], self.stake[o.name], due[o.name],
                                  tuple(self.fees_by_round[o.name]), claimable[o.name], tuple(self.claimed[o.name]),
-                                 *self.terms[o.name])
+                                 *self.terms[o.name], jobs_sent_by_round=self.tally.of(o.name)[0],
+                                 jobs_failed_by_round=self.tally.of(o.name)[1])
                 for o in s.orchestrators if o.name in self.offers}
 
     def holder(self, name: str) -> dict:
@@ -293,11 +321,19 @@ class FastWorld:
         """A job as k redeem steps of its node's face: its outcome, the
         calculator's first refusal code, and what it booked (its price, when
         anything of it was paid). What each ticket paid is the payer's funds
-        toward the node, observed before and after it."""
+        toward the node, observed before and after it. A job the node's
+        failure draw fails is paid and then refused RUNNER_FAILED."""
         if not isinstance(act, Job):
             raise FastWorldError(f"{act!r}: the fast world has no ledger step for this act")
         if act.to is None:
             return {"outcome": "refused", "code": "no_offering", "booked_micro_usdc": 0}
+        self.node_jobs[act.to] = self.node_jobs.get(act.to, 0) + 1
+        done = self.job(act, self.node_jobs[act.to])
+        self.tally.job(act.to, done["outcome"] == "succeeded")
+        return done
+
+    def job(self, act: Job, nth: int) -> dict:
+        """The node's nth job of the round."""
         self.begin()
         face = self.nodes[act.to].face_micro_usdc
         faces, rest = divmod(act.price_micro_usdc, face)
@@ -321,6 +357,8 @@ class FastWorld:
             paid, before = paid + before - after, after
         mine = self.settled.setdefault(act.who, {})
         mine[act.to] = mine.get(act.to, 0) + paid
+        if not code and fails(self.s, act.to, r - self.first + 1, nth):
+            code = RUNNER_FAILED
         return {"outcome": "refused" if code else "succeeded", "code": code,
                 "booked_micro_usdc": act.price_micro_usdc if paid else 0}
 
@@ -337,6 +375,8 @@ class FastWorld:
                 capacity = self.offers[act.to][act.capability][1]
                 if taken[key] > capacity:
                     out.append({"outcome": "refused", "code": "no_capacity", "booked_micro_usdc": 0})
+                    self.node_jobs[act.to] = self.node_jobs.get(act.to, 0) + 1  # sent to the node: counted and seen
+                    self.tally.job(act.to, False)
                     continue
             out.append(self.apply(act))
         return out
@@ -352,6 +392,8 @@ class FastWorld:
         if not isinstance(act, StakeAct) or act.act not in CARRIED + OPERATED:
             raise FastWorldError(f"{act!r}: the fast world has no ledger step for this act")
         r, a, results = self.chain_round, act.args, {}
+        if act.act in VALIDATOR_ACTS:
+            return self.validator_act(act)
         if act.act in ("offer", "withdraw-offer"):
             return self.offer(act)
         if act.act in ("set-cut", "set-fee-share"):
@@ -363,9 +405,11 @@ class FastWorld:
         elif act.act == "transfer":
             got = self.step(r, "transfer", holder=act.who, **{"from": a["from"]}, to=a["to"], amount_wei=str(a["amount_wei"]))
         elif act.act == "claim":
+            score = self.observe([a["node"]])[1][a["node"]] if self.validating else figures.SCORE
             got = self.step(r, "claim", caller=act.who, node=a["node"], earned_round=str(a["earned_round"]),
-                            score=str(figures.SCORE))
+                            score=str(score))
             if got is None:
+                results["score"] = score
                 before, self.lpt_minted = self.lpt_minted, int(self.ledger.result()["lpt_minted_wei"])
                 results["minted_wei"] = self.lpt_minted - before
                 self.minted[a["node"]] = self.minted.get(a["node"], 0) + results["minted_wei"]
@@ -492,6 +536,22 @@ class FastWorld:
                 code = refused.code
         return {"outcome": "refused" if code else "succeeded", "code": code, "results": {}}
 
+    def validator_act(self, act: StakeAct) -> dict:
+        """An opt-in or a vote as a step of the validators case: succeeded, or
+        refused with the calculator's code. A refused step stays in the case,
+        where it changes nothing."""
+        label = f"v{len(self.vsteps) + 1}"
+        step = {"step": label, "round": str(self.chain_round), "action": act.act.replace("-", "_"), "node": act.args["node"]}
+        if act.act == "vote":
+            step.update(target=act.args["target"], score=str(act.args["score"]))
+        self.vsteps.append(step)
+        refused = {x["step"]: x["code"] for x in figures.scores(self.vstakes, self.vsteps, self.s.deployment)["refused"]}
+        if label in refused:
+            return {"outcome": "refused", "code": refused[label], "results": {}}
+        if act.act == "vote":
+            self.votes[act.who][act.args["target"]] = act.args["score"]
+        return {"outcome": "succeeded", "code": None, "results": {}}
+
     def buy_back(self, rounds: list[dict]) -> dict | None:
         """[buyback]: the seed, a poke and one buy, in the round after the
         last, as the calculator's buyback case gives them for the record's
@@ -541,6 +601,11 @@ class FastWorld:
             self.lines.append({"chain_round": r, "orchestrators": {n: {"tickets_micro_usdc": {str(g): k for g, k in x.items()}}
                                                                    for n, x in self.tickets.items()}})
         self.market_read = None
+        if self.validating:
+            members, scores = self.observe([o.name for o in self.s.orchestrators])
+            pay = figures.validator_pay(r, {m: self.stake[m] for m in members}, self.s.in_force(r - self.first + 1))
+            read = dataclasses.replace(read, scores=scores, members=members, validator_pay=pay)
+        self.tally.end_round()
         for o in self.s.orchestrators:
             self.fees_by_round[o.name].append(fees.get(o.name, 0))
             if fees.get(o.name) and self.stake[o.name]:

@@ -1,0 +1,60 @@
+# A scenario with the validator role and a node that serves badly: every
+# key they add. votes.jsonl is its record from a run without a chain.
+name = "validators"
+seed = 30
+rounds = 3
+
+[deployment]
+validator_set_size = 5                    # every validator is seated
+reward_delay_rounds = 1                   # a round is claimable the next
+
+[capabilities]
+caption   = { runner = "hello-world" }
+summarize = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+strategy = "claim_due"
+validator = "honest"
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 1000
+validator = "absent"
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "cygnus"
+self_stake_lpt = 1000
+validator = "late"
+late_rounds = 1
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "draco"
+self_stake_lpt = 1000
+validator = "colluding"
+validator_group = "ring"                  # optional: colluders of one group vote together
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "eridanus"
+self_stake_lpt = 1000
+validator = "colluding"
+validator_group = "ring"
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "fornax"
+self_stake_lpt = 1000
+strategy = "claim_due"
+fail_millionths = 500000                  # half the jobs sent to it fail, drawn per job
+offers = [{ capability = "summarize", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 2, summarize = 4 }

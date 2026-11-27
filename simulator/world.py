@@ -39,6 +39,11 @@ class NodeView:
     # from the round after it was set (R-24), else the defaults.
     cut_millionths: int = 0
     fee_share_millionths: int = 10**6
+    # What a validator observes (a stand-in, formats/README.md "Validators"):
+    # in each ended round of the run, oldest first, the jobs the apps sent
+    # to the node and how many of them did not succeed, as the apps recorded them.
+    jobs_sent_by_round: tuple[int, ...] = ()
+    jobs_failed_by_round: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -72,6 +77,10 @@ STAKE_ACTS = {
     "withdraw-parts": ("node", "earned_rounds"),
     "withdraw-fees": ("node", "earned_rounds"),
     "claim": ("node", "earned_round"),
+    # The validator role's acts (R-11, R-13): its own node's opt-in, and its
+    # vote of a score on a target node.
+    "opt-in": ("node",),
+    "vote": ("node", "target", "score"),
 }
 # A node's operator's acts on its entry and terms, as lp2-stake spells them
 # (R-01, R-24), and on its offers: `offer` and `withdraw-offer` are the
@@ -86,6 +95,7 @@ OPERATOR_ACTS = {
 }
 OFFER_ACTS = ("offer", "withdraw-offer")
 ACTS = {**STAKE_ACTS, **OPERATOR_ACTS}
+VALIDATOR_ACTS = ("opt-in", "vote")
 
 
 @dataclass(frozen=True)
@@ -118,6 +128,46 @@ class RoundRead:
     # Per node, its offers in force once the round's acts are done, by
     # capability: (price, capacity). None in a world that does not read them.
     offers: dict[str, dict[str, tuple[int, int]]] | None = None
+    # In a file with validators: each node's score as read at the round's
+    # end, the round's members (by name, in byte order), and R-10's two
+    # amounts for the round with each member's pay (R-14), read once minted:
+    # {"validators_wei": int, "treasury_wei": int, "paid_wei": {member: int}}.
+    scores: dict[str, int] | None = None
+    members: list[str] | None = None
+    validator_pay: dict | None = None
+
+
+class Tally:
+    """What a validator observes, kept by a world from its own job outcomes:
+    per node, the jobs sent to it in each ended round and how many did not succeed."""
+
+    def __init__(self, nodes):
+        self.sent = {n: [] for n in nodes}
+        self.failed = {n: [] for n in nodes}
+        self.now: dict[str, list[int]] = {}
+
+    def job(self, node: str | None, succeeded: bool) -> None:
+        if node is not None:
+            counts = self.now.setdefault(node, [0, 0])
+            counts[0] += 1
+            counts[1] += not succeeded
+
+    def end_round(self) -> None:
+        for n in self.sent:
+            sent, failed = self.now.get(n, (0, 0))
+            self.sent[n].append(sent)
+            self.failed[n].append(failed)
+        self.now = {}
+
+    def of(self, node: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        return tuple(self.sent[node]), tuple(self.failed[node])
+
+
+def fails(scenario, node: str, round_: int, job: int) -> bool:
+    """Whether the node's job-th job of the file's round fails: draw
+    `fail/<job>` of the node and the round, mod 10^6, below its fail_millionths."""
+    o = next(o for o in scenario.orchestrators if o.name == node)
+    return bool(o.fail_millionths) and scenario.draw(node, round_, f"fail/{job}") % 10**6 < o.fail_millionths
 
 
 def offers_of(scenario) -> dict[str, NodeView]:

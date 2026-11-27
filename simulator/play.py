@@ -55,15 +55,16 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
             for act in jobs_of(app, world, rec, s, r):
                 done = world.apply(act)
                 rec.act(record.job_line(r, act, done["outcome"], done["code"], done["booked_micro_usdc"]))
+        # The validators first: each opts in once its node's own bond counts,
+        # and votes while a member, so every claim of the round reads the round's votes.
+        do(world, rec, r, {o.name: ([strategies.opt_in(o)] if r == strategies.opt_in_round(o) else [])
+                           + strategies.validate(s, o, world.view(o.name), lambda purpose, n=o.name: s.draw(n, r, purpose))
+                           for o in s.orchestrators if o.validator and o.enter_round <= r})
         decided = {o.name: strategies.operate(o, operator_view(o, world, rec, r), lambda purpose, n=o.name: s.draw(n, r, purpose))
                    for o in s.orchestrators if o.enter_round <= r}
         decided.update({d.name: strategies.delegate(d, world.view(d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
                         for d in s.delegators})
-        if any(decided.values()):
-            done = world.apply_all(decided)
-            for who, acts in decided.items():
-                for act, came in zip(acts, done.get(who, [])):
-                    rec.act(record.stake_line(r, act, came["outcome"], came["code"], came["results"]))
+        do(world, rec, r, decided)
         for a in s.announced(r):
             done = world.announce_group(a)
             rec.act(record.announce_line(a, done["outcome"], done["code"]))
@@ -145,6 +146,16 @@ def offer_summary(acts: list[dict], line: dict) -> str:
             said.append(f"{a['who']} {what}" + ("" if a["outcome"] == "succeeded" else f" (refused {a['code']})"))
     moved = [f"{n} switched {x['from']} to {x['to']}" for n, o in line["orchestrators"].items() for x in o.get("switches", [])]
     return "    " + "; ".join(said + moved) if said or moved else ""
+
+
+def do(world, rec: record.Record, r: int, decided: dict[str, list]) -> None:
+    """Each participant's acts on stake or as a validator, done by the world
+    and recorded, one line each."""
+    if any(decided.values()):
+        done = world.apply_all(decided)
+        for who, acts in decided.items():
+            for act, came in zip(acts, done.get(who, [])):
+                rec.act(record.stake_line(r, act, came["outcome"], came["code"], came["results"]))
 
 
 def share(millionths: int | None) -> str:

@@ -927,7 +927,7 @@ def check_fast_stake(_: scenario.Scenario) -> None:
         acts, rounds, _ = fast_run(s, text, Path(tmp), w)
     start = w.run_record()
     moves = [a for a in acts if a["act"] != "job"]
-    count = {k: sum(1 for a in moves if a["act"] == k) for k in fast.CARRIED}
+    count = {k: sum(1 for a in moves if a["act"] == k) for k in fast.CARRIED if k not in world.VALIDATOR_ACTS}
     expect("[deployment] in force from", (start["first_chain_round"], {c["counts_from_chain_round"] for c in start["changed_parameters"]}),
            (9, {8}))
     expect("every act on stake succeeded", ({a["outcome"] for a in moves}, all(count.values())), ({"succeeded"}, True))
@@ -1224,6 +1224,7 @@ def check_round_bounds(s: scenario.Scenario) -> None:
     def world_at(r: int):
         w = live.LiveWorld.__new__(live.LiveWorld)
         w.s, w.say, w.chain_round, w.first, w.offers = s, (lambda line: None), r, 7, {}
+        w.node_jobs, w.tally = {}, world.Tally([x.name for x in s.orchestrators])  # what validators observe
         w.node_bin = w.pw = None
         w.stake_act = lambda act: {"outcome": "succeeded", "code": None, "results": {}}
         w.offer_act = lambda act: {"outcome": "succeeded", "code": None, "results": {}}
@@ -1231,7 +1232,7 @@ def check_round_bounds(s: scenario.Scenario) -> None:
         w.redeem_again = lambda: None
         w.loop = loop
 
-        async def job(act):
+        async def job(act, fail=False):
             sent.append(act)
             return {"outcome": "succeeded", "code": None, "booked_micro_usdc": 0}
         w.job = job
@@ -1906,6 +1907,82 @@ def check_live_market(_: scenario.Scenario) -> None:
         page = report.write(folder, Path(tmp) / "report.html").read_text()
         expect("live-market's report checks", report.verify(folder, page), [])
         trades_moved(folder, page)
+def check_votes(_: scenario.Scenario) -> None:
+    """votes.jsonl: validators.toml's three rounds as the fast way writes them,
+    recomputed: each strategy's votes from the strategies, each median, member
+    and validator's pay from the calculator, so a changed digit fails. It
+    reconciles; a score, a claim's score or a validator's pay one off, a vote
+    not taken or members not the calculator's are CALCULATOR_DIFFERS."""
+    path = FORMATS / "validators.toml"
+    s = scenario.read(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        acts, rounds, got = fast_run(s, path.read_text(), Path(tmp))
+    expect("validators.toml the fast way", got["code"], record.RECONCILED)
+    computed = [x for line in rounds for x in [a for a in acts if a["round"] == line["round"]] + [line]]
+    recorded = record.read_lines(FORMATS / "votes.jsonl")
+    expect("lines in votes.jsonl", len(recorded), len(computed))
+    for number, (have, want) in enumerate(zip(recorded, computed), 1):
+        if have != want:
+            for key in sorted(set(have) | set(want)):
+                expect(f"votes.jsonl line {number} {key}", have.get(key), want.get(key))
+    acts = [x for x in recorded if "chain_round" not in x]
+    rounds = [x for x in recorded if "chain_round" in x]
+    for x in acts:
+        record.check_act(x)
+    for x in rounds:
+        record.check_round(x)
+    expect("every kind of validator and the failing node in votes.jsonl",
+           ({a["who"] for a in acts if a["act"] == "vote"}, {a["code"] for a in acts if a["act"] == "job" and a.get("code")}),
+           ({"atlas", "cygnus", "draco", "eridanus"}, {fast.RUNNER_FAILED}))
+    run = {"way": "fast", "changed_parameters": record.changed_parameters(s, rounds[0]["chain_round"] - 1),
+           "stand_ins": record.stand_ins(s), "first_chain_round": rounds[0]["chain_round"], "buyback": None,
+           "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}}
+    expect("votes.jsonl reconciles", record.reconcile(s, run, acts, rounds)["code"], record.RECONCILED)
+    vote = next(i for i, a in enumerate(acts) if a["act"] == "vote" and a["who"] == "atlas")
+    claim = next(i for i, a in enumerate(acts) if a["act"] == "claim" and a["node"] == "fornax")
+
+    def faulted(what, these=acts, lines=rounds):
+        expect(what, record.reconcile(s, run, these, lines)["code"], record.CALCULATOR_DIFFERS)
+
+    def line(r, change):
+        out = copy.deepcopy(rounds)
+        change(out[r])
+        return out
+    faulted("a score one off", lines=line(1, lambda x: x["orchestrators"]["fornax"].update(score=1)))
+    faulted("a vote not taken", these=acts[:vote] + acts[vote + 1:])
+    faulted("a claim's score one off", these=[{**a, "score": 1} if i == claim else a for i, a in enumerate(acts)])
+    faulted("a validator's pay one off", lines=line(1, lambda x: x["validator_pay"]["paid_wei"].update(
+        atlas=str(int(x["validator_pay"]["paid_wei"]["atlas"]) + 1))))
+    faulted("the members not the calculator's", lines=line(1, lambda x: x.update(members=x["members"][1:]) or
+                                                           x["validator_pay"]["paid_wei"].pop(x["members"][0], None)))
+    faulted("a vote refused that the calculator takes",
+            these=[{**a, "outcome": "refused", "code": "NOT_VALIDATOR"} if i == vote else a for i, a in enumerate(acts)])
+
+    folder = cli_fast(path)
+    if folder is None:
+        return
+    try:
+        f = report.figures_of(folder)
+        v = f["validators"] or {}
+        expect("the report's scores are the record's", [x["scores"] for x in v.get("by_round", [])],
+               [{n: o["score"] for n, o in x["orchestrators"].items()} for x in rounds])
+        paid = v.get("paid", {}).get("fornax", {})
+        expect("the report's fornax paid at its scores against 100%", (paid.get("at_score_wei"), paid.get("at_full_wei")),
+               ("0", str(sum(int(x["orchestrators"]["fornax"]["eligible_wei"]) for x in rounds
+                             if any(a["act"] == "claim" and a["node"] == "fornax" and a["earned_round"] == x["chain_round"]
+                                    for a in acts)))))
+        text = (folder / report.NAME).read_text()
+        expect("the report says which node served badly and what the colluders did",
+               ("fornax failed 7 of the 12 jobs" in text, "their zeros moved no median" in text), (True, True))
+        out = subprocess.run([str(HERE / "report"), "--check", str(folder)], capture_output=True, text=True)
+        expect("the report of validators.toml checks", out.returncode, 0)
+        changed = text.replace("<td>median</td><td>100.0%</td>", "<td>median</td><td>100.1%</td>", 1)
+        (folder / "changed.html").write_text(changed)
+        out = subprocess.run([str(HERE / "report"), "--check", str(folder), str(folder / "changed.html")],
+                             capture_output=True, text=True)
+        expect("a changed median in the report's text", (changed != text, out.returncode), (True, 1))
+    finally:
+        shutil.rmtree(folder)
 
 
 # --- orchestrators that act: formats/operators.toml and operator-acts.jsonl ----
@@ -2024,7 +2101,8 @@ def main() -> int:
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("the fast way", check_fast),
                        ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
-                       ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined),
+                       ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims),
+                       ("votes.jsonl recomputes", check_votes), ("what came of a mined act", check_mined),
                        ("a node's redemption out of gas is sent again", check_redeem_again),
                        ("each live round's work in its chain round", check_round_bounds),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
