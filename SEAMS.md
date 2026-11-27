@@ -52,6 +52,8 @@ a row here.
 | calculator | The independent calculator | `calculator/` | agent | no | in force |
 | programs | Helper programs that run beside the node | `programs/` | agent | no | in force |
 | demo | The one-command demo | `demo/` | agent | no | in force |
+| simulation formats | The scenario file a simulation is written in, the run record it leaves, and their refusal codes | `simulator/formats/` | agent | yes | in force |
+| simulator | The simulator that reads a scenario, runs its participants and writes the record | `simulator/` | agent | no | in force |
 | readme | The public description of the project | `README.md` | agent | no | in force |
 <!-- END SEAM MAP -->
 

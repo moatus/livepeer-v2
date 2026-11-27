@@ -151,6 +151,7 @@ change needs only the title and `Agent team`. The first plain line of
 | `contracts/` | Foundry project: `interfaces/`, `src/money/`, `src/authority/`, `src/math/`, tests |
 | `programs/` | Helper programs that run beside the node |
 | `demo/` | The one-command demo |
+| `simulator/` | The simulator: a scenario file of named participants, run on a local testnet, and the record it leaves; `simulator/formats/` holds the frozen formats |
 | `deployments/` | One manifest per testnet version |
 | `nodefork/` | The ledger of every change carried against the upstream node. It arrives with the first such change |
 

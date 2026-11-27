@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # A folder that holds code checks itself: `<folder>/check` is the fast check
 # and `<folder>/qualify` the heavy one. `./dev` only finds and runs them.
-CODE_DIRS = ("tools", "calculator", "contracts", "programs", "demo")
+CODE_DIRS = ("tools", "calculator", "contracts", "programs", "demo", "simulator")
 # A folder with no heavy checks says so here, with the reason: ./dev qualify
 # shows it as n/a with that reason, never as passed, and fails if such a
 # folder has a qualify script after all. Any other folder that holds code
@@ -35,6 +35,8 @@ NO_QUALIFY = {
     "calculator": "no heavy checks: its fast check already runs every shared example and its"
                   " unit tests, and nothing slower exists for it",
     "demo": "its long run is ./dev demo, run on its own: every night and when a stage closes",
+    "simulator": "no heavy checks: its fast check reads every format example and wrong file, and a"
+                 " simulation on a local chain is a run of its own",
 }
 QUALIFY_DIRS = tuple(folder for folder in CODE_DIRS if folder not in NO_QUALIFY)
 
