@@ -34,7 +34,7 @@ from pathlib import Path
 import record
 import scenario
 import upstream
-from world import STAKE_ACTS as STAKE_ARGS, Job, NodeView, OfferView, RoundRead, StakeAct, View
+from world import STAKE_ACTS as STAKE_ARGS, Job, NodeView, OfferView, RoundRead, StakeAct, View, mined_outcome
 
 sys.path.insert(0, str(upstream.ROOT / "demo"))
 import common as c  # noqa: E402
@@ -117,16 +117,17 @@ def errors() -> dict[str, str]:
     return out
 
 
-def reverted_with(tx: str) -> tuple[str | None, str]:
-    """The code a mined transaction reverted with, from its trace, or None
-    when it carries none the contracts declare (out of gas, say); and what
-    the trace shows, in a line. The trace is kept in the run's logs."""
+def reverted_with(tx: str) -> tuple[str, str | None, str]:
+    """What came of a mined transaction whose sender reported it reverted:
+    world.mined_outcome of its receipt and its trace, and what the trace
+    shows, in a line. The trace is kept in the run's logs."""
+    got = c.receipt(tx)
     trace = c.rpc("debug_traceTransaction", [tx, {"tracer": "callTracer"}])
     (c.RUN / "logs" / f"reverted-{tx}.json").write_text(json.dumps(trace, indent=1))
-    code = errors().get((trace.get("output") or "")[:10])
-    used = int(c.receipt(tx)["gasUsed"], 16)
+    outcome, code = mined_outcome(got["status"] == "0x1", trace, errors())
+    used = int(got["gasUsed"], 16)
     limit = int(c.rpc("eth_getTransactionByHash", [tx])["gas"], 16)
-    return code, f"{tx} reverted ({trace.get('error')}), gas {used:,} of {limit:,}"
+    return outcome, code, f"{tx} reverted ({trace.get('error')}), gas {used:,} of {limit:,}"
 
 
 def answers(items: list[tuple[str, str, tuple]]) -> list[list[int]]:
@@ -504,9 +505,11 @@ Unit = "fixed"
             # Asked first and accepted, then refused once mined: the code the
             # contract reverted with, read from its trace.
             tx = next(w for w in last.split() if w.startswith("0x") and len(w) == 66)
-            code, detail = reverted_with(tx)
-            if code is None:
-                return {"outcome": "reverted", "code": None, "results": {}, "detail": detail}
+            outcome, code, detail = reverted_with(tx)
+            if outcome == "out_of_gas":
+                return {"outcome": "out_of_gas", "code": None, "results": {}, "detail": detail}
+            if outcome == "succeeded":
+                raise c.Failed(f"lp2-stake reported {tx} reverted, and its receipt succeeded")
             self.say(f"    {act.who}'s {act.act} was accepted when asked and refused when mined: {code} ({detail})")
             return {"outcome": "refused", "code": code, "results": {}}
         if not last.startswith("sent:"):
@@ -528,9 +531,11 @@ Unit = "fixed"
         lp2-stake sets a transaction's gas by an estimate against the chain's
         pending state, which may hold another participant's transaction, or
         the keeper's, that is mined after this one: the estimate then misses
-        a first write it must pay for, and the transaction runs out of gas
-        with no refusal. Such an act is sent again, alone, after the others,
-        up to RESENDS times; each resend is counted in self.resent."""
+        a first write it must pay for, and the transaction runs out of gas.
+        An act whose receipt failed and whose trace shows a call out of gas,
+        with no revert data (world.mined_outcome), is sent again, alone, after
+        the round's other acts, up to RESENDS times; each resend is counted in
+        self.resent. Any other revert is a refusal, recorded with its code."""
         def one(who):
             return who, [self.stake_act(a) for a in acts[who]]
         with ThreadPoolExecutor(ACTING) as pool:
@@ -538,13 +543,13 @@ Unit = "fixed"
         for who, came in done.items():
             for i, got in enumerate(came):
                 for _ in range(RESENDS):
-                    if got["outcome"] != "reverted":
+                    if got["outcome"] != "out_of_gas":
                         break
                     self.resent.append(f"{who} {acts[who][i].act}: {got['detail']}")
                     self.resent_total += 1
                     got = came[i] = self.stake_act(acts[who][i])
-                if got["outcome"] == "reverted":
-                    raise c.Failed(f"{who}'s {acts[who][i].act} reverted with no refusal {RESENDS + 1} times: {got['detail']}")
+                if got["outcome"] == "out_of_gas":
+                    raise c.Failed(f"{who}'s {acts[who][i].act} ran out of gas {RESENDS + 1} times: {got['detail']}")
         return done
 
     async def job(self, act: Job) -> dict:

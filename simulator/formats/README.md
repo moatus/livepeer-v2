@@ -153,7 +153,12 @@ name: `bond`, `unbond` and `rebond` a `node` and an `amount_wei`;
 `claim` a `node` and an `earned_round`. Nodes by name, wei as decimal
 strings, rounds as chain rounds. Then `outcome`; a refused act carries
 `code`, the contract's own refusal code (`AMOUNT_TOO_LARGE`,
-`CLAIM_TOO_EARLY`, ...); a `claim` that succeeded carries `minted_wei`,
+`CLAIM_TOO_EARLY`, ...), whether the act was refused when asked or when
+mined, or the raw revert data (`0x` when empty) when the contracts declare
+no code for it. One failure is not a refusal: a mined act whose
+transaction ran out of gas, with no revert data, is sent again, alone,
+after the round's other acts, and the line records what came of the act
+sent again; a run counts each such resend. A `claim` that succeeded carries `minted_wei`,
 what it minted (`Claimed`: paid), and a `withdraw-parts` `received_wei`,
 read from its transaction.
 

@@ -111,3 +111,25 @@ def offers_of(scenario) -> dict[str, NodeView]:
     that has nothing else to read shows them."""
     return {o.name: NodeView({x.capability: OfferView(x.price_micro_usdc, x.capacity) for x in o.offers})
             for o in scenario.orchestrators}
+
+
+def mined_outcome(succeeded: bool, trace: dict | None, codes: dict[str, str]) -> tuple[str, str | None]:
+    """What came of a transaction once mined: ("succeeded", None);
+    ("out_of_gas", None) when its receipt failed, its call returned no revert
+    data and a call in its trace ran out of gas; else ("refused", code), the
+    code the contracts declare for its revert data's selector (`codes`, by
+    0x-prefixed selector), or the raw revert data ("0x" when empty) when none
+    is known. `trace` is the call tracer's tree of the failed transaction."""
+    if succeeded:
+        return "succeeded", None
+    output = (trace or {}).get("output") or "0x"
+    if output == "0x" and any((frame.get("error") or "").lower().startswith("out of gas") for frame in frames(trace or {})):
+        return "out_of_gas", None
+    return "refused", codes.get(output[:10], output)
+
+
+def frames(trace: dict):
+    """A call trace's frames, the top one first."""
+    yield trace
+    for call in trace.get("calls") or []:
+        yield from frames(call)

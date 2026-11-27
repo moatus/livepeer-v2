@@ -760,6 +760,26 @@ def check_claims(_: scenario.Scenario) -> None:
         FAILURES.append(f"a broken act line was read: {broken}")
 
 
+def check_mined(_: scenario.Scenario) -> None:
+    """What came of a mined act, from its receipt and its call trace (shaped
+    as the local chain traces them): a known refusal is its code; an unknown
+    or empty revert is its raw revert data; out of gas, inside a call or at
+    the top, is the one outcome the live world sends again; a successful
+    receipt succeeded."""
+    codes = {"0x1a2b3c4d": "CLAIM_TOO_EARLY"}
+    inner_oog = {"error": "execution reverted", "calls": [{"error": None}, {"calls": [{"error": "out of gas"}]}]}
+    cases = (("a known refusal", False, {"output": "0x1a2b3c4d", "error": "execution reverted"}, ("refused", "CLAIM_TOO_EARLY")),
+             ("an unknown revert", False, {"output": "0xdeadbeef", "error": "execution reverted"}, ("refused", "0xdeadbeef")),
+             ("an empty revert", False, {"output": None, "error": "execution reverted", "calls": [{"error": None}]},
+              ("refused", "0x")),
+             ("out of gas in a call", False, inner_oog, ("out_of_gas", None)),
+             ("out of gas at the top", False, {"error": "out of gas: not enough gas for reentrancy sentry"}, ("out_of_gas", None)),
+             ("a refusal after a call ran out of gas", False, {**inner_oog, "output": "0x1a2b3c4d"}, ("refused", "CLAIM_TOO_EARLY")),
+             ("a successful receipt", True, None, ("succeeded", None)))
+    for what, succeeded, trace, want in cases:
+        expect(f"a mined act: {what}", world.mined_outcome(succeeded, trace, codes), want)
+
+
 def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> None:
     """claim-round.jsonl as a whole record of two rounds, its changed values
     listed as deployment.json lists them: it reconciles. A claim of a round
@@ -823,7 +843,7 @@ def main() -> int:
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("the fast way", check_fast), ("moving-stake.toml reads", check_moving),
-                       ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims)):
+                       ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined)):
         before = len(FAILURES)
         print(f"{name}")
         step(s)
