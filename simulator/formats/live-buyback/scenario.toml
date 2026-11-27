@@ -1,0 +1,34 @@
+# Two apps pay one node for one capability at one price, for three rounds.
+# simulator/run simulator/two-apps.toml runs it on a fresh local testnet.
+name = "two-apps-buyback"
+seed = 7
+rounds = 3
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }
+vary_millionths = 500000
+
+# The test pool's seed for one buy after the drain: the deployment's own seed,
+# 500,000 USDC and 100,000 LPT, 5 USDC per LPT (a stand-in price).
+[buyback]
+pool_usdc_micro_usdc = 500000000000
+pool_lpt = 100000

@@ -24,6 +24,10 @@ rounds = 18
 reward_delay_rounds = 1                   # the rulebook's 7: a round is claimable the next
 unbonding_period_rounds = 2               # the rulebook's 21: a transfer arrives 2 rounds on
 
+[buyback]                                 # listed in run.json as a stand-in: one buy after the drain
+pool_usdc_micro_usdc = 500000000000       # the deployment's own seed of the test pool:
+pool_lpt = 100000                         # 500,000 USDC and 100,000 LPT, 5 USDC per LPT
+
 [capabilities]
 caption = { runner = "hello-world" }
 upscale = { runner = "hello-world" }

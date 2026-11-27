@@ -1,0 +1,194 @@
+{
+ "name": "two-apps-buyback",
+ "way": "live",
+ "seed": 7,
+ "rounds": 3,
+ "first_chain_round": 2,
+ "started_utc": "2026-11-27T13:38:23Z",
+ "pins": {
+  "lp2_core": "b781cbbb3f20c5e12fe3b5457bc09afe01bbf4b2-dirty",
+  "node": "f45d83fd68f73d195dffe8b45f6cac296d023c49",
+  "builder_core": "d67836bacd3b24ee7930a4aa1525220eb3070162",
+  "gateway_sdk": "2017a80c740af5fcb0fef4ee84659af9b07fb90c",
+  "runner_examples": "a526b4332ab6e89e9c60f95e20045130a7f301ba",
+  "discovery": "f45d83fd68f73d195dffe8b45f6cac296d023c49"
+ },
+ "rulebook": "october-main-text-v8",
+ "deployment": "full-local",
+ "orchestrators": {
+  "atlas": {
+   "face_micro_usdc": 250000,
+   "advertised_micro_usdc": {
+    "caption": 249999
+   }
+  }
+ },
+ "strategies": {
+  "atlas": "hold",
+  "studio": "lowest_price",
+  "clipper": "lowest_price"
+ },
+ "stand_ins": [
+  "Local chain",
+  "MockUSDC",
+  "Fixed rate --wei-per-usd 1000000",
+  "Every ticket wins",
+  "The signer's ticket limits in micro-USDC",
+  "50-block rounds",
+  "Tiny model",
+  "G, the governance stand-in",
+  "TestPool",
+  "The deployment's buyback values",
+  "A second Buyback and TestPool",
+  "Tickets signed and redeemed by the demo",
+  "Moved time",
+  "Test LPT",
+  "Genesis supply of 10,000,000 test LPT",
+  "Treasury address",
+  "Scripted validators",
+  "ValidatorSetSize 3",
+  "Keeper",
+  "U, the upgrade key",
+  "S, the pause key",
+  "Proxy, a short proxy of our own",
+  "An earmark of one ticket face for each node, beside the budget",
+  "The hello-world runner example serves every capability",
+  "cost_micro_usdc, the file's assumed cost of a job",
+  "Builder Core with no usage source: its cost record stays pending",
+  "The test pool seeded with 500,000,000,000 micro-USDC and 100,000 LPT, 5.000000 USDC per LPT, for a market's price and depth ([buyback]): the LPT the buy takes and burns follows from it"
+ ],
+ "changed_parameters": [],
+ "accounts": {
+  "atlas": "0x1899e01F26D57cb0F0bc42A08e491De3e3A3D672",
+  "studio": "0xdc3E474B04C89B06B981b320556C4554C143aa82",
+  "clipper": "0x9effaaB450556205C86878907a2A48875b274dc2"
+ },
+ "explorer": {
+  "block": 264,
+  "chain_block": 258,
+  "names": {
+   "atlas": "atlas",
+   "studio": "studio",
+   "clipper": "clipper"
+  },
+  "rounds": {
+   "2": {
+    "fees_micro_usdc": {
+     "atlas": 750000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "939224655239579760830"
+    },
+    "capped_wei": "2",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "3": {
+    "fees_micro_usdc": {
+     "atlas": 0
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "0"
+    },
+    "capped_wei": "938449950010539852639",
+    "fee_share_ppm": {
+     "atlas": null
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "4": {
+    "fees_micro_usdc": {
+     "atlas": 1750000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "937675883785372504291"
+    },
+    "capped_wei": "1",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "5": {
+    "fees_micro_usdc": {
+     "atlas": 750000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "936902456037005051450"
+    },
+    "capped_wei": "1",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   }
+  }
+ },
+ "buyback": {
+  "pool_usdc_micro_usdc": 500000000000,
+  "pool_lpt_wei": "100000000000000000000000",
+  "split_millionths": {
+   "burn": 1000000,
+   "treasury": 0,
+   "validator": 0
+  },
+  "held_before_micro_usdc": 1625000,
+  "steps": [
+   {
+    "action": "seed",
+    "chain_round": 6,
+    "time": 1795787000,
+    "refused": null,
+    "bought": null
+   },
+   {
+    "action": "poke",
+    "chain_round": 6,
+    "time": 1795787001,
+    "refused": null,
+    "bought": null
+   },
+   {
+    "action": "buy",
+    "chain_round": 6,
+    "time": 1795790601,
+    "refused": null,
+    "bought": {
+     "usdc_in_micro_usdc": 1625000,
+     "lpt_out_wei": "324023950081395748",
+     "burned_wei": "324023950081395748",
+     "max_in_micro_usdc": 3495486459,
+     "twap_x112": "25961484292674138142652"
+    }
+   }
+  ],
+  "held_after_micro_usdc": 0
+ },
+ "outcome": {
+  "code": "RECONCILED",
+  "round": null,
+  "detail": ""
+ }
+}

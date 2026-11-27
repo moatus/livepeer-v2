@@ -66,6 +66,11 @@ reader and the calculator. No chain, node or network; seconds.
   than its claims leaves them unchecked, and live-start's page shows its
   22 delegators and the strategy table; a
   300-round page draws every bar wider than nothing.
+- formats/live-buyback/, a live run with [buyback], reconciles, its buy
+  the calculator's buyback case for the record's tickets and the chain's
+  steps; one changed digit of the burned amount gives CALCULATOR_DIFFERS,
+  in the record and in its report's figures; a file with [buyback] and no
+  buy is INCOMPLETE; the fast way refuses [buyback].
 
 Exit 0 passed, 1 failed, 2 could not run.
 """
@@ -607,7 +612,8 @@ def check_fast(s: scenario.Scenario) -> None:
                   .replace('lpt = 200\nstrategy = "hold"', 'lpt = 200\nstrategy = "follow_fees"\nfee_rounds = 2', 1)),
                  ("a delegator that wanders", plain.replace('strategy = "hold"\n                # moves', 'x')
                   .replace('name = "wanderer"\ncount = 4\nlpt = 200\nstrategy = "hold"',
-                           'name = "wanderer"\ncount = 4\nlpt = 200\nstrategy = "wander"\nchance_millionths = 250000')))
+                           'name = "wanderer"\ncount = 4\nlpt = 200\nstrategy = "wander"\nchance_millionths = 250000')),
+                 ("a buyback", plain + "\n[buyback]\npool_usdc_micro_usdc = 500000000000\npool_lpt = 100000\n"))
         for what, case in (("every setting held", plain), *cases):
             scenario.parse(case)  # each reads: the refusal is the fast world's
             path = tmp / "fast-case.toml"
@@ -1038,6 +1044,50 @@ def check_report_cases(_: scenario.Scenario) -> None:
     expect("every bar of a 300-round page is wider than nothing", (len(widths) > 300, min(widths) > 0), (True, True))
 
 
+# --- the buy after the drain: formats/live-buyback/ -----------------------------
+
+def check_buyback(_: scenario.Scenario) -> None:
+    """formats/live-buyback/, a live run with [buyback], reconciles: its buy,
+    read from the chain, is the calculator's buyback case for the record's
+    tickets and the chain's steps. One changed digit of the burned amount
+    gives CALCULATOR_DIFFERS; a file with [buyback] and no buy is INCOMPLETE.
+    Its report shows the burn against the mint at the stand-in price and
+    checks; a changed burned digit in its figures fails the check."""
+    folder = FORMATS / "live-buyback"
+    s, run, acts, rounds = record.read(folder)
+    got = record.reconcile(s, run, acts, rounds)
+    b = run["buyback"]
+    buy = next(x for x in b["steps"] if x["action"] == "buy")
+    print(f"   live-buyback: {got['code']}; {b['held_before_micro_usdc']:,} micro-USDC held bought"
+          f" {buy['bought']['lpt_out_wei']} wei of LPT, burned {buy['bought']['burned_wei']},"
+          f" {b['held_after_micro_usdc']:,} held after")
+    expect("live-buyback reconciles", got["code"], record.RECONCILED)
+    expect("live-buyback's pool is a stand-in", any("[buyback]" in x for x in run["stand_ins"]), True)
+    expect("live-buyback's buy burned all it bought", (buy["refused"], buy["bought"]["burned_wei"]),
+           (None, buy["bought"]["lpt_out_wei"]))
+    wei = buy["bought"]["burned_wei"]
+    one = wei[:-1] + str((int(wei[-1]) + 1) % 10)
+    changed = copy.deepcopy(run)
+    next(x for x in changed["buyback"]["steps"] if x["action"] == "buy")["bought"]["burned_wei"] = one
+    got = record.reconcile(s, changed, acts, rounds)
+    print(f"   one digit of the burned amount: {got['code']}: {got['detail'][:110]}")
+    expect("a changed burned digit", got["code"], record.CALCULATOR_DIFFERS)
+    got = record.reconcile(s, {**run, "buyback": None}, acts, rounds)
+    expect("a file with [buyback] and no buy", got["code"], record.INCOMPLETE)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        f = report.figures_of(folder)
+        text = report.write(folder, tmp / "report.html").read_text()
+        expect("the report checks against its record", report.verify(folder, text), [])
+        expect("the report shows the burn against the mint at the stand-in price",
+               (f["buyback"]["burned_wei"], f"{report.lpt(wei)} LPT was burned" in text, "a stand-in price" in text),
+               (wei, True, True))
+        data = text.index('id="figures">')
+        found = report.verify(folder, text[:data] + text[data:].replace(f'"{wei}"', f'"{one}"', 1))
+        print(f"   one digit of the burned amount in the report's figures: {found[:1]}")
+        expect("a changed burned digit in the report", any("the calculator's" in x for x in found), True)
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -1056,7 +1106,8 @@ def main() -> int:
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("the fast way", check_fast), ("moving-stake.toml reads", check_moving),
                        ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined),
-                       ("the report", check_report), ("the report's hard cases", check_report_cases)):
+                       ("the report", check_report), ("the report's hard cases", check_report_cases),
+                       ("the buy after the drain", check_buyback)):
         before = len(FAILURES)
         print(f"{name}")
         step(s)

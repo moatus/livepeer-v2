@@ -31,6 +31,12 @@ NODE = ("fees", "kept", "stake_wei", "eligible_wei", "cost", "fee_share_milliont
 APP = ("booked", "settled", "unserved")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
+# run.json's buyback, after the drain (a file's [buyback]): null when none ran; a record from before it has no key.
+RUN_WITH_BUYBACK = RUN[:-1] + ("buyback", "outcome")
+BUYBACK = ("pool_usdc_micro_usdc", "pool_lpt_wei", "split_millionths", "held_before_micro_usdc", "steps",
+           "held_after_micro_usdc")
+BUYBACK_STEP = ("action", "chain_round", "time", "refused", "bought")
+BOUGHT = ("usdc_in_micro_usdc", "lpt_out_wei", "burned_wei", "max_in_micro_usdc", "twap_x112")
 EXPLORER = ("block", "chain_block", "names", "rounds")
 EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei", "fee_share_ppm", "stake_share_ppm")
 CHANGED = ("name", "value", "rulebook", "counts_from_chain_round")
@@ -90,9 +96,21 @@ def changed_parameters(s: scenario.Scenario, counts_from: int) -> list[dict]:
 
 
 def stand_ins(s: scenario.Scenario) -> list[str]:
-    """Each changed parameter as run.json lists it among the stand-ins."""
+    """Each changed parameter, and the test pool's seed, as run.json lists them among the stand-ins."""
     rulebook = scenario.rulebook_parameters() if s.deployment else {}
-    return [f"{k} {v}, not the rulebook's {rulebook[k]} ([deployment])" for k, v in s.deployment.items()]
+    out = [f"{k} {v}, not the rulebook's {rulebook[k]} ([deployment])" for k, v in s.deployment.items()]
+    if s.buyback:
+        b = s.buyback
+        out.append(f"The test pool seeded with {b.pool_usdc_micro_usdc:,} micro-USDC and {b.pool_lpt:,} LPT,"
+                   f" {price(b.pool_usdc_micro_usdc, b.pool_lpt)} USDC per LPT, for a market's price and depth"
+                   " ([buyback]): the LPT the buy takes and burns follows from it")
+    return out
+
+
+def price(micro_usdc: int, lpt: int) -> str:
+    """USDC per whole LPT, to the millionth, floored."""
+    v = micro_usdc // lpt
+    return f"{v // 10**6:,}.{v % 10**6:06d}"
 
 
 def jobs_of(acts: list[dict]) -> list[dict]:
@@ -176,7 +194,13 @@ def check_round(line: dict) -> None:
 
 
 def check_run(run: dict) -> None:
-    keys("run.json", run, RUN)
+    keys("run.json", run, RUN_WITH_BUYBACK if "buyback" in run else RUN)
+    if run.get("buyback") is not None:
+        keys("run.json buyback", run["buyback"], BUYBACK)
+        for step in run["buyback"]["steps"]:
+            keys("run.json buyback step", step, BUYBACK_STEP)
+            if step["bought"] is not None:
+                keys("run.json buyback bought", step["bought"], BOUGHT)
     keys("run.json explorer", run["explorer"], EXPLORER)
     for r, figs in run["explorer"]["rounds"].items():
         keys(f"run.json explorer round {r}", figs, EXPLORER_ROUND)
@@ -454,6 +478,9 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
             return outcome(INCOMPLETE, len(rounds) + 1, "the run stopped in the drain, with booked not yet settled")
         return outcome(BOOKED_UNSETTLED, len(rounds), "; ".join(f"{app} booked {v} micro-USDC more on {node} than"
                                                                 f" settled" for (app, node), v in sorted(left.items())))
+    found = buyback_differs(s, run, rounds)
+    if found:
+        return outcome(found[0], len(rounds), found[1])
     # The explorer lists nodes, payers, and each node's holders on its page.
     listed = [o.name for o in s.orchestrators] + [a.name for a in s.apps] + [d.name for d in s.delegators]
     unnamed = [n for n in listed if run["explorer"]["names"].get(n) != n] if live else []
@@ -463,3 +490,54 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
         return outcome(INCOMPLETE, len(rounds), f"the explorer's index reached block {run['explorer']['block']},"
                                                 f" the chain {run['explorer']['chain_block']}")
     return outcome(RECONCILED)
+
+
+def buyback_steps(rounds: list[dict], buyback: dict) -> list[dict]:
+    """The calculator's buyback case for a run: every ticket the record
+    settled, as a job before the pool is seeded, then each step the chain
+    showed, at its chain round and time, labelled by its place in run.json."""
+    steps = []
+    for line in rounds:
+        for node in sorted(line["orchestrators"]):
+            for gross, count in sorted(tickets_of(line["orchestrators"][node]).items()):
+                for _ in range(count):
+                    steps.append({"step": f"job-{len(steps) + 1}", "round": "1", "time": "0", "action": "job",
+                                  "face_micro_usdc": str(gross)})
+    for i, x in enumerate(buyback["steps"], 1):
+        step = {"step": f"{x['action']}-{i}", "round": str(x["chain_round"]), "time": str(x["time"]), "action": x["action"]}
+        if x["action"] == "seed":
+            step.update(usdc_micro_usdc=str(buyback["pool_usdc_micro_usdc"]), lpt_wei=buyback["pool_lpt_wei"])
+        steps.append(step)
+    return steps
+
+
+def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict]) -> tuple[str, str] | None:
+    """A live run's buy against the file and the calculator: the outcome code
+    and what differs, or None. The file's [buyback] must have run with its
+    seed; each step's purchase or refusal, and what the network still held,
+    must be the calculator's for the record's tickets and the chain's times."""
+    b = run.get("buyback")
+    if b is None:
+        return (INCOMPLETE, "the file has [buyback] and no buy ran") if s.buyback and run["way"] == "live" else None
+    if s.buyback is None or (b["pool_usdc_micro_usdc"], b["pool_lpt_wei"]) != (
+            s.buyback.pool_usdc_micro_usdc, str(s.buyback.pool_lpt * scenario.LPT_WEI)):
+        return INCOMPLETE, f"run.json's buyback pool is not the file's [buyback], {s.buyback}"
+    calc = figures.buyback(buyback_steps(rounds, b), s.deployment)
+    bought = {x["step"]: {k: str(x[k]) for k in BOUGHT} for x in calc["bought"]}
+    refused = {x["step"]: {"code": x["code"], **({"args": [str(a) for a in x["args"]]} if x.get("args") else {})}
+               for x in calc["refused"]}
+    for i, x in enumerate(b["steps"], 1):
+        label = f"{x['action']}-{i}"
+        got = None if x["bought"] is None else {k: str(v) for k, v in x["bought"].items()}
+        for what, chain, want in (("bought", got, bought.get(label)), ("refused", x["refused"], refused.get(label))):
+            if chain != want:
+                return CALCULATOR_DIFFERS, (f"the {x['action']} in chain round {x['chain_round']}: the chain's {what}"
+                                            f" {chain}, the calculator's {want}")
+    if b["held_after_micro_usdc"] != calc["held_micro_usdc"]:
+        return CALCULATOR_DIFFERS, (f"the network's USDC held after the buy is {b['held_after_micro_usdc']} on the chain,"
+                                    f" the calculator's {calc['held_micro_usdc']}")
+    spent = sum(x["bought"]["usdc_in_micro_usdc"] for x in b["steps"] if x["bought"])
+    if b["held_before_micro_usdc"] - spent != b["held_after_micro_usdc"]:
+        return CALCULATOR_DIFFERS, (f"the network held {b['held_before_micro_usdc']} before the buy and"
+                                    f" {b['held_after_micro_usdc']} after, but the buys spent {spent}")
+    return None

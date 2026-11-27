@@ -1,0 +1,31 @@
+# [buyback] names the pool's two reserves; a price alone is not a key of it.
+name = "two-apps"
+seed = 7
+rounds = 3
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }
+vary_millionths = 500000
+
+[buyback]
+pool_usdc_micro_usdc = 500000000000
+price_micro_usdc_per_lpt = 5000000

@@ -14,7 +14,7 @@ each call, so a call costs more as the chain round grows.
 What it assumes, against a run on a chain: a job settles in the round it
 was sent; no jobs run at once, so capacity never binds; no latency, no
 gas. A delegator act is refused: the starting bonds are the only stake.
-A file whose [deployment] changes a value, whose node claims, or whose
+A file whose [deployment] changes a value, that has [buyback], whose node claims, or whose
 delegator has a strategy that acts is refused UNKNOWN_NAME before anything
 starts: the fast world has no ledger steps for them yet.
 A job its app's funds pay only in part books its whole price and keeps
@@ -50,6 +50,9 @@ def unsupported(s: scenario.Scenario) -> None:
     if s.deployment:
         raise scenario.ScenarioError(scenario.UNKNOWN_NAME, "[deployment]", "the fast world does not change "
                                      + ", ".join(s.deployment) + ": run it live")
+    if s.buyback:
+        raise scenario.ScenarioError(scenario.UNKNOWN_NAME, "[buyback]", "the fast world has no pool or Buyback:"
+                                     " run it live")
     for p in (*s.orchestrators, *s.delegators):
         if p.strategy != "hold":
             raise scenario.ScenarioError(scenario.UNKNOWN_NAME, p.name, f"the fast world has no strategy {p.strategy}:"

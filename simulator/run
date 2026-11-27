@@ -89,7 +89,7 @@ def fast(path: Path, s: scenario.Scenario) -> int:
            "strategies": {**{o.name: o.strategy for o in s.orchestrators}, **{a.name: a.route for a in s.apps},
                           **{d.name: d.strategy for d in s.delegators}},
            "stand_ins": list(world_module.STAND_INS), "changed_parameters": [], "accounts": {},
-           "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
+           "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}, "buyback": None,
            "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
     try:
         world = world_module.FastWorld(s)
@@ -152,7 +152,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
            "strategies": {**{o.name: o.strategy for o in s.orchestrators}, **{a.name: a.route for a in s.apps},
                           **{d.name: d.strategy for d in s.delegators}},
            "stand_ins": [], "changed_parameters": [], "accounts": {},
-           "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
+           "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}, "buyback": None,
            "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
     try:
         world = world_module.LiveWorld(s, say)
@@ -173,6 +173,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
         r = 1  # from here an early stop names the round it stopped in
         play.play(s, world, rec, say)
         r = 2  # after the rounds, an early stop names the last round played
+        run["buyback"] = world.buy_back()
         totals = world.chain_totals()
         count = sum(n for n, _ in totals["by_payer_node"].values())
         say(f"  the chain shows {count} FeeSettled, {sum(v for _, v in totals['by_payer_node'].values()):,} micro-USDC:")

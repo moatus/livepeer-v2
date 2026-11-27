@@ -68,3 +68,14 @@ def round_figures(chain_round: int, fees: dict[str, int], stake_wei: dict[str, i
             kept += count * int(split["node_micro_usdc"])
         out[n["node"]] = {"kept": kept, "eligible_wei": str(rewards["paid_wei"][n["node"]])}
     return {"capped_wei": str(ceiling - rewards["minted_wei"]), "nodes": out}
+
+
+def buyback(steps: list[dict], changed: dict[str, int] | None = None) -> dict:
+    """The calculator's buys for these steps (its `buyback` case: jobs, the
+    pool's seed, pokes and buys, each at a round and a time), under the
+    rulebook's parameters with `changed`: {"bought": [...], "refused": [...],
+    "held_micro_usdc": int}, each amount an int. The supply is not compared,
+    so the case starts from none."""
+    calculate, parameters, _ = changed_calculator(tuple(sorted((changed or {}).items())))
+    out = calculate("buyback", {"lpt_supply_wei": "0", "steps": steps}, parameters, {})
+    return {"bought": out["bought"], "refused": out["refused"], "held_micro_usdc": out["held_micro_usdc"]}

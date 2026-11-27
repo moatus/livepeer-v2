@@ -111,6 +111,14 @@ class Delegator:
 
 
 @dataclass(frozen=True)
+class Buyback:
+    """[buyback]: the reserves the test pool is seeded with, a stand-in price
+    and depth: pool_usdc_micro_usdc / pool_lpt micro-USDC per LPT."""
+    pool_usdc_micro_usdc: int
+    pool_lpt: int
+
+
+@dataclass(frozen=True)
 class Scenario:
     name: str
     seed: int
@@ -120,6 +128,8 @@ class Scenario:
     apps: tuple[App, ...]
     delegators: tuple[Delegator, ...]
     deployment: dict[str, int] = field(default_factory=dict)  # the changed parameters, by name
+    buyback: Buyback | None = None  # the test pool's seed for one buy after the drain, or none
+
 
     def draw(self, name: str, round_: int, purpose: str) -> int:
         return draw(self.seed, name, round_, purpose)
@@ -148,7 +158,8 @@ def draw(seed: int, name: str, round_: int, purpose: str) -> int:
 # --- reading ----------------------------------------------------------------
 
 TOP = {"name": str, "seed": int, "rounds": int, "capabilities": dict,
-       "orchestrators": list, "apps": list, "delegators": list, "deployment": dict}
+       "orchestrators": list, "apps": list, "delegators": list, "deployment": dict,
+       "buyback": dict}
 TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
 CAPABILITY = {"runner": str}
 ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int, "strategy": str}
@@ -156,12 +167,14 @@ OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micr
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
        "demand_from": list}
 STEP = {"round": int, "demand": dict}
+BUYBACK = {"pool_usdc_micro_usdc": int, "pool_lpt": int}
+UINT112 = 2**112 - 1  # the pool's reserves are v2's 112-bit numbers
 DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str, "chance_millionths": int,
              "fee_rounds": int}
 OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from", "strategy", "chance_millionths",
             "fee_rounds"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
-POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds"}
+POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds", "pool_usdc_micro_usdc", "pool_lpt"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -261,7 +274,18 @@ def parse(text: str) -> Scenario:
                                         raw.get("chance_millionths", 0), raw.get("fee_rounds", 0)))
 
     return Scenario(top["name"], top["seed"], top["rounds"], capabilities,
-                    tuple(orchestrators), tuple(apps), tuple(delegators), deployment(top.get("deployment", {})))
+                    tuple(orchestrators), tuple(apps), tuple(delegators), deployment(top.get("deployment", {})),
+                    buyback(top["buyback"]) if "buyback" in top else None)
+
+
+def buyback(raw: dict) -> Buyback:
+    """[buyback]: both reserves, each a whole number of at least one that fits
+    the pool's 112 bits."""
+    entry(raw, BUYBACK, "[buyback]")
+    for key, unit in (("pool_usdc_micro_usdc", 1), ("pool_lpt", LPT_WEI)):
+        if raw[key] * unit > UINT112:
+            raise ScenarioError(VALUE_OUT_OF_RANGE, "[buyback]", f"{key} passes the pool's 112-bit reserve")
+    return Buyback(raw["pool_usdc_micro_usdc"], raw["pool_lpt"])
 
 
 def options(raw: dict, strategy: str) -> None:

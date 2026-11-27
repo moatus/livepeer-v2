@@ -616,6 +616,11 @@ Unit = "fixed"
                     out[field][name] = int(n[field]) if n.get(field) is not None else None
         return out
 
+    def buy_back(self) -> dict | None:
+        """[buyback]: one buy and burn after the drain (burn.py), or None."""
+        import burn
+        return burn.buy(self.s.buyback, self.say) if self.s.buyback else None
+
     def chain_totals(self) -> dict:
         """From one read of the Broker's settlements: the number of FeeSettled
         and the settled total for each payer and node, each node's node
