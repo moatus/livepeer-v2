@@ -153,31 +153,55 @@ def usd(micro: int) -> str:
 # admission of the request, both before it receives the payment.
 CAPACITY_REFUSALS = ("runner at capacity", "session capacity reached", "server busy")
 
+# The pinned node's own answers to a signed single-shot job, as (HTTP status,
+# its body's "error"), by whether it had received the payment
+# (orchestrator/payment.go, proxyPaidSingleShot and paidReceipt; http.go's
+# admission). Before: its admission, its reading of the challenge, its
+# reservation of a runner slot, and payment.Receive refusing the payment.
+BEFORE_RECEIPT = frozenset({(503, e) for e in CAPACITY_REFUSALS} | {
+    (403, "payment challenge not found"), (403, "invalid segment credentials"),
+    (404, "runner unavailable"), (409, "app registration changed; request a new payment challenge"),
+    (503, "runner price unavailable"), (409, "session already exists or invalid"),
+    (409, "runner price changed; request a new payment challenge"),
+    (404, "payment challenge not found"), (403, "invalid payment")})
+# After payment.Receive took it: the session's start. (Its 402s, before and
+# after, Builder Core reads as a new challenge, so they do not reach here.)
+AFTER_RECEIPT = frozenset({(404, "session ended during payment")})
+# A signed attempt whose failure settles neither way: it books 0 (formats/README.md, "Booking").
+UNRESOLVED = "payment_unresolved"
 
-def refused_for_capacity(failure) -> bool:
-    """Builder Core's failure is the node's capacity refusal: kind `refused`,
-    HTTP 503, and the node's own error for it in the body it kept."""
-    if failure is None or failure.status_code != 503 or not failure.body:
-        return False
+
+def node_answer(failure) -> tuple[int, str] | None:
+    """The node's own answer in what Builder Core kept of a failure: its
+    status and its body's "error", or None when the body is not one."""
+    if failure is None or failure.status_code is None or not failure.body:
+        return None
     with contextlib.suppress(ValueError, AttributeError):
-        return json.loads(failure.body).get("error") in CAPACITY_REFUSALS
-    return False
+        error = json.loads(failure.body).get("error")
+        return (failure.status_code, error) if isinstance(error, str) else None
+    return None
 
 
 def outcome_of(job, price: int) -> dict:
     """What came of a job Builder Core ran: succeeded, or refused with its
-    failure kind, `no_capacity` for the node's capacity refusal; what it
-    booked; and, for a refusal, what Builder Core reported of it. It books its
-    price when a payment was signed for it and the node did not refuse it for
-    capacity, which the node does before it receives the payment
+    failure kind; what it booked; and, for a refusal, what Builder Core
+    reported of it. A job books its price only on evidence that the node
+    received its payment: it succeeded with a payment signed, or the node
+    answered one of its AFTER_RECEIPT answers. A signed attempt the node
+    answered from BEFORE_RECEIPT books 0, `no_capacity` for the node's
+    capacity refusal; any other signed failure books 0 as `payment_unresolved`
     (formats/README.md, "Booking")."""
     paid = any(a.payment_sent for a in job.attempts)
     failure = job.failure
     code = None if job.state == "succeeded" else (failure.kind if failure else job.state)
-    if code == "refused" and refused_for_capacity(failure):
+    said = node_answer(failure)
+    received = paid and (code is None or said in AFTER_RECEIPT)
+    if code == "refused" and said in BEFORE_RECEIPT and said[1] in CAPACITY_REFUSALS:
         code = "no_capacity"
+    elif paid and not received and said not in BEFORE_RECEIPT:
+        code = UNRESOLVED
     return {"outcome": "succeeded" if code is None else "refused", "code": code,
-            "booked_micro_usdc": price if paid and code not in record.NOT_TAKEN else 0,
+            "booked_micro_usdc": price if received else 0,
             "evidence": None if code is None else
             f"{failure.kind if failure else job.state}, HTTP {failure.status_code if failure else None},"
             f" {(failure.body or '').strip() if failure else ''}, payment signed {paid}"}

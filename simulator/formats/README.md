@@ -261,30 +261,43 @@ succeed; a job refused is unserved unless its route sends it again.
 
 **Booking.** `booked_micro_usdc` is the price when the node accepted the
 job's payment, and 0 when it did not: a job that succeeded, or one that
-failed after the node took its payment, books its price. Live, an attempt
-is taken to be accepted when Builder Core reports a payment signed for it
-(`payment_sent`), unless it is one of these, which book 0:
+failed after the node took its payment, books its price. Live, a job books
+its price only on evidence that the node received the payment: it
+succeeded with a payment signed (`payment_sent`), or it failed with the
+node's own answer from after it received the payment, the 404 `{"error":
+"session ended during payment"}`. The pinned node (its
+`orchestrator/payment.go`, `proxyPaidSingleShot` and `paidReceipt`, and
+`http.go`) gives its answers as `{"error": <text>}`, and these, with a
+payment signed, book 0, because it gives them before it receives the
+payment (`payment.Receive`):
 
-- Builder Core's own `no_offering`, `no_capacity` and `not_provisioned`,
-  which it gives before any runner is called, so nothing is signed;
-- the node's capacity refusal, recorded `no_capacity`. Builder Core
-  reports it as `refused`, with HTTP 503 and the node's body
-  `{"error":"runner at capacity"}`, `{"error":"session capacity reached"}`
-  or `{"error":"server busy"}`. The unmodified node (the pinned node's
-  `orchestrator/payment.go`, `proxyPaidSingleShot`, and `http.go`) gives
-  these from its admission of the request and its reservation of a runner
-  slot, both before it receives the payment (`payment.Receive`); its log
-  then shows a `challenge` for the job and no `receive`.
+- its capacity refusal, recorded `no_capacity`: HTTP 503 with `runner at
+  capacity`, `session capacity reached` or `server busy`, from its
+  admission of the request and its reservation of a runner slot; Builder
+  Core reports it as `refused`. Its log then shows a `challenge` for the
+  job and no `receive`;
+- its other refusals before receipt, recorded with Builder Core's failure
+  kind: 403 `payment challenge not found` and `invalid segment
+  credentials`, from reading the challenge; 404 `runner unavailable`, 409
+  `app registration changed; request a new payment challenge` and `session
+  already exists or invalid`, 503 `runner price unavailable`, from its
+  reservation; 409 `runner price changed; request a new payment
+  challenge`; and `payment.Receive`'s own refusals, 404 `payment challenge
+  not found` and 403 `invalid payment`.
 
-Every other failure after a signed payment books its price: `runner_error`,
-`runner_rejected`, `timeout`, and `refused` with any other status or body,
-such as the node's 404 "session ended during payment", which it gives after
-it received the payment. Where the node in fact took no payment for one of
-those, its booking never settles and the run ends `BOOKED_UNSETTLED`, naming
-the app and node, so a wrong reading shows. The record's reader refuses a
-job line refused `no_offering`, `no_capacity` or `not_provisioned` that
-books more than 0. A run without a chain books a job's price when the
-calculator paid any of its tickets.
+Builder Core's own `no_offering`, `no_capacity` and `not_provisioned` come
+before any runner is called, so nothing is signed, and book 0, as does any
+failure with no payment signed. Every other failure after a signed payment
+is unresolved: neither its answer nor its absence shows whether the node
+received the payment (a runner's error, a timeout, an answer not listed
+here). It is recorded `payment_unresolved`, books 0, and does not count as
+the app's last payment for `stay_with_last`. At reconciliation, where the
+node had in fact received it, its ticket settles with nothing booked
+against it, and the run ends `SETTLED_OVER_BOOKED`, naming the app and
+node, so the record never claims a payment the evidence did not show. The
+record's reader refuses a job line refused `no_offering`, `no_capacity` or
+`not_provisioned` that books more than 0. A run without a chain books a
+job's price when the calculator paid any of its tickets.
 
 **run.json.** `way`, `seed`, `rounds`, `first_chain_round`, `started_utc`;
 `pins`, the commit of each part that ran; `rulebook` and `deployment`;

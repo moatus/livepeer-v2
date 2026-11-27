@@ -249,12 +249,20 @@ def check_at_once(_: scenario.Scenario) -> None:
              ("the node's runner at capacity", failed("refused", 503, '{"error":"runner at capacity"}\n'), True,
               ("no_capacity", 0)),
              ("the node's admission full", failed("refused", 503, '{"error":"server busy"}\n'), True, ("no_capacity", 0)),
-             ("ended after the node took the payment", failed("refused", 404, '{"error":"session ended during payment"}\n'),
+             ("the node lost the challenge, before it received the payment",
+              failed("runner_rejected", 403, '{"error":"payment challenge not found"}\n'), True, ("runner_rejected", 0)),
+             ("the node's price changed, before it received the payment",
+              failed("refused", 409, '{"error":"runner price changed; request a new payment challenge"}\n'), True,
+              ("refused", 0)),
+             ("a 503 that is not the node's capacity, before it received the payment",
+              failed("refused", 503, '{"error":"runner price unavailable"}'), True, ("refused", 0)),
+             ("ended after the node received the payment", failed("refused", 404, '{"error":"session ended during payment"}\n'),
               True, ("refused", 250000)),
-             ("a 503 that is not the node's capacity", failed("refused", 503, '{"error":"runner price unavailable"}'),
-              True, ("refused", 250000)),
-             ("the runner failed after the node took the payment", failed("runner_error", 500, "boom"), True,
-              ("runner_error", 250000)),
+             ("a runner error, the node's receipt not shown", failed("runner_error", 500, "boom"), True,
+              (live.UNRESOLVED, 0)),
+             ("no answer after a payment was signed", failed("timeout", None, None), True, (live.UNRESOLVED, 0)),
+             ("the node's lost challenge, nothing signed",
+              failed("runner_rejected", 403, '{"error":"payment challenge not found"}'), False, ("runner_rejected", 0)),
              ("Builder Core's own no_capacity, nothing signed", failed("no_capacity", None, None), False, ("no_capacity", 0)))
     for what, job, paid, want in cases:
         got = live.outcome_of(dataclasses.make_dataclass("J", ["state", "failure", "attempts"])(
@@ -273,6 +281,67 @@ def check_at_once(_: scenario.Scenario) -> None:
     async def both():
         return await asyncio.gather(*(live.on_node(u, chosen) for u in ("http://a", "http://b", "http://a")))
     expect("jobs at once keep their own node", asyncio.run(both()), [["http://a"], ["http://b"], ["http://a"]])
+
+
+STAND_IN_RUNNER = """from aiohttp import web
+
+
+async def job(request):
+    return web.json_response({"answered": True})
+
+
+app = web.Application()
+app.router.add_post("/job", job)
+web.run_app(app)
+"""
+
+
+def check_hold(_: scenario.Scenario) -> None:
+    """hello.py, the launcher a live run starts each runner with, holds a job
+    its hold_ms before the runner's handler answers it: a stand-in runner app
+    launched by it, in the run's own Python, timed through one job request."""
+    import hashlib
+    import socket
+    import time
+    import urllib.request
+    import upstream
+    digest = hashlib.sha256(upstream.REQUIREMENTS.read_bytes()).hexdigest()[:12]
+    python = upstream.CACHE / f"venv-{digest}" / "bin" / "python"
+    if not (python.parent.parent / ".installed").is_file():
+        print("   not_run: the launcher's hold: no run environment yet (simulator/run makes it)")
+        return
+    hold_ms = 600
+    with tempfile.TemporaryDirectory() as tmp, socket.socket() as probe:
+        app = Path(tmp) / "runner.py"
+        app.write_text(STAND_IN_RUNNER)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        env = {**os.environ, "PYTHONNOUSERSITE": "1"}
+        runner = subprocess.Popen([str(python), str(HERE / "hello.py"), str(app), str(port), str(hold_ms)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        try:
+            base = f"http://127.0.0.1:{port}"
+            deadline = time.monotonic() + 20
+            while True:
+                try:
+                    urllib.request.urlopen(base + "/health", timeout=1).close()
+                    break
+                except OSError:
+                    if runner.poll() is not None or time.monotonic() > deadline:
+                        FAILURES.append(f"hello.py did not start: {runner.stderr.read().decode()[-300:] if runner.poll() is not None else 'no /health'}")
+                        return
+                    time.sleep(0.1)
+            began = time.monotonic()
+            with urllib.request.urlopen(urllib.request.Request(base + "/job", data=b"{}", method="POST"), timeout=10) as got:
+                answer = json.loads(got.read())
+            took = time.monotonic() - began
+            expect("the runner's handler answered the job", answer, {"answered": True})
+            expect(f"the job held at least its hold_ms ({hold_ms} ms; took {took * 1000:.0f} ms)",
+                   took >= hold_ms / 1000, True)
+        finally:
+            runner.terminate()
+            runner.wait(10)
 
 
 def check_draws(s: scenario.Scenario) -> None:
@@ -380,6 +449,11 @@ def check_reconcile(s: scenario.Scenario) -> None:
     expect("one ticket more settled", outcome(rounds=[changed(line, ("apps", "studio", "settled", "atlas"),
                                                               lambda v: v + 250000)]), record.SETTLED_OVER_BOOKED)
     expect("one job booked less", outcome(acts=[changed(acts[0], ("booked_micro_usdc",), lambda v: 0), *acts[1:]]),
+           record.SETTLED_OVER_BOOKED)
+    import live
+    unresolved = {**{k: v for k, v in acts[0].items() if k != "booked_micro_usdc"}, "outcome": "refused",
+                  "code": live.UNRESOLVED, "booked_micro_usdc": 0}
+    expect("an unresolved attempt the node did take, its ticket settled", outcome(acts=[unresolved, *acts[1:]]),
            record.SETTLED_OVER_BOOKED)
     expect("a changed eligible_wei", outcome(rounds=[changed(line, ("orchestrators", "atlas", "eligible_wei"),
                                                              lambda v: str(int(v) + 1))]), record.CALCULATOR_DIFFERS)
@@ -1310,6 +1384,7 @@ def main() -> int:
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
                        ("routes and demand steps", check_routes), ("decide", check_decide),
                        ("jobs at once, and what a refused job books", check_at_once),
+                       ("the launcher holds a job", check_hold),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
