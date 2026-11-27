@@ -109,8 +109,6 @@ class LiveWorld:
         for i, a in enumerate(self.s.apps):
             c.PORT[f"signer-{a.name}"], c.PORT[f"signer-{a.name}-metrics"] = base + 100 + 2 * i, base + 101 + 2 * i
         c.PORT["sim-runner"], c.PORT["sim-discovery"], c.PORT["sim-discovery-metrics"] = base + 200, base + 201, base + 202
-        if base + 300 > c.BASE + 500:
-            raise c.NotRun("the scenario needs more ports than LP2_DEMO_PORT_BASE leaves it")
 
     def url(self, node: str) -> str:
         return f"http://127.0.0.1:{c.PORT[f'orch-{node}']}"

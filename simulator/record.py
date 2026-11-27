@@ -126,7 +126,42 @@ def read(folder: Path) -> tuple[scenario.Scenario, dict, list[dict], list[dict]]
         check_act(line)
     for line in rounds:
         check_round(line)
+    check_rollups(s, acts, rounds)
     return s, run, acts, rounds
+
+
+CALCULATED = ("capped_wei", "kept", "eligible_wei")  # the calculator's: reconciliation compares them (CALCULATOR_DIFFERS)
+
+
+def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> None:
+    """Each round line's own sums against what they are summed from: the
+    totals, costs, bookings, unserved counts and carried are recomputed from
+    the line's node fees and stakes, its settlements and the acts, and a line
+    whose stored figure differs is refused. Carried is recomputed here, apart
+    from the writer's own running sum."""
+    settled = 0
+    for line in rounds:
+        r = line["round"]
+        settled += sum(v for app in line["apps"].values() for v in app["settled"].values())
+        carried = sum(a["booked_micro_usdc"] for a in acts if a["round"] <= r) - settled
+        nodes = line["orchestrators"]
+        read = RoundRead(line["chain_round"], {n: o["fees"] for n, o in nodes.items()},
+                         {o.name: int(nodes.get(o.name, {}).get("stake_wei", 0)) for o in s.orchestrators},
+                         {a: dict(app["settled"]) for a, app in line["apps"].items()})
+        want = round_line(s, r, read, acts, carried)
+        want["capped_wei"] = line["capped_wei"]
+        for n, o in want["orchestrators"].items():
+            for figure in CALCULATED[1:]:
+                o[figure] = nodes.get(n, {}).get(figure)
+        if line != want:
+            raise RecordError(f"round {r}: " + "; ".join(differences(line, want)))
+
+
+def differences(got, want, at: str = "") -> list[str]:
+    if isinstance(got, dict) and isinstance(want, dict):
+        return [d for k in [*want, *(k for k in got if k not in want)]
+                for d in differences(got.get(k), want.get(k), f"{at}.{k}" if at else k)]
+    return [] if got == want else [f"{at} is {got!r}, its own lines give {want!r}"]
 
 
 # --- the folder -------------------------------------------------------------------
@@ -161,6 +196,7 @@ class Record:
         settled += sum(sum(v.values()) for v in read.settled_micro_usdc.values())
         line = round_line(self.s, round_, read, self.acts, booked - settled)
         check_round(line)
+        check_rollups(self.s, self.acts, [*self.rounds, line])
         self.rounds.append(line)
         if read.explorer is not None:
             self.run["explorer"]["rounds"][str(read.chain_round)] = read.explorer

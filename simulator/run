@@ -11,7 +11,8 @@ each, every app decides from what it sees and the world does its acts;
 then the drain, until every app's settled equals its booked on every node
 or two more rounds have ended. It leaves .cache/simulator/runs/<name>-<UTC
 time>/ (formats/README.md), whose run.json ends with the outcome.
---reconcile reads a kept folder and gives its outcome again.
+--reconcile reads a kept folder and gives its outcome again; the reader refuses
+a record whose round lines' own sums differ from what they are summed from.
 
 Exit 0 RECONCILED, 1 any other outcome or a refused file, 2 could not run.
 LP2_DEMO_PORT_BASE moves the ports, as for the demo.
@@ -51,8 +52,8 @@ def reconcile_again(folder: str) -> int:
     try:
         s, run, acts, rounds = record.read(Path(folder))
     except (record.RecordError, scenario.ScenarioError) as error:
-        say(f"not a run folder: {error}")
-        return 2
+        say(f"refused the record: {error}")
+        return 1
     return show(record.reconcile(s, run, acts, rounds))
 
 
@@ -111,7 +112,8 @@ def live(path: Path, s: scenario.Scenario) -> int:
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
     except KeyboardInterrupt:
         run["outcome"] = record.outcome(record.INCOMPLETE, r or None, "the run was stopped")
-    except (world_module.c.Failed, world_module.c.NotRun, upstream.NotReady, scenario.ScenarioError) as error:
+    except (world_module.c.Failed, world_module.c.NotRun, upstream.NotReady, scenario.ScenarioError,
+            record.RecordError) as error:
         run["outcome"] = record.outcome(record.INCOMPLETE, r or None, str(error))
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)

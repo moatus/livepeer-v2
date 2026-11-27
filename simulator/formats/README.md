@@ -39,6 +39,10 @@ and that stake (R-03, R-05, R-08, R-09, R-19). `cost` is jobs served times
 the file's `cost_micro_usdc`, an assumption. `carried_micro_usdc` is what was
 booked and not yet settled. `capped_wei` is what the stake cap and rounding
 leave of the nodes' part, not the round's never-minted amount.
+The record's reader and writer refuse a round line whose own sums differ
+from what they are summed from: the round's fees and stake from its nodes',
+`cost` and `booked` and `unserved` from the acts, `carried` from the acts'
+bookings and the settlements to date.
 
 **The run folder.** A run leaves `runs/<name>-<UTC time>/` holding
 `scenario.toml` as run, `run.json`, `acts.jsonl` and `rounds.jsonl`. The

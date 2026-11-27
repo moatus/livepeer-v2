@@ -17,6 +17,12 @@ reader and the calculator. No chain, node or network; seconds.
 - Each record example is read by the record's reader.
 - That round, as a one-round live record whose explorer showed run.json's
   figures, reconciles; with one figure changed it gives each failure's code.
+- The record writer (record.Record) writes that round, and the same round
+  with clipper's dub left unsettled through the drain, into run folders the
+  reader reads back: the first reconciles, the second carries the dub and
+  ends BOOKED_UNSETTLED. With one of a line's own sums changed (the network
+  fees or stake, a node's cost, an app's booked or unserved, carried) the
+  reader refuses the folder.
 
 Exit 0 passed, 1 failed, 2 could not run.
 """
@@ -26,6 +32,7 @@ import copy
 import dataclasses
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -248,6 +255,87 @@ def check_reconcile(s: scenario.Scenario) -> None:
     expect("booked unsettled with the drain cut short", outcome(rounds=[unpaid, drained[0]], run=shown), record.INCOMPLETE)
 
 
+def written(s: scenario.Scenario, text: str, run: dict, acts: list[dict], reads: list[RoundRead], into: Path) -> Path | None:
+    """A run folder as the record writer writes it."""
+    folder = into / f"run-{len(list(into.iterdir()))}"
+    try:
+        rec = record.Record(folder, s, text, copy.deepcopy(run))
+        for line in acts:
+            rec.act(line)
+        for r, read in enumerate(reads, 1):
+            rec.round(r, read)
+    except record.RecordError as error:
+        FAILURES.append(f"the record writer refused its own record: {error}")
+        return None
+    return folder
+
+
+def check_sums(s: scenario.Scenario) -> None:
+    """The writer's folders read back and reconcile; a changed sum is refused."""
+    run = json.loads((FORMATS / "run.json").read_text())
+    # The file as run: one round, without newsroom's entry.
+    head, _, rest = (FORMATS / "first-loop.toml").read_text().partition('[[apps]]                                  # adding')
+    text = head.replace("rounds = 10", "rounds = 1") + rest[rest.index("[[delegators]]"):]
+    without = scenario.parse(text)
+    expect("the file as run", without, dataclasses.replace(s, rounds=1, apps=tuple(a for a in s.apps if a.name != "newsroom")))
+    acts, read = fast_round(without, 2)
+    acts = [{**a, "round": 1} for a in acts]
+    # Clipper's dub settles nothing, and two quiet drain rounds follow.
+    dub = sum(a["booked_micro_usdc"] for a in acts if a["who"] == "clipper" and a["to"] == "borealis")
+    unpaid = dataclasses.replace(read, fees_micro_usdc={**read.fees_micro_usdc, "borealis": 0},
+                                 settled_micro_usdc={**read.settled_micro_usdc, "clipper": {
+                                     n: v for n, v in read.settled_micro_usdc["clipper"].items() if n != "borealis"}})
+    quiet = [RoundRead(read.chain_round + r, {}, read.stake_wei, {}) for r in (1, 2)]
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        paid = written(without, text, run, acts, [read], tmp)
+        drained = written(without, text, run, acts, [unpaid, *quiet], tmp)
+        if paid is None or drained is None:
+            return
+        # The drain's chain rounds as an explorer behind nothing would show them.
+        shown = json.loads((drained / "run.json").read_text())
+        for line in record.read_lines(drained / "rounds.jsonl"):
+            shown["explorer"]["rounds"][str(line["chain_round"])] = {
+                "fees_micro_usdc": {n: o["fees"] for n, o in line["orchestrators"].items()},
+                "stake_wei": {n: o["stake_wei"] for n, o in line["orchestrators"].items()},
+                "eligible_wei": {n: o["eligible_wei"] for n, o in line["orchestrators"].items()},
+                "capped_wei": line["capped_wei"]}
+        (drained / "run.json").write_text(json.dumps(shown))
+        for folder, want in ((paid, record.RECONCILED), (drained, record.BOOKED_UNSETTLED)):
+            try:
+                got = record.reconcile(*record.read(folder))
+            except record.RecordError as error:
+                FAILURES.append(f"{folder.name} was refused: {error}")
+                continue
+            print(f"   {folder.name}: {got['code']}")
+            expect(f"{folder.name}'s outcome", got["code"], want)
+        expect("carried through the drain", [line["carried_micro_usdc"] for line in record.read_lines(drained / "rounds.jsonl")],
+               [dub] * 3)
+        for what, folder, r, path, to in (
+                ("the network fees", paid, 1, ("fees_micro_usdc",), lambda v: v + 1),
+                ("the network stake", paid, 1, ("stake_wei",), lambda v: str(int(v) + 1)),
+                ("carried after every job settled", paid, 1, ("carried_micro_usdc",), lambda v: v + 1),
+                ("carried in the drain", drained, 3, ("carried_micro_usdc",), lambda v: v - 1),
+                ("studio's caption booked", paid, 1, ("apps", "studio", "booked", "caption"), lambda v: 999999),
+                ("clipper's unserved", paid, 1, ("apps", "clipper", "unserved"), lambda v: v + 1),
+                ("atlas' cost", paid, 1, ("orchestrators", "atlas", "cost"), lambda v: v + 1)):
+            lines = record.read_lines(folder / "rounds.jsonl")
+            into = lines[r - 1]
+            for key in path[:-1]:
+                into = into[key]
+            before = into[path[-1]]
+            into[path[-1]] = to(before)
+            (folder / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+            try:
+                record.read(folder)
+            except record.RecordError as error:
+                print(f"   refused, {what} changed: {error}")
+            else:
+                FAILURES.append(f"a record with {what} changed was read")
+            into[path[-1]] = before
+            (folder / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -262,7 +350,8 @@ def main() -> int:
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
-                       ("the record's examples read", check_formats), ("reconciliation", check_reconcile)):
+                       ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
+                       ("the record's own sums", check_sums)):
         before = len(FAILURES)
         print(f"{name}")
         step(s)
