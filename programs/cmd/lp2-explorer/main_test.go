@@ -80,13 +80,18 @@ type fakeChain struct {
 	burn        int64                     // the burn share of every round, R-25's group 8
 	delay       func(round uint64) int64  // the reward delay of each round, R-25's group 4; nil: 7
 	members     []common.Address          // membersAt; nil: the one validator
-	// ledger makes bondAt the StakeLedger's, worked out from the ledger's
-	// events among logs; bondFails are the holders whose bondAt fails.
-	ledger    bool
+	// bonds, when set, are bondAt's answers by holder, node and round, 0
+	// for one not in it; bondFails are the holders whose bondAt fails.
+	bonds     map[bondKey]*big.Int
 	bondFails map[common.Address]bool
 	// Blocks from fork on have hashes salted by branch: a new branch is a
 	// reorganisation from fork.
 	fork, branch uint64
+}
+
+type bondKey struct {
+	holder, node common.Address
+	round        uint64
 }
 
 func newFake() *fakeChain {
@@ -240,12 +245,16 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 		out = []any{wei("9600000000000000000000")}
 	case to == ledgerAt && m.Name == "cutAt":
 		out = []any{n(100_000)}
-	case to == ledgerAt && m.Name == "bondAt" && f.ledger:
+	case to == ledgerAt && m.Name == "bondAt" && f.bonds != nil:
 		holder := args[0].(common.Address)
 		if f.bondFails[holder] {
 			return nil, errors.New("execution reverted")
 		}
-		out = []any{f.bondAt(holder, args[1].(common.Address), args[2].(*big.Int).Uint64())}
+		b := f.bonds[bondKey{holder, args[1].(common.Address), args[2].(*big.Int).Uint64()}]
+		if b == nil {
+			b = new(big.Int)
+		}
+		out = []any{b}
 	case to == ledgerAt && m.Name == "bondAt":
 		out = []any{wei("1000000000000000000")}
 	case to == brokerAt && m.Name == "networkHeld":

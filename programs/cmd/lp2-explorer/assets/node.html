@@ -27,7 +27,7 @@
 <dt>Test USDC at the payout address</dt><dd>{{$.USDC $n.PayoutUSDC}}</dd>
 <dt>Node key's ETH, for gas</dt><dd>{{$.ETH $n.ETH}}{{if low $n.LowGas}} <span class="warn">low: under {{$.ETH $n.LowGasWei}}</span>{{end}}</dd>
 </dl></div></section>
-<section><div class="head"><h2>Holders</h2><p>Every account the StakeLedger's events pair with the node, besides the node's own bond above, and its bond with the node this round: the stake it counts for the node from the round's start. A transfer counts here until its arrival round, then at the node it moves to, and an unbonded amount stops counting from the round after the unbond; a holder stays listed when its bond falls to zero.</p></div>
+<section><div class="head"><h2>Holders</h2><p>Every account the StakeLedger's events pair with the node, besides the node's own bond above, and its bond with the node this round: the stake it counts for the node from the round's start. A holder stays listed when its bond falls to zero.</p></div>
 <div class="card"><table><tr><th>Holder</th><th class="n">Bond this round</th></tr>
 {{with $.Doc.Holders}}{{range .}}<tr><td>{{template "who" .Named}}</td><td class="n">{{$.LPT .Bond}}</td></tr>
 {{else}}<tr><td colspan="2" class="empty">None yet</td></tr>

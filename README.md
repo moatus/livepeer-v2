@@ -111,8 +111,8 @@ says what each one does, what it needs and where its logs are.
 
 `simulator/run simulator/stake-follows-fees.toml` runs a scenario on a
 fresh local testnet (minutes); `--fast` runs the same file with no chain,
-as a loop over the calculator (seconds, for files with no claims or stake
-moves yet). Each run leaves a folder under `.cache/simulator/runs/`, named
+as a loop over the calculator (seconds; of the acts on stake it takes
+transfers, claims and withdrawals of parts, and refuses any other). Each run leaves a folder under `.cache/simulator/runs/`, named
 for the scenario and the time, whose `report.html` opens in any browser:
 the outcome, each node's stake share against its fee share by round, the
 reward eligible, minted and capped, fees, operators' profit and

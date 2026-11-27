@@ -9,55 +9,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
-
-	"lp2core/programs/index"
 )
-
-// bondAt is holder's bond with node in round r as the StakeLedger counts
-// it, from the ledger's events among the fake's logs: a bond or a rebond
-// counts from its fromRound; a transfer leaves the old node and reaches
-// the new one in its arrival round; an unbond stops counting in the round
-// after the one it ran in, the round of the last RoundStarted before it.
-func (f *fakeChain) bondAt(holder, node common.Address, r uint64) *big.Int {
-	sum, ranIn := new(big.Int), uint64(0)
-	for _, l := range f.logs {
-		if l.Topics[0] == index.ABI.Events["RoundStarted"].ID {
-			ranIn = new(big.Int).SetBytes(l.Topics[1].Bytes()).Uint64()
-			continue
-		}
-		if l.Address != ledgerAt || common.BytesToAddress(l.Topics[1].Bytes()) != holder {
-			continue
-		}
-		ev, err := index.ABI.EventByID(l.Topics[0])
-		if err != nil {
-			panic(err)
-		}
-		data, err := ev.Inputs.NonIndexed().Unpack(l.Data)
-		if err != nil {
-			panic(err)
-		}
-		amount, round := data[0].(*big.Int), data[1].(*big.Int).Uint64()
-		at := func(i int) bool { return common.BytesToAddress(l.Topics[i].Bytes()) == node }
-		switch ev.Name {
-		case "Bonded", "Rebonded":
-			if at(2) && r >= round {
-				sum.Add(sum, amount)
-			}
-		case "Unbonded":
-			if at(2) && r > ranIn {
-				sum.Sub(sum, amount)
-			}
-		case "TransferStarted":
-			if at(2) && r >= round {
-				sum.Sub(sum, amount)
-			}
-			if at(3) && r >= round {
-				sum.Add(sum, amount)
-			}
-		}
-	}
-	return sum
-}
 
 var (
 	holderOne = common.HexToAddress("0xd1")
@@ -66,18 +18,21 @@ var (
 )
 
 // A node's page lists every holder the ledger's events pair with it, by
-// name and simulated mark, with its bond at the page's round. Holder one
-// bonds 100 LPT to node 0xa1 and in round 3 moves all of it to 0xa3,
-// arriving in round 5; holder two bonds 50 LPT and in round 3 unbonds all
-// of it. The transfer counts at 0xa1 through round 4 and at 0xa3 from
-// round 5, and is listed at 0xa3 (0 LPT) from the round it starts; the
-// unbond counts at 0xa1 in round 3 and is 0 from round 4, holder two still
-// named. A holder whose bond is not read is listed with no amount and a
-// reason, not with 0. The node's own bond is not listed again.
+// name and simulated mark, with the bond the StakeLedger's bondAt gives for
+// the page's round. Holder one bonds 100 LPT to node 0xa1 and in round 3
+// moves all of it to 0xa3; holder two bonds 50 LPT and in round 3 unbonds
+// all of it. The transfer is listed at 0xa3 from the round it starts; a
+// holder whose bond falls to zero is still named. A holder whose bond is
+// not read is listed with no amount and a reason, not with 0. The node's
+// own bond is not listed again.
 func TestANodeListsItsHolders(t *testing.T) {
 	lpt := func(v int64) *big.Int { return new(big.Int).Mul(big.NewInt(v), big.NewInt(1_000_000_000_000_000_000)) }
 	f := newFake()
-	f.ledger, f.bondFails = true, map[common.Address]bool{}
+	// The StakeLedger's answers: in round 3 the transfer and the unbond still
+	// count at 0xa1; by round 5 the transfer has arrived and the unbond stopped.
+	f.bonds = map[bondKey]*big.Int{{holderOne, nodeAt, 3}: lpt(100), {holderTwo, nodeAt, 3}: lpt(50),
+		{holderBad, nodeAt, 3}: lpt(7), {holderOne, validatorAt, 5}: lpt(100)}
+	f.bondFails = map[common.Address]bool{}
 	f.logs = append(f.logs, registered(nodeAt, 110), registered(validatorAt, 111), started(1, 120),
 		event(ledgerAt, "Bonded", 130, nodeAt, nodeAt, lpt(1000), u(2)),
 		event(ledgerAt, "Bonded", 131, holderOne, nodeAt, lpt(100), u(2)),
@@ -139,12 +94,8 @@ func TestANodeListsItsHolders(t *testing.T) {
 		t.Errorf("the node's page does not name holder two with 50 LPT:\n%s", page)
 	}
 
-	at(4, 450) // the unbond has stopped counting; the transfer has not arrived
-	listed(nodeAt, row{"holder-one", 100}, row{"holder-two", 0}, row{"holder-bad", 7})
-	listed(validatorAt, row{"holder-one", 0})
-
 	f.bondFails[holderBad] = true
-	at(5, 550) // the transfer has arrived; holder-bad's bond is not read
+	at(5, 550) // the transfer has arrived, the unbond stopped counting; holder-bad's bond is not read
 	listed(nodeAt, row{"holder-one", 0}, row{"holder-two", 0}, row{"holder-bad", -1})
 	listed(validatorAt, row{"holder-one", 100})
 	doc, _ := e.served().nodeDoc(nodeAt)
