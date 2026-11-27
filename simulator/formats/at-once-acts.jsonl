@@ -1,0 +1,16 @@
+{"round":1,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":1,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":1,"who":"studio","act":"job","capability":"caption","to":"borealis","outcome":"succeeded","booked_micro_usdc":300000}
+{"round":1,"who":"studio","act":"job","capability":"caption","to":"borealis","outcome":"succeeded","booked_micro_usdc":300000}
+{"round":1,"who":"clipper","act":"job","capability":"caption","to":"atlas","outcome":"refused","code":"no_capacity","booked_micro_usdc":0}
+{"round":1,"who":"clipper","act":"job","capability":"caption","to":"atlas","outcome":"refused","code":"no_capacity","booked_micro_usdc":0}
+{"round":1,"who":"newsroom","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":1,"who":"newsroom","act":"job","capability":"caption","to":"borealis","outcome":"succeeded","booked_micro_usdc":300000}
+{"round":2,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":2,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":2,"who":"studio","act":"job","capability":"caption","to":"borealis","outcome":"succeeded","booked_micro_usdc":300000}
+{"round":2,"who":"studio","act":"job","capability":"caption","to":"borealis","outcome":"succeeded","booked_micro_usdc":300000}
+{"round":2,"who":"clipper","act":"job","capability":"caption","to":"atlas","outcome":"refused","code":"no_capacity","booked_micro_usdc":0}
+{"round":2,"who":"clipper","act":"job","capability":"caption","to":"atlas","outcome":"refused","code":"no_capacity","booked_micro_usdc":0}
+{"round":2,"who":"newsroom","act":"job","capability":"caption","to":"borealis","outcome":"succeeded","booked_micro_usdc":300000}
+{"round":2,"who":"newsroom","act":"job","capability":"caption","to":"borealis","outcome":"succeeded","booked_micro_usdc":300000}

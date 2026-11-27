@@ -23,6 +23,9 @@ INCOMPLETE = "INCOMPLETE"
 DRAIN_ROUNDS = 2  # a ticket is valid in its creation round and the two after (R-22)
 
 JOB = ("round", "who", "act", "capability", "to", "outcome", "booked_micro_usdc")
+# A refused job's codes for which the node took no payment, so it books 0: Builder
+# Core's failures before any runner is paid, and the node's capacity refusal.
+NOT_TAKEN = ("no_offering", "no_capacity", "not_provisioned")
 REFUSED_JOB = ("round", "who", "act", "capability", "to", "outcome", "code", "booked_micro_usdc")
 ROUND = ("round", "chain_round", "fees_micro_usdc", "stake_wei", "capped_wei", "orchestrators", "apps",
          "carried_micro_usdc")
@@ -159,6 +162,8 @@ def check_act(line: dict) -> None:
     act = line.get("act")
     if act == "job":
         keys("a job line", line, REFUSED_JOB if line["outcome"] != "succeeded" else JOB)
+        if line.get("code") in NOT_TAKEN and line["booked_micro_usdc"]:
+            raise RecordError(f"a job refused {line['code']} books {line['booked_micro_usdc']}: the node took no payment")
         return
     if act not in STAKE_ACTS:
         raise RecordError(f"an act line's act: {act!r}")
@@ -306,6 +311,9 @@ class Record:
         self.rounds: list[dict] = []
         self.by_round: dict[int, list[dict]] = {}
         self.booked = self.settled = 0  # to the last round line written
+        # Each app's own record of where it last paid, by capability: the node of
+        # its latest job of the capability that booked a payment.
+        self.last_paid: dict[str, dict[str, str]] = {}
         self.write_run()
 
     def write_run(self) -> None:
@@ -316,6 +324,8 @@ class Record:
         check_act(line)
         self.acts.append(line)
         self.by_round.setdefault(line["round"], []).append(line)
+        if line["act"] == "job" and line["booked_micro_usdc"]:
+            self.last_paid.setdefault(line["who"], {})[line["capability"]] = line["to"]
         with open(self.folder / "acts.jsonl", "a") as f:
             f.write(json.dumps(line, separators=(",", ":")) + "\n")
 

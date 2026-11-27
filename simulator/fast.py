@@ -23,7 +23,9 @@ counts from. Every figure is the calculator's:
   ledger. One the calculator refuses CLAIM_EXPIRED is not asked again.
 
 What it assumes, against a run on a chain: a job settles in the round it
-was sent; no jobs run at once, so capacity never binds; no latency, no
+was sent; the jobs sent at once in a round all overlap, so an offer serves
+as many of them as its capacity and refuses the rest `no_capacity`, booking
+nothing, while jobs sent one after another never overlap; no latency, no
 gas. An act on stake other than a transfer, a claim or a withdrawal of
 parts is refused: the fast world has no ledger step for it yet.
 [buyback] is one buy after the rounds, as a live run makes after its
@@ -50,7 +52,8 @@ AUTHORITY = "G"  # the Parameters' authority, which announces [deployment]
 GROUPS = {"fee": 1, "emission": 2, "reward-delay": 4, "set-size": 5, "unbonding": 7}
 STAND_INS = ("Every ticket wins",
              "A job settles in the round it was sent",
-             "No jobs at once: capacity never binds",
+             "Jobs sent at once in a round all overlap: an offer serves as many as its capacity, the first in the"
+             " record's order, and refuses the rest; jobs sent one after another never overlap",
              "No latency and no gas",
              "An earmark of one ticket face for each node, beside the budget",
              "cost_micro_usdc, the file's assumed cost of a job",
@@ -252,6 +255,23 @@ class FastWorld:
         mine[act.to] = mine.get(act.to, 0) + paid
         return {"outcome": "refused" if code else "succeeded", "code": code,
                 "booked_micro_usdc": act.price_micro_usdc if paid else 0}
+
+    def apply_at_once(self, acts: list[Job]) -> list[dict]:
+        """The round's jobs sent at once, in the order given: for each node and
+        capability, the first as many as the offer's capacity are done as
+        `apply` does them, and the rest are refused `no_capacity`, booking 0."""
+        taken: dict[tuple[str, str], int] = {}
+        out = []
+        for act in acts:
+            if act.to is not None:
+                key = (act.to, act.capability)
+                taken[key] = taken.get(key, 0) + 1
+                capacity = next(x.capacity for x in self.nodes[act.to].offers if x.capability == act.capability)
+                if taken[key] > capacity:
+                    out.append({"outcome": "refused", "code": "no_capacity", "booked_micro_usdc": 0})
+                    continue
+            out.append(self.apply(act))
+        return out
 
     def apply_all(self, acts: dict[str, list]) -> dict[str, list[dict]]:
         """Each participant's acts on stake, in the order given, as ledger steps."""

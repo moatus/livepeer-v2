@@ -13,7 +13,10 @@ never renamed.
 | `first-loop.toml` | A scenario file whose nodes take their faces from their smallest price |
 | `routes.toml` | A scenario file with both routes, one app on each, and an app whose demand steps up at round 3 and stops at round 5 |
 | `route-draws.jsonl` | Every route draw `routes.toml`'s `stake_weighted` app takes in round 2, with the point it gives among the nodes' stakes and the node chosen |
+| `at-once.toml` | A scenario file whose runner holds each job 3 s, two apps that send at once, and the routes `lowest_price_with_capacity` and `stay_with_last` |
+| `at-once-acts.jsonl` | `at-once.toml`'s jobs in rounds 1 and 2 as a run without a chain records them: atlas full, two of clipper's jobs refused `no_capacity` each round, booking 0 |
 | `wrong/<CODE>.toml`, `wrong/<CODE>-<what>.toml` | Files the reader refuses, each with the code its name begins with: at least one for each scenario code |
+| `wrong/record-booked-no-capacity.jsonl` | A job line the record's reader refuses: a job refused `no_capacity` that books its price |
 | `draws.jsonl` | Every draw `first-loop.toml`'s round 2 takes, from the seed, a name, a round and a purpose: the first 8 bytes, big-endian, of SHA-256 of `<seed>/<name>/<round>/<purpose>`, and the jobs it gives |
 | `round-2.jsonl` | `first-loop.toml`'s round 2 without `newsroom`, as a run without a chain records it in `rounds.jsonl` and `acts.jsonl`: one line per job, then the round's line |
 | `refused.jsonl` | Job lines of `acts.jsonl` that did not succeed: a job paid and then failed, one the node could not take, and demand no node offers |
@@ -39,6 +42,13 @@ route or strategy the file or the simulator does not have is
 `UNKNOWN_NAME`. A file that is not TOML, misses a key, gives a value of
 the wrong kind or a number too long to read is `SCENARIO_UNREADABLE`.
 
+**Capabilities.** Each capability names its `runner`, and may name
+`hold_ms`, a whole number of milliseconds (else `SCENARIO_UNREADABLE`):
+live, the simulator's own launcher of the unchanged runner example waits
+that long before the example answers each job, so a job holds one of the
+node's slots for at least that time. Without it a job is answered at once.
+An offer's `capacity` is the node's runner `Capacity`: jobs at once.
+
 **Demand.** `demand` is a base number of jobs a round per capability. With
 `vary_millionths` m, v = floor(base × m / 10^6) and the jobs are
 base − v + (draw mod (2v + 1)), the draw's purpose `demand/<capability>`.
@@ -51,6 +61,23 @@ base in force, with the same draws. The rounds ascend, each once, from 1
 to `rounds` (else `SCENARIO_UNREADABLE`); each capability is one the file
 has (else `UNKNOWN_NAME`); a step has no other key (else `UNKNOWN_FIELD`).
 A step changes the app's own demand and nothing else.
+
+**Jobs at once.** An app's `send` is `one_after_another` (the default) or
+`at_once` (else `UNKNOWN_NAME`). In each round the apps that send at once
+decide first, in the file's order, and all their jobs of the round are sent
+together, as one batch, and finished; then each other app, in the file's
+order, sends its jobs one after another. The record lists the batch first,
+in that order: app by app, each app's jobs as it decided them. A job sent
+one after another is alone at its node, so capacity never refuses it.
+Live, which jobs of the batch a full node refuses is the race's. A run
+without a chain assumes that the jobs of a batch all overlap: for each
+node and capability, the first jobs of the batch in the record's order, as
+many as the offer's `capacity`, are served, and the rest are refused
+`no_capacity` and book 0. The two ways are compared on the number refused
+for each node, not on whose; the comparison holds only where the runner's
+`hold_ms` makes the batch overlap live. Keep each app and node under about
+8 tickets a round: the unmodified node settles at most about 10 a payer
+and node a round and loses the rest.
 
 **Routes.** An app's `route` names how it chooses the node for each job,
 from the offers and stakes it sees at the round's start. It is one of:
@@ -66,7 +93,27 @@ from the offers and stakes it sees at the round's start. It is one of:
   with chance in proportion to its stake. When every offering node has
   zero stake, the job goes where `lowest_price` sends it.
 
-Either route records a job with `to` null when no node offers the
+- `lowest_price_with_capacity`: for an app that sends at once, the nodes
+  offering the capability by price, of equal prices the name first in
+  byte order, each take as many of the round's jobs of the capability as
+  its advertised `capacity`, in turn: job i goes to the first node whose
+  capacity, summed with those before it, is at least i, at its price. A
+  job beyond all of it goes where `lowest_price` sends it. It counts only
+  the app's own jobs: another app's jobs at the same node take its room
+  too, and a node may then refuse. For an app that sends one after
+  another it is `lowest_price`, each job being alone at the node. It takes
+  no draw.
+- `stay_with_last`, option `first_route`, one of the other routes (else
+  `UNKNOWN_NAME`; required, else `SCENARIO_UNREADABLE`; on another route
+  `UNKNOWN_FIELD`): the node the app last paid for the capability, at its
+  price, while that node still offers it. The app's view holds its own
+  record of it in `me`, `last_paid`: by capability, the node of its latest
+  job of the capability that booked a payment, in the record's order, at
+  the round's start. With no such node, or one that no longer offers the
+  capability, the job goes where `first_route` sends it, with that route's
+  draws.
+
+Every route records a job with `to` null when no node offers the
 capability. Route draws do not change the demand draws, so one file sends
 the same jobs whatever its routes.
 
@@ -208,10 +255,36 @@ when every app's settled equals its booked on every node, or after two.
 **A job line.** `outcome` is `succeeded` or `refused`. A refused job
 carries `code`, the door's own word: Builder Core's failure kind
 (`no_offering`, `no_capacity`, `payment`, `runner_error`, ...). `to` is
-the node the route named, or null when no node offers the capability.
-`booked_micro_usdc` is the price when Builder Core reports an attempt as
-paid, whether or not the job then succeeds, and 0 otherwise. A round
-line's `unserved` counts an app's jobs of the round that did not succeed.
+the node the route named, or null when no node offers the capability. A
+round line's `unserved` counts an app's jobs of the round that did not
+succeed; a job refused is unserved unless its route sends it again.
+
+**Booking.** `booked_micro_usdc` is the price when the node accepted the
+job's payment, and 0 when it did not: a job that succeeded, or one that
+failed after the node took its payment, books its price. Live, an attempt
+is taken to be accepted when Builder Core reports a payment signed for it
+(`payment_sent`), unless it is one of these, which book 0:
+
+- Builder Core's own `no_offering`, `no_capacity` and `not_provisioned`,
+  which it gives before any runner is called, so nothing is signed;
+- the node's capacity refusal, recorded `no_capacity`. Builder Core
+  reports it as `refused`, with HTTP 503 and the node's body
+  `{"error":"runner at capacity"}`, `{"error":"session capacity reached"}`
+  or `{"error":"server busy"}`. The unmodified node (the pinned node's
+  `orchestrator/payment.go`, `proxyPaidSingleShot`, and `http.go`) gives
+  these from its admission of the request and its reservation of a runner
+  slot, both before it receives the payment (`payment.Receive`); its log
+  then shows a `challenge` for the job and no `receive`.
+
+Every other failure after a signed payment books its price: `runner_error`,
+`runner_rejected`, `timeout`, and `refused` with any other status or body,
+such as the node's 404 "session ended during payment", which it gives after
+it received the payment. Where the node in fact took no payment for one of
+those, its booking never settles and the run ends `BOOKED_UNSETTLED`, naming
+the app and node, so a wrong reading shows. The record's reader refuses a
+job line refused `no_offering`, `no_capacity` or `not_provisioned` that
+books more than 0. A run without a chain books a job's price when the
+calculator paid any of its tickets.
 
 **run.json.** `way`, `seed`, `rounds`, `first_chain_round`, `started_utc`;
 `pins`, the commit of each part that ran; `rulebook` and `deployment`;

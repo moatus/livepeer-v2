@@ -26,6 +26,8 @@ IDENTITY_NOT_WHOLE = "IDENTITY_NOT_WHOLE"
 LPT_WEI = 10**18
 MILLION = 10**6
 MAX_FACES = 100  # a price is 1 to 100 whole faces of its node
+ONE_AFTER_ANOTHER, AT_ONCE = "one_after_another", "at_once"  # an app's `send`
+STAY = "stay_with_last"  # the route whose option, first_route, names another route
 # Each strategy's options: keys of its entry that no other strategy takes, each required.
 OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",)}
 
@@ -86,6 +88,8 @@ class App:
     demand: dict[str, int]  # base jobs a round, by capability
     vary_millionths: int
     demand_from: tuple[tuple[int, dict[str, int]], ...] = ()  # (round, base from that round on), rounds ascending
+    send: str = ONE_AFTER_ANOTHER  # how a round's jobs go: one after another, or all at once
+    first_route: str | None = None  # stay_with_last: the route of a job with no last choice to stay with
 
     def demand_at(self, round_: int) -> dict[str, int]:
         """The base demand in force in the file's round: `demand`, or the
@@ -126,6 +130,7 @@ class Scenario:
     delegators: tuple[Delegator, ...]
     deployment: dict[str, int] = field(default_factory=dict)  # the changed parameters, by name
     buyback: Buyback | None = None  # the test pool's seed for one buy after the drain, or none
+    hold_ms: dict[str, int] = field(default_factory=dict)  # capability: how long its runner holds a job, when named
 
 
     def draw(self, name: str, round_: int, purpose: str) -> int:
@@ -158,18 +163,18 @@ TOP = {"name": str, "seed": int, "rounds": int, "capabilities": dict,
        "orchestrators": list, "apps": list, "delegators": list, "deployment": dict,
        "buyback": dict}
 TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
-CAPABILITY = {"runner": str}
+CAPABILITY = {"runner": str, "hold_ms": int}
 ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int, "strategy": str}
 OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micro_usdc": int}
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
-       "demand_from": list}
+       "demand_from": list, "send": str, "first_route": str}
 STEP = {"round": int, "demand": dict}
 BUYBACK = {"pool_usdc_micro_usdc": int, "pool_lpt": int}
 UINT112 = 2**112 - 1  # the pool's reserves are v2's 112-bit numbers
 DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str, "chance_millionths": int,
              "fee_rounds": int}
 OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from", "strategy", "chance_millionths",
-            "fee_rounds"}
+            "fee_rounds", "hold_ms", "send", "first_route"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
 POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds", "pool_usdc_micro_usdc", "pool_lpt"}
 
@@ -198,12 +203,14 @@ def parse(text: str) -> Scenario:
         names.add(name)
         return name
 
-    capabilities = {}
+    capabilities, hold_ms = {}, {}
     for capability, spec in top["capabilities"].items():
         if not isinstance(spec, dict):
             raise ScenarioError(SCENARIO_UNREADABLE, capability, "a capability is a table with its runner")
         entry(spec, CAPABILITY, capability)
         capabilities[capability] = spec["runner"]
+        if "hold_ms" in spec:
+            hold_ms[capability] = spec["hold_ms"]
 
     orchestrators = []
     for raw in table_list(top, "orchestrators"):
@@ -237,6 +244,14 @@ def parse(text: str) -> Scenario:
         entry(raw, APP, raw.get("name"), required=("name", "budget_micro_usdc", "route", "demand"))
         name = claim(raw["name"])
         known(raw["route"], strategies.ROUTES, name, "route")
+        send = raw.get("send", ONE_AFTER_ANOTHER)
+        known(send, (ONE_AFTER_ANOTHER, AT_ONCE), name, "way of sending")
+        if raw["route"] == STAY:
+            if "first_route" not in raw:
+                raise ScenarioError(SCENARIO_UNREADABLE, name, f"{STAY} needs first_route")
+            known(raw["first_route"], [r for r in strategies.ROUTES if r != STAY], name, "first route")
+        elif "first_route" in raw:
+            raise ScenarioError(UNKNOWN_FIELD, name, f"first_route is not an option of {raw['route']}")
         demand(raw["demand"], capabilities, name, "demand")
         vary = raw.get("vary_millionths", 0)
         if vary > MILLION:
@@ -251,7 +266,8 @@ def parse(text: str) -> Scenario:
                                     f" {top['rounds']}; round {step['round']} does not")
             demand(step["demand"], capabilities, name, f"demand_from round {step['round']}")
             steps.append((step["round"], dict(step["demand"])))
-        apps.append(App(name, raw["budget_micro_usdc"], raw["route"], dict(raw["demand"]), vary, tuple(steps)))
+        apps.append(App(name, raw["budget_micro_usdc"], raw["route"], dict(raw["demand"]), vary, tuple(steps), send,
+                        raw.get("first_route")))
 
     nodes = [o.name for o in orchestrators]
     delegators = []
@@ -273,7 +289,7 @@ def parse(text: str) -> Scenario:
 
     return Scenario(top["name"], top["seed"], top["rounds"], capabilities,
                     tuple(orchestrators), tuple(apps), tuple(delegators), deployment(top.get("deployment", {})),
-                    buyback(top["buyback"]) if "buyback" in top else None)
+                    buyback(top["buyback"]) if "buyback" in top else None, hold_ms)
 
 
 def buyback(raw: dict) -> Buyback:

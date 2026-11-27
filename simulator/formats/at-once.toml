@@ -1,0 +1,41 @@
+name = "at-once"
+seed = 7
+rounds = 5
+
+[capabilities]
+caption = { runner = "hello-world", hold_ms = 3000 }   # its runner holds each job 3 s
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 250000, capacity = 2, cost_micro_usdc = 60000 },
+]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 3000
+offers = [
+  { capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price_with_capacity"      # fills atlas' 2, then borealis
+send = "at_once"
+demand = { caption = 4 }
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+send = "at_once"                          # with studio's: atlas is full
+demand = { caption = 2 }
+
+[[apps]]
+name = "newsroom"
+budget_micro_usdc = 100000000
+route = "stay_with_last"                  # where it last paid, else stake_weighted
+first_route = "stake_weighted"
+demand = { caption = 2 }

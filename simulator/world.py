@@ -2,7 +2,8 @@
 
 Each way of running (fast.py, live.py) gives the round loop (play.py) the
 same calls: view(name) is what that participant sees at the round's start,
-apply(job) does one job and says what came of it, apply_all(acts) does each
+apply(job) does one job and says what came of it, apply_at_once(jobs) does
+jobs sent together and says what came of each, apply_all(acts) does each
 participant's acts on stake, and end_round() ends the round and gives what
 was read of it. Standard library only: this module reads no chain, demo or
 running process.

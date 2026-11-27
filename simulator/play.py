@@ -6,6 +6,8 @@ read of the round becomes its line of the record (record.py).
 """
 from __future__ import annotations
 
+import dataclasses
+
 import record
 import scenario
 import strategies
@@ -18,9 +20,17 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
     app decides from what it sees and the world does its acts. The last round played."""
     r = 0
     for r in range(1, s.rounds + 1):
+        # The apps that send at once decide first, and all their jobs go
+        # together; then each other app, in the file's order, one job after another.
+        at_once = [a for a in s.apps if a.send == scenario.AT_ONCE]
+        batch = [act for app in at_once for act in jobs_of(app, world, rec, s, r)]
+        if batch:
+            for act, done in zip(batch, world.apply_at_once(batch)):
+                rec.act(record.job_line(r, act, done["outcome"], done["code"], done["booked_micro_usdc"]))
         for app in s.apps:
-            view = world.view(app.name)
-            for act in strategies.decide(app, view, lambda purpose, a=app: s.draw(a.name, r, purpose)):
+            if app.send == scenario.AT_ONCE:
+                continue
+            for act in jobs_of(app, world, rec, s, r):
                 done = world.apply(act)
                 rec.act(record.job_line(r, act, done["outcome"], done["code"], done["booked_micro_usdc"]))
         decided = {o.name: strategies.operate(o, world.view(o.name), lambda purpose, n=o.name: s.draw(n, r, purpose))
@@ -46,6 +56,14 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         say(f"  drain, round {r} (chain round {line['chain_round']}): fees settled {line['fees_micro_usdc']:,},"
             f" carried {line['carried_micro_usdc']:,}")
     return r
+
+
+def jobs_of(app: scenario.App, world, rec: record.Record, s: scenario.Scenario, r: int) -> list:
+    """An app's jobs for round r, from what it sees and, in `me`, its own
+    record of where it last paid for each capability."""
+    view = world.view(app.name)
+    view = dataclasses.replace(view, me={**view.me, "last_paid": dict(rec.last_paid.get(app.name, {}))})
+    return strategies.decide(app, view, lambda purpose: s.draw(app.name, r, purpose))
 
 
 def share(millionths: int | None) -> str:

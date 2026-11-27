@@ -147,6 +147,41 @@ def usd(micro: int) -> str:
     return f"{micro // 10**6}.{micro % 10**6:06d}"
 
 
+# What the unmodified node answers, with HTTP 503, when it refuses a paid
+# single-shot job for capacity: its reservation of a runner slot, or its
+# admission of the request, both before it receives the payment.
+CAPACITY_REFUSALS = ("runner at capacity", "session capacity reached", "server busy")
+
+
+def refused_for_capacity(failure) -> bool:
+    """Builder Core's failure is the node's capacity refusal: kind `refused`,
+    HTTP 503, and the node's own error for it in the body it kept."""
+    if failure is None or failure.status_code != 503 or not failure.body:
+        return False
+    with contextlib.suppress(ValueError, AttributeError):
+        return json.loads(failure.body).get("error") in CAPACITY_REFUSALS
+    return False
+
+
+def outcome_of(job, price: int) -> dict:
+    """What came of a job Builder Core ran: succeeded, or refused with its
+    failure kind, `no_capacity` for the node's capacity refusal; what it
+    booked; and, for a refusal, what Builder Core reported of it. It books its
+    price when a payment was signed for it and the node did not refuse it for
+    capacity, which the node does before it receives the payment
+    (formats/README.md, "Booking")."""
+    paid = any(a.payment_sent for a in job.attempts)
+    failure = job.failure
+    code = None if job.state == "succeeded" else (failure.kind if failure else job.state)
+    if code == "refused" and refused_for_capacity(failure):
+        code = "no_capacity"
+    return {"outcome": "succeeded" if code is None else "refused", "code": code,
+            "booked_micro_usdc": price if paid and code not in record.NOT_TAKEN else 0,
+            "evidence": None if code is None else
+            f"{failure.kind if failure else job.state}, HTTP {failure.status_code if failure else None},"
+            f" {(failure.body or '').strip() if failure else ''}, payment signed {paid}"}
+
+
 class OnlyNode:
     """Builder Core's selection policy: only the runners of the node the act names."""
 
@@ -187,7 +222,9 @@ class LiveWorld:
             c.PORT[f"orch-{o.name}"], c.PORT[f"orch-{o.name}-metrics"] = base + 2 * i, base + 2 * i + 1
         for i, a in enumerate(self.s.apps):
             c.PORT[f"signer-{a.name}"], c.PORT[f"signer-{a.name}-metrics"] = base + 100 + 2 * i, base + 101 + 2 * i
-        c.PORT["sim-runner"], c.PORT["sim-discovery"], c.PORT["sim-discovery-metrics"] = base + 200, base + 201, base + 202
+        c.PORT["sim-discovery"], c.PORT["sim-discovery-metrics"] = base + 201, base + 202
+        for i, capability in enumerate(self.s.capabilities):  # one runner a capability, holding its jobs hold_ms
+            c.PORT[f"sim-runner-{capability}"] = base + 203 + i
 
     def url(self, node: str) -> str:
         return f"http://127.0.0.1:{c.PORT[f'orch-{node}']}"
@@ -197,8 +234,8 @@ class LiveWorld:
         s = self.s
         self.ports()
         c.open_log()
-        c.preflight(["chain", "explorer", "sim-runner", "sim-discovery", "sim-discovery-metrics",
-                     *[k for k in c.PORT if k.startswith(("orch-", "signer-"))]], docker=False)
+        c.preflight(["chain", "explorer", "sim-discovery", "sim-discovery-metrics",
+                     *[k for k in c.PORT if k.startswith(("orch-", "signer-", "sim-runner-"))]], docker=False)
         node_bin = c.fetch_node()
         c.build_ours()
         runners = upstream.source("runner_examples")
@@ -235,8 +272,9 @@ class LiveWorld:
         self.say(f"  in chain round {setup_round}: {', '.join(o.name for o in s.orchestrators)} registered and bonded;"
                  f" {', '.join(a.name for a in s.apps)} funded{held}")
 
-        c.start("runner", [sys.executable, str(upstream.HERE / "hello.py"), str(runners / RUNNERS["hello-world"][0]),
-                           str(c.PORT["sim-runner"])])
+        for capability, runner in s.capabilities.items():
+            c.start(f"runner-{capability}", [sys.executable, str(upstream.HERE / "hello.py"), str(runners / RUNNERS[runner][0]),
+                                             str(c.PORT[f"sim-runner-{capability}"]), str(s.hold_ms.get(capability, 0))])
         for o in s.orchestrators:
             self.start_orchestrator(o, node_bin, pw)
         nodes = [c.PORT[f"orch-{o.name}"] for o in s.orchestrators]
@@ -337,15 +375,15 @@ class LiveWorld:
         price, chain = c.MANIFEST["price"], c.MANIFEST["chain"]
         d = c.RUN / f"orchestrator-{o.name}"
         d.mkdir(exist_ok=True)
-        rport = c.PORT["sim-runner"]
+        rport = {x.capability: c.PORT[f"sim-runner-{x.capability}"] for x in o.offers}
         (d / "runners.toml").write_text("".join(f"""[[Runners]]
 ID = "{x.capability}"
-RunnerURL = "http://127.0.0.1:{rport}"
+RunnerURL = "http://127.0.0.1:{rport[x.capability]}"
 App = "{x.capability}"
 Mode = "single-shot"
 Status = "ready"
 Capacity = {x.capacity}
-HealthURL = "http://127.0.0.1:{rport}/health"
+HealthURL = "http://127.0.0.1:{rport[x.capability]}/health"
 HealthCode = 200
 [Runners.PriceInfo]
 Price = {usd(self.advertised(o.name, x))}
@@ -357,7 +395,7 @@ Unit = "fixed"
             str(node_bin / "livepeer-orchestrator"), "--config=", "--network", "lp2-demo", "--data-dir", str(d),
             "--listen", f"127.0.0.1:{port}", "--metrics-listen", f"127.0.0.1:{metrics}",
             "--runner-config", str(d / "runners.toml"), "--runner-grants", "127.0.0.1",
-            "--health-grants", f"127.0.0.1:{rport}", "--keystore-file", str(self.keys[o.name]),
+            "--health-grants", "127.0.0.1", "--keystore-file", str(self.keys[o.name]),
             "--keystore-password-file", str(pw), "--rpc-url-file", str(c.RPC_FILE),
             "--chain-id", str(chain["chain_id"]), "--controller-address", c.C["Controller"],
             "--redeemer-db", str(d / "payments.sqlite"), "--wei-per-usd", price["wei_per_usd"],
@@ -553,10 +591,24 @@ Unit = "fixed"
                                                            payload={"name": act.who}))).job
         except JobFailed as failed:
             job = failed.job
-        paid = any(a.payment_sent for a in job.attempts)
-        code = None if job.state == "succeeded" else (job.failure.kind if job.failure else job.state)
-        return {"outcome": "succeeded" if code is None else "refused", "code": code,
-                "booked_micro_usdc": act.price_micro_usdc if paid else 0}
+        return outcome_of(job, act.price_micro_usdc)
+
+    def apply_at_once(self, acts: list[Job]) -> list[dict]:
+        """Jobs sent together: each as `apply` does it, all at once. Which of
+        them a full node refuses is the race's."""
+        async def all_of():
+            return await asyncio.gather(*[self.job(a) for a in acts if a.to is not None])
+        began = time.monotonic()
+        got = iter(self.loop.run_until_complete(all_of()))
+        out = [next(got) if a.to is not None else self.apply(a) for a in acts]
+        counts = {}
+        for o in out:
+            counts[o["code"] or "succeeded"] = counts.get(o["code"] or "succeeded", 0) + 1
+        self.say(f"    {len(acts)} job(s) at once in {time.monotonic() - began:.1f} s: "
+                 + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+        for seen in sorted({o["evidence"] for o in out if o.get("evidence")}):
+            self.say(f"      refused as reported by Builder Core: {seen}")
+        return out
 
     def end_round(self) -> RoundRead:
         """Wait for the chain round to end, then read it: the chain's

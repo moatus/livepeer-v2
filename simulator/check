@@ -202,6 +202,65 @@ def check_routes(_: scenario.Scenario) -> None:
             code=scenario.UNKNOWN_NAME)
 
 
+def check_at_once(_: scenario.Scenario) -> None:
+    """formats/at-once.toml: jobs sent at once, a runner that holds a job, the
+    two routes that read capacity and the last choice, and what a refused
+    attempt books, the fast way and as the live way reads Builder Core."""
+    text = (FORMATS / "at-once.toml").read_text()
+    s = scenario.parse(text)
+    expect("at-once.toml's ways of sending", [a.send for a in s.apps], ["at_once", "at_once", "one_after_another"])
+    expect("at-once.toml's hold", s.hold_ms, {"caption": 3000})
+    expect("at-once.toml's first route", s.apps[2].first_route, "stake_weighted")
+    refused(("a first route that stays itself", text.replace('first_route = "stake_weighted"', 'first_route = "stay_with_last"')),
+            code=scenario.UNKNOWN_NAME)
+    with tempfile.TemporaryDirectory() as tmp:
+        two = dataclasses.replace(s, rounds=2)
+        acts, _, done = fast_run(two, text.replace("rounds = 5", "rounds = 2"), Path(tmp))
+        recorded = [json.loads(line) for line in (FORMATS / "at-once-acts.jsonl").read_text().splitlines()]
+        expect("at-once-acts.jsonl recomputes", recorded, [a for a in acts if a["act"] == "job"])
+        expect("at-once.toml for two rounds, the fast way", done["code"], record.RECONCILED)
+        # The refusal's order is the record's: the apps that send at once in the file's order.
+        blocks = text.split("[[apps]]")  # the file, studio's entry, clipper's, newsroom's
+        reordered = "[[apps]]".join([blocks[0], blocks[2], blocks[1], blocks[3]]).replace("rounds = 5", "rounds = 1")
+        acts, _, _ = fast_run(scenario.parse(reordered), reordered, Path(tmp))
+        expect("clipper sent first: its jobs are served and studio's on atlas refused",
+               [(a["who"], a["to"], a.get("code")) for a in acts[:6]],
+               [("clipper", "atlas", None)] * 2 + [("studio", "atlas", "no_capacity")] * 2 + [("studio", "borealis", None)] * 2)
+    view = world.View(1, world.offers_of(s))
+    route = strategies.lowest_price_with_capacity
+    studio, newsroom = s.apps[0], s.apps[2]
+    expect("lowest_price_with_capacity fills the cheapest, then the next, then the cheapest again",
+           [route(view, "caption", i, None, studio)[0] for i in range(1, 8)], ["atlas"] * 2 + ["borealis"] * 4 + ["atlas"])
+    expect("lowest_price_with_capacity one job after another",
+           {route(view, "caption", i, None, dataclasses.replace(studio, send="one_after_another"))[0] for i in range(1, 8)},
+           {"atlas"})
+    stay = strategies.stay_with_last
+    seen = dataclasses.replace(view, me={"last_paid": {"caption": "borealis"}})
+    expect("stay_with_last stays", stay(seen, "caption", 1, lambda _: 0, newsroom), ("borealis", 300000))
+    gone = dataclasses.replace(seen, nodes={"atlas": view.nodes["atlas"]})
+    expect("stay_with_last when the node offers it no more: its first route",
+           stay(gone, "caption", 1, lambda _: 0, newsroom), ("atlas", 250000))
+    import live
+    failed = lambda kind, status, body: {"state": "failed", "failure": dataclasses.make_dataclass(  # noqa: E731
+        "F", ["kind", "status_code", "body"])(kind, status, body)}
+    attempt = lambda paid: [dataclasses.make_dataclass("A", ["payment_sent"])(paid)]  # noqa: E731
+    cases = (("succeeded", {"state": "succeeded", "failure": None}, True, (None, 250000)),
+             ("the node's runner at capacity", failed("refused", 503, '{"error":"runner at capacity"}\n'), True,
+              ("no_capacity", 0)),
+             ("the node's admission full", failed("refused", 503, '{"error":"server busy"}\n'), True, ("no_capacity", 0)),
+             ("ended after the node took the payment", failed("refused", 404, '{"error":"session ended during payment"}\n'),
+              True, ("refused", 250000)),
+             ("a 503 that is not the node's capacity", failed("refused", 503, '{"error":"runner price unavailable"}'),
+              True, ("refused", 250000)),
+             ("the runner failed after the node took the payment", failed("runner_error", 500, "boom"), True,
+              ("runner_error", 250000)),
+             ("Builder Core's own no_capacity, nothing signed", failed("no_capacity", None, None), False, ("no_capacity", 0)))
+    for what, job, paid, want in cases:
+        got = live.outcome_of(dataclasses.make_dataclass("J", ["state", "failure", "attempts"])(
+            job["state"], job["failure"], attempt(paid)), 250000)
+        expect(f"live booking: {what}", (got["code"], got["booked_micro_usdc"]), want)
+
+
 def check_draws(s: scenario.Scenario) -> None:
     apps = {a.name: a for a in s.apps}
     lines = [json.loads(line) for line in (FORMATS / "draws.jsonl").read_text().splitlines()]
@@ -257,6 +316,12 @@ def check_formats(s: scenario.Scenario) -> None:
                 (reader or (record.check_round if "chain_round" in line else record.check_act))(line)
             except record.RecordError as error:
                 FAILURES.append(f"{name} line {number}: {error}")
+    for line in record.read_lines(FORMATS / "wrong" / "record-booked-no-capacity.jsonl"):
+        try:
+            record.check_act(line)
+        except record.RecordError:
+            continue
+        FAILURES.append(f"wrong/record-booked-no-capacity.jsonl was read: {line}")
     try:
         record.check_run(json.loads((FORMATS / "run.json").read_text()))
     except record.RecordError as error:
@@ -1230,6 +1295,7 @@ def main() -> int:
         return 1
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
                        ("routes and demand steps", check_routes), ("decide", check_decide),
+                       ("jobs at once, and what a refused job books", check_at_once),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),

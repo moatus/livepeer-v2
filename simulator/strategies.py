@@ -10,7 +10,7 @@ import scenario
 from world import Job, StakeAct, View
 
 
-def lowest_price(view: View, capability: str, job: int, draw) -> tuple[str, int] | None:
+def lowest_price(view: View, capability: str, job: int, draw, app=None) -> tuple[str, int] | None:
     """The node offering the capability at the lowest price, and that price;
     of equal prices, the name first in byte order. None when no node offers
     it. It takes no draw."""
@@ -22,7 +22,7 @@ def lowest_price(view: View, capability: str, job: int, draw) -> tuple[str, int]
     return name, price
 
 
-def stake_weighted(view: View, capability: str, job: int, draw) -> tuple[str, int] | None:
+def stake_weighted(view: View, capability: str, job: int, draw, app=None) -> tuple[str, int] | None:
     """A node offering the capability, chosen with chance in proportion to its
     stake in the view, and its price: the offering nodes in byte order of
     name, their stakes summed in that order, and the first whose running sum
@@ -42,7 +42,40 @@ def stake_weighted(view: View, capability: str, job: int, draw) -> tuple[str, in
     raise AssertionError("a point below the total falls on a node")
 
 
-ROUTES = {"lowest_price": lowest_price, "stake_weighted": stake_weighted}
+def lowest_price_with_capacity(view: View, capability: str, job: int, draw, app=None) -> tuple[str, int] | None:
+    """For an app that sends at once: the offering nodes by price, of equal
+    prices the name first in byte order, each taking as many of the round's
+    jobs of the capability as its advertised capacity, in turn; job i goes to
+    the first node whose capacity, summed with those before it, is at least
+    i. A job beyond all of it goes where lowest_price sends it. For an app
+    that sends one after another, lowest_price: each job is alone at the
+    node. It takes no draw."""
+    if app is None or app.send != scenario.AT_ONCE:
+        return lowest_price(view, capability, job, draw)
+    offers = sorted((node.offers[capability].price_micro_usdc, name.encode(), name, node.offers[capability].capacity)
+                    for name, node in view.nodes.items() if capability in node.offers)
+    room = 0
+    for price, _, name, capacity in offers:
+        room += capacity
+        if job <= room:
+            return name, price
+    return lowest_price(view, capability, job, draw)
+
+
+def stay_with_last(view: View, capability: str, job: int, draw, app=None) -> tuple[str, int] | None:
+    """The node the app last paid for the capability (`me`'s `last_paid`, the
+    node of its latest job of the capability that booked a payment), at its
+    price, while that node still offers it; otherwise the app's first_route,
+    with that route's draws."""
+    last = view.me.get("last_paid", {}).get(capability)
+    node = view.nodes.get(last)
+    if node is not None and capability in node.offers:
+        return last, node.offers[capability].price_micro_usdc
+    return ROUTES[app.first_route](view, capability, job, draw, app)
+
+
+ROUTES = {"lowest_price": lowest_price, "stake_weighted": stake_weighted,
+          "lowest_price_with_capacity": lowest_price_with_capacity, scenario.STAY: stay_with_last}
 
 
 def decide(app: scenario.App, view: View, draw) -> list[Job]:
@@ -55,7 +88,7 @@ def decide(app: scenario.App, view: View, draw) -> list[Job]:
     acts = []
     for capability in app.demand_at(view.round):
         for job in range(1, scenario.jobs(app, capability, view.round, draw) + 1):
-            to, price = route(view, capability, job, draw) or (None, 0)
+            to, price = route(view, capability, job, draw, app) or (None, 0)
             acts.append(Job(app.name, capability, to, price))
     return acts
 
