@@ -21,10 +21,10 @@ reader and the calculator. No chain, node or network; seconds.
 - A zero price, a number too long to read and an empty counted name are
   refused with their codes.
 - formats/round-2.jsonl, the file's round 2 without newsroom as the fast way
-  writes it, is recomputed line for line by the simulator's own code: the
-  jobs from each app's decide (strategies.py), the money from the jobs, and
-  the line from the record writer (record.py), whose kept, eligible_wei and
-  capped_wei are the calculator's (figures.py).
+  writes it, is recomputed line for line by the fast world (fast.py): the
+  jobs from each app's decide (strategies.py), the money from the
+  calculator's ledger, and the line from the record writer (record.py),
+  whose kept, eligible_wei and capped_wei are the calculator's (figures.py).
 - Each record example is read by the record's reader.
 - That round, as a one-round live record whose explorer showed run.json's
   figures, reconciles; with one figure changed it gives each failure's code.
@@ -34,6 +34,10 @@ reader and the calculator. No chain, node or network; seconds.
   ends BOOKED_UNSETTLED. With one of a line's own sums changed (the network
   fees or stake, a node's cost, an app's booked or unserved, carried) the
   reader refuses the folder.
+- The fast way runs formats/first-loop.toml through the shared round loop
+  (play.py) to RECONCILED, every job settled in its round; an app whose
+  budget runs out gets the calculator's refusal for each job it cannot pay;
+  a delegator's act and a live test fault are refused.
 
 Exit 0 passed, 1 failed, 2 could not run.
 """
@@ -42,6 +46,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -51,7 +56,9 @@ ROOT = HERE.parent
 FORMATS = HERE / "formats"
 sys.path.insert(0, str(HERE))
 
+import fast  # noqa: E402
 import figures  # noqa: E402
+import play  # noqa: E402
 import record  # noqa: E402
 import scenario  # noqa: E402
 import strategies  # noqa: E402
@@ -244,25 +251,18 @@ def check_draws(s: scenario.Scenario) -> None:
         print(f"   {d['name']} round {d['round']} {capability}: draw {got}, {jobs} jobs")
 
 
-def stake_lpt(s: scenario.Scenario, node: str) -> int:
-    """A node's starting stake: its own and every bond that starts on it."""
-    own = next(o.self_stake_lpt for o in s.orchestrators if o.name == node)
-    return own + sum(d.lpt for d in s.delegators if d.start_on == node)
-
-
 def fast_round(s: scenario.Scenario, round_: int) -> tuple[list[dict], RoundRead]:
-    """The file's round as the fast way runs it: each app decides from the
-    file's offers, every job succeeds and settles in its round."""
-    view = world.View(round_, world.offers_of(s))
-    acts, fees, settled = [], {}, {}
-    for app in s.apps:
-        for job in strategies.decide(app, view, lambda purpose, a=app: s.draw(a.name, round_, purpose)):
-            acts.append(record.job_line(round_, job, "succeeded", None, job.price_micro_usdc))
-            fees[job.to] = fees.get(job.to, 0) + job.price_micro_usdc
-            mine = settled.setdefault(app.name, {})
-            mine[job.to] = mine.get(job.to, 0) + job.price_micro_usdc
-    stake = {o.name: stake_lpt(s, o.name) * scenario.LPT_WEI for o in s.orchestrators}
-    return acts, RoundRead(round_ + 1, fees, stake, settled)  # the fast way: the file's round 1 is chain round 2
+    """The file's round as the fast world runs it (fast.py): its job lines
+    and what the world read of it, the rounds before it played first."""
+    w = fast.FastWorld(s)
+    for r in range(1, round_ + 1):
+        acts = []
+        for app in s.apps:
+            for job in strategies.decide(app, w.view(app.name), lambda purpose, a=app: s.draw(a.name, r, purpose)):
+                done = w.apply(job)
+                acts.append(record.job_line(r, job, done["outcome"], done["code"], done["booked_micro_usdc"]))
+        read = w.end_round()
+    return acts, read
 
 
 def round_lines(s: scenario.Scenario, round_: int) -> list[dict]:
@@ -454,6 +454,59 @@ def check_sums(s: scenario.Scenario) -> None:
             (folder / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
 
 
+def fast_run(s: scenario.Scenario, text: str, into: Path) -> tuple[list[dict], list[dict], dict]:
+    """The file run the fast way, as `run --fast` runs it: its acts, round lines and outcome."""
+    run = json.loads((FORMATS / "run.json").read_text())
+    run.update(way="fast", first_chain_round=fast.FIRST_CHAIN_ROUND, accounts={},
+               explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}})
+    rec = record.Record(into / f"run-{len(list(into.iterdir()))}", s, text, run)
+    play.play(s, fast.FastWorld(s), rec, say=lambda _: None)
+    return rec.acts, rec.rounds, record.reconcile(*record.read(rec.folder)[:1], run, rec.acts, rec.rounds)
+
+
+def check_fast(s: scenario.Scenario) -> None:
+    """The fast way runs the file to RECONCILED: every job settles in its
+    round, so nothing is carried and the fees are the bookings; it refuses
+    what it has no ledger step for; a spent budget gives the calculator's code."""
+    text = (FORMATS / "first-loop.toml").read_text()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        acts, rounds, got = fast_run(s, text, tmp)
+        print(f"   first-loop.toml, {len(rounds)} rounds: {got['code']}")
+        expect("the fast run's outcome", got["code"], record.RECONCILED)
+        expect("chain rounds", [line["chain_round"] for line in rounds], list(range(2, s.rounds + 2)))
+        expect("carried", {line["carried_micro_usdc"] for line in rounds}, {0})
+        expect("each round's fees are its bookings", [line["fees_micro_usdc"] for line in rounds],
+               [sum(a["booked_micro_usdc"] for a in acts if a["round"] == line["round"]) for line in rounds])
+        poor = scenario.parse(text.replace("budget_micro_usdc = 100000000\nroute", "budget_micro_usdc = 2000000\nroute", 1))
+        acts, rounds, got = fast_run(poor, text, tmp)
+        unpaid = [a for a in acts if a["who"] == "studio" and a["outcome"] == "refused"]
+        print(f"   studio with 2,000,000 micro-USDC: {len(unpaid)} job(s) refused"
+              f" {sorted({a['code'] for a in unpaid})}, {got['code']}: {got['detail']}")
+        expect("studio's unpaid jobs", (bool(unpaid), {a["code"] for a in unpaid}, {a["booked_micro_usdc"] for a in unpaid}),
+               (True, {"NOTHING_TO_PAY"}, {0}))
+        expect("studio's settled", sum(v for line in rounds for v in line["apps"]["studio"]["settled"].values()),
+               2000000 + sum(o.face_micro_usdc for o in s.orchestrators if o.name == "atlas"))
+    hold = strategies.STRATEGIES["hold"]
+    strategies.STRATEGIES["hold"] = lambda d, view, draw: ["bond"]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            fast_run(s, text, Path(tmp))
+        FAILURES.append("a delegator's act was not refused")
+    except play.NoDoor as error:
+        print(f"   refused: {error}")
+    finally:
+        strategies.STRATEGIES["hold"] = hold
+    os.environ[fast.TEST_FAULT] = "advertise-at-price:atlas/caption"
+    try:
+        fast.FastWorld(s)
+        FAILURES.append("the fast world took a live test fault")
+    except fast.FastWorldError as error:
+        print(f"   refused: {error}")
+    finally:
+        del os.environ[fast.TEST_FAULT]
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -470,7 +523,7 @@ def main() -> int:
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
-                       ("the record's own sums", check_sums)):
+                       ("the record's own sums", check_sums), ("the fast way", check_fast)):
         before = len(FAILURES)
         print(f"{name}")
         step(s)

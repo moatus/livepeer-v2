@@ -133,28 +133,39 @@ def read(folder: Path) -> tuple[scenario.Scenario, dict, list[dict], list[dict]]
 CALCULATED = ("capped_wei", "kept", "eligible_wei")  # the calculator's: reconciliation compares them (CALCULATOR_DIFFERS)
 
 
-def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> None:
+def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], booked: int = 0, settled: int = 0) -> None:
     """Each round line's own sums against what they are summed from: the
     totals, costs, bookings, unserved counts and carried are recomputed from
     the line's node fees and stakes, its settlements and the acts, and a line
     whose stored figure differs is refused. Carried is recomputed here, apart
-    from the writer's own running sum."""
-    settled = 0
+    from the writer's own running sum. `booked` and `settled` are the totals
+    of the rounds before the first line given, whose acts are not given."""
+    by_round = by_round_of(acts)
+    counted = None  # the last round whose acts are counted in `booked`
     for line in rounds:
         r = line["round"]
         settled += sum(v for app in line["apps"].values() for v in app["settled"].values())
-        carried = sum(a["booked_micro_usdc"] for a in acts if a["round"] <= r) - settled
+        upto = [rr for rr in by_round if rr <= r] if counted is None else range(counted + 1, r + 1)
+        booked += sum(a["booked_micro_usdc"] for rr in upto for a in by_round.get(rr, ()))
+        counted = r if counted is None else max(counted, r)
         nodes = line["orchestrators"]
         read = RoundRead(line["chain_round"], {n: o["fees"] for n, o in nodes.items()},
                          {o.name: int(nodes.get(o.name, {}).get("stake_wei", 0)) for o in s.orchestrators},
                          {a: dict(app["settled"]) for a, app in line["apps"].items()})
-        want = round_line(s, r, read, acts, carried)
+        want = round_line(s, r, read, by_round.get(r, []), booked - settled)
         want["capped_wei"] = line["capped_wei"]
         for n, o in want["orchestrators"].items():
             for figure in CALCULATED[1:]:
                 o[figure] = nodes.get(n, {}).get(figure)
         if line != want:
             raise RecordError(f"round {r}: " + "; ".join(differences(line, want)))
+
+
+def by_round_of(acts: list[dict]) -> dict[int, list[dict]]:
+    out: dict[int, list[dict]] = {}
+    for a in acts:
+        out.setdefault(a["round"], []).append(a)
+    return out
 
 
 def differences(got, want, at: str = "") -> list[str]:
@@ -178,6 +189,8 @@ class Record:
         (self.folder / "rounds.jsonl").write_text("")
         self.acts: list[dict] = []
         self.rounds: list[dict] = []
+        self.by_round: dict[int, list[dict]] = {}
+        self.booked = self.settled = 0  # to the last round line written
         self.write_run()
 
     def write_run(self) -> None:
@@ -187,16 +200,24 @@ class Record:
     def act(self, line: dict) -> None:
         check_act(line)
         self.acts.append(line)
+        self.by_round.setdefault(line["round"], []).append(line)
         with open(self.folder / "acts.jsonl", "a") as f:
             f.write(json.dumps(line, separators=(",", ":")) + "\n")
 
+    def jobs(self, round_: int) -> int:
+        return len(self.by_round.get(round_, ()))
+
     def round(self, round_: int, read: RoundRead) -> dict:
-        booked = sum(a["booked_micro_usdc"] for a in self.acts if a["round"] <= round_)
-        settled = sum(v for line in self.rounds for app in line["apps"].values() for v in app["settled"].values())
-        settled += sum(sum(v.values()) for v in read.settled_micro_usdc.values())
-        line = round_line(self.s, round_, read, self.acts, booked - settled)
+        """The round's line, written once its own sums are checked; each round
+        costs the same however many came before."""
+        last = self.rounds[-1]["round"] if self.rounds else 0
+        mine = [a for r in range(last + 1, round_ + 1) for a in self.by_round.get(r, ())]
+        booked = self.booked + sum(a["booked_micro_usdc"] for a in mine)
+        settled = self.settled + sum(sum(v.values()) for v in read.settled_micro_usdc.values())
+        line = round_line(self.s, round_, read, self.by_round.get(round_, []), booked - settled)
         check_round(line)
-        check_rollups(self.s, self.acts, [*self.rounds, line])
+        check_rollups(self.s, mine, [line], self.booked, self.settled)
+        self.booked, self.settled = booked, settled
         self.rounds.append(line)
         if read.explorer is not None:
             self.run["explorer"]["rounds"][str(read.chain_round)] = read.explorer
@@ -233,13 +254,19 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
     """The record's outcome: RECONCILED, or the first of the four failures
     found, in round order (formats/README.md)."""
     live = run["way"] == "live"
+    by_round = by_round_of(acts)
+    left: dict[tuple[str, str], int] = {}
     for i, line in enumerate(rounds):
         r = i + 1
         if line["round"] != r:
             return outcome(INCOMPLETE, r, f"the record has no line for round {r}")
-        for (app, node), left in balance([a for a in acts if a["round"] <= r], rounds[:r]).items():
-            if left < 0:
-                return outcome(SETTLED_OVER_BOOKED, r, f"{app} settled {-left} micro-USDC more on {node} than it booked")
+        # booked less settled to date, by app and node: the acts to this round, the lines to this one
+        mine = by_round.get(r, []) + ([x for rr, xs in by_round.items() if rr < 1 for x in xs] if r == 1 else [])
+        for key, v in balance(mine, [line]).items():
+            left[key] = left.get(key, 0) + v
+        for (app, node), v in left.items():
+            if v < 0:
+                return outcome(SETTLED_OVER_BOOKED, r, f"{app} settled {-v} micro-USDC more on {node} than it booked")
         fees = {n: o["fees"] for n, o in line["orchestrators"].items()}
         stake = {n: int(o["stake_wei"]) for n, o in line["orchestrators"].items()}
         calc = figures.round_figures(line["chain_round"], fees, stake)

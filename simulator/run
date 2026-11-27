@@ -2,6 +2,7 @@
 """Run a scenario on a fresh local testnet, or reconcile a kept run again.
 
     simulator/run <scenario.toml>
+    simulator/run <scenario.toml> --fast
     simulator/run --reconcile <run folder>
 
 A run reads the file (refusing it before anything starts), fetches and
@@ -11,6 +12,8 @@ each, every app decides from what it sees and the world does its acts;
 then the drain, until every app's settled equals its booked on every node
 or two more rounds have ended. It leaves .cache/simulator/runs/<name>-<UTC
 time>/ (formats/README.md), whose run.json ends with the outcome.
+--fast runs the same file and the same decisions with no chain, as a loop
+over the calculator (fast.py), in seconds, and leaves the same record.
 --reconcile reads a kept folder and gives its outcome again; the reader refuses
 a record whose round lines' own sums differ from what they are summed from.
 
@@ -33,9 +36,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import play  # noqa: E402
 import record  # noqa: E402
 import scenario  # noqa: E402
-import strategies  # noqa: E402
 import upstream  # noqa: E402
 
 RUNS = upstream.CACHE / "runs"
@@ -66,6 +69,49 @@ def lp2_core() -> str:
     dirty = subprocess.run(["git", "-C", str(upstream.ROOT), "status", "--porcelain", "--untracked-files=no"],
                            capture_output=True, text=True).stdout.strip()
     return head.stdout.strip() + ("-dirty" if dirty else "") if head.returncode == 0 else "unknown"
+
+
+def fast(path: Path, s: scenario.Scenario) -> int:
+    import fast as world_module
+    import figures
+
+    started = time.gmtime()
+    folder = RUNS / f"{s.name}-{time.strftime('%Y%m%dT%H%M%SZ', started)}"
+    run = {"name": s.name, "way": "fast", "seed": s.seed, "rounds": s.rounds,
+           "first_chain_round": world_module.FIRST_CHAIN_ROUND,
+           "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", started), "pins": {"lp2_core": lp2_core()},
+           "rulebook": figures.RULEBOOK, "deployment": None,
+           "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
+                                      "advertised_micro_usdc": {x.capability: x.advertised_micro_usdc for x in o.offers}}
+                             for o in s.orchestrators},
+           "strategies": {**{a.name: a.route for a in s.apps}, **{d.name: d.strategy for d in s.delegators}},
+           "stand_ins": list(world_module.STAND_INS), "changed_parameters": [], "accounts": {},
+           "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
+           "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
+    try:
+        world = world_module.FastWorld(s)
+    except world_module.FastWorldError as error:
+        say(f"refused: {error}")
+        return 1
+    rec = record.Record(folder, s, path.read_text(), run)
+    held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
+    say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, fast")
+    say(f"  the record: {folder}")
+    began = time.monotonic()
+    r = 0
+    try:
+        r = 1  # from here an early stop names the round it stopped in
+        play.play(s, world, rec, say)
+        run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
+    except KeyboardInterrupt:
+        run["outcome"] = record.outcome(record.INCOMPLETE, len(rec.rounds) + 1 if r else None, "the run was stopped")
+    except (world_module.FastWorldError, play.NoDoor, record.RecordError) as error:
+        run["outcome"] = record.outcome(record.INCOMPLETE, len(rec.rounds) + 1 if r else None, str(error))
+    finally:
+        rec.write_run()
+    seconds = time.monotonic() - began
+    say(f"  {len(rec.rounds)} round(s) in {seconds:.1f} s, {len(rec.rounds) / max(seconds, 1e-9):,.1f} a second")
+    return show(run["outcome"])
 
 
 def live(path: Path, s: scenario.Scenario) -> int:
@@ -99,26 +145,8 @@ def live(path: Path, s: scenario.Scenario) -> int:
     try:
         run.update({k: v for k, v in world.start().items() if k in run})
         rec.write_run()
-        for r in range(1, s.rounds + 1):
-            for app in s.apps:
-                view = world.view(app.name)
-                for act in strategies.decide(app, view, lambda purpose, a=app: s.draw(a.name, r, purpose)):
-                    done = world.apply(act)
-                    rec.act(record.job_line(r, act, done["outcome"], done["code"], done["booked_micro_usdc"]))
-            for d in s.delegators:
-                acts = strategies.delegate(d, world.view(d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
-                if acts:
-                    raise world_module.c.Failed(f"{d.name} acts {acts[0]!r}: the live world has no door for it yet")
-            line = rec.round(r, world.end_round())
-            say(f"  round {r} (chain round {line['chain_round']}): {sum(1 for a in rec.acts if a['round'] == r)} job(s),"
-                f" fees settled {line['fees_micro_usdc']:,} micro-USDC, carried {line['carried_micro_usdc']:,}")
-        drained = 0
-        while rec.unsettled() and drained < record.DRAIN_ROUNDS:
-            drained += 1
-            r = s.rounds + drained
-            line = rec.round(r, world.end_round())
-            say(f"  drain, round {r} (chain round {line['chain_round']}): fees settled {line['fees_micro_usdc']:,},"
-                f" carried {line['carried_micro_usdc']:,}")
+        r = 1  # from here an early stop names the round it stopped in
+        play.play(s, world, rec, say)
         totals = world.chain_totals()
         count = sum(n for n, _ in totals["by_payer_node"].values())
         say(f"  the chain shows {count} FeeSettled, {sum(v for _, v in totals['by_payer_node'].values()):,} micro-USDC:")
@@ -130,10 +158,10 @@ def live(path: Path, s: scenario.Scenario) -> int:
         say("  the explorer names " + ", ".join(f"{n} as {v!r}" for n, v in named.items()))
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
     except KeyboardInterrupt:
-        run["outcome"] = record.outcome(record.INCOMPLETE, r or None, "the run was stopped")
+        run["outcome"] = record.outcome(record.INCOMPLETE, len(rec.rounds) + 1 if r else None, "the run was stopped")
     except (world_module.c.Failed, world_module.c.NotRun, upstream.NotReady, scenario.ScenarioError,
-            record.RecordError) as error:
-        run["outcome"] = record.outcome(record.INCOMPLETE, r or None, str(error))
+            record.RecordError, play.NoDoor) as error:
+        run["outcome"] = record.outcome(record.INCOMPLETE, len(rec.rounds) + 1 if r else None, str(error))
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         world.close()
@@ -144,8 +172,11 @@ def live(path: Path, s: scenario.Scenario) -> int:
 def main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[0] == "--reconcile":
         return reconcile_again(argv[1])
+    way = live
+    if "--fast" in argv:
+        argv, way = [a for a in argv if a != "--fast"], fast
     if len(argv) != 1 or argv[0].startswith("-"):
-        say(__doc__.strip().splitlines()[2].strip() + "\n" + __doc__.strip().splitlines()[3].strip())
+        say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:5]))
         return 2
     path = Path(argv[0]).resolve()
     try:
@@ -153,7 +184,7 @@ def main(argv: list[str]) -> int:
     except scenario.ScenarioError as error:
         say(f"refused: {error}")
         return 1
-    if os.environ.get(INSIDE) != "1":
+    if way is live and os.environ.get(INSIDE) != "1":
         try:
             python, env = upstream.prepare()
         except upstream.NotReady as error:
@@ -164,7 +195,7 @@ def main(argv: list[str]) -> int:
     def stopped(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stopped)
-    return live(path, s)
+    return way(path, s)
 
 
 if __name__ == "__main__":
