@@ -1,0 +1,13 @@
+# An owner is a name: not empty, with no /.
+name = "owners"
+seed = 31
+rounds = 3
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+owner = "mallory/node"
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]

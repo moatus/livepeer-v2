@@ -716,6 +716,121 @@ def check_sums(s: scenario.Scenario) -> None:
             (folder / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
 
 
+# --- owners: formats/owners.toml ------------------------------------------------
+
+def check_owners(_: scenario.Scenario) -> None:
+    """owners.toml reads with its owner and new strategies; no participant's
+    view holds an owner; taking every owner out changes nothing the run does;
+    the report adds each owner's accounts together, as the calculator's
+    ledger gives them, and a changed digit fails; each new strategy decides
+    as formats/README.md says."""
+    text = (FORMATS / "owners.toml").read_text()
+    s = scenario.parse(text)
+    expect("owners.toml's owners", [(x.name, x.owner) for x in (*s.orchestrators, *s.apps, *s.delegators) if x.owner],
+           [("mallory-node", "mallory"), ("mallory-app", "mallory"), ("mallory-holder", "mallory")])
+    expect("owners.toml's strategies", ([o.strategy for o in s.orchestrators], s.orchestrators[0].flip_rounds,
+                                        {d.strategy for d in s.delegators}, s.delegators[-1].yield_rounds),
+           (["flip_terms", "set_terms", "claim_after_clean_round"], 2, {"hold", "follow_yield"}, 2))
+    expect("set_terms' options", (s.orchestrators[1].reward_cut_millionths, s.orchestrators[1].fee_kept_millionths),
+           (200000, 500000))
+    # An owner no participant's name holds, so that finding it in a view means it is there.
+    marked = text.replace('owner = "mallory"', 'owner = "unseen-owner-mark"')
+    bare = re.sub(r'^owner = "mallory"\n', "", text, flags=re.M)
+    views: list[str] = []
+    seen, kept = play.seen, {k: getattr(strategies, k) for k in ("decide", "operate", "delegate", "validate")}
+
+    def watched(world_, rec, name):
+        view = seen(world_, rec, name)
+        views.append(repr(view))
+        return view
+
+    def deciding(k):  # every argument a strategy decides from: its entry, the scenario, the view
+        def call(*args):
+            views.append(repr(args[:-1]))
+            return kept[k](*args)
+        return call
+    with tempfile.TemporaryDirectory() as tmp:
+        play.seen = watched
+        for k in kept:
+            setattr(strategies, k, deciding(k))
+        try:
+            acts, rounds, done = fast_run(scenario.parse(marked), marked, Path(tmp))
+        finally:
+            play.seen = seen
+            for k, v in kept.items():
+                setattr(strategies, k, v)
+        acts0, rounds0, _ = fast_run(scenario.parse(bare), bare, Path(tmp))
+        expect("owners.toml the fast way", done["code"], record.RECONCILED)
+        expect("what each participant decides from was watched, and none of it holds an owner",
+               (len(views) > 30, sum("unseen-owner-mark" in v for v in views)), (True, 0))
+        expect("a run without its owners does the same", (acts0, rounds0), (acts, rounds))
+        folder = Path(tmp) / "run-0"
+        page = report.write(folder).read_text()
+        f = report.embedded(page)
+        o = f["owners"]["owners"]
+        every = f["owners"]["accounts"]
+        expect("the owner's accounts added together", (o[0]["accounts"], o[0]["usdc_paid"], o[0]["usdc_to_own_nodes"],
+                                                       o[0]["usdc_network"], o[0]["usdc_kept"], o[0]["usdc_net"]),
+               (["mallory-node", "mallory-app", "mallory-holder"], 2000000, 2000000, 1000000, 1000000, -1000000))
+        minted = sum(int(a["minted_wei"]) for a in acts if a["act"] == "claim" and a["outcome"] == "succeeded")
+        held = sum(int(x.get("lpt_wei", 0)) for x in every.values())
+        expect("every LPT claimed is some account's, but the dust of holders' floors (R-24)",
+               (minted > 0, 0 <= minted - held < 100), (True, True))
+        expect("every node's half is kept or a holder's fee part",
+               sum(x.get("usdc_kept", 0) + x.get("usdc_fee_parts", 0) for x in every.values()),
+               sum(line["orchestrators"][n]["kept"] for line in rounds for n in line["orchestrators"]))
+        shown = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page))
+        expect("the page says what the owner paid and received",
+               ("unseen-owner-mark holds mallory-node, mallory-app and mallory-holder. Its apps paid 2.00 USDC in fees, 2.00 of it to"
+                " its own nodes and 1.00 of it to the network" in shown, report.verify(folder, page)), (True, []))
+        f["owners"]["owners"][0]["usdc_net"] += 1
+        changed = page.replace(json.dumps(report.embedded(page), sort_keys=True), json.dumps(f, sort_keys=True))
+        expect("a report whose owner's figure differs from its record", bool(report.verify(folder, changed)), True)
+    # Each new strategy, on views made by hand.
+    node = lambda **k: world.NodeView({"caption": world.OfferView(250000, 4)}, **k)  # noqa: E731
+    flip = scenario.Orchestrator("atlas", 1000, 250000, (), "flip_terms", flip_rounds=2)
+    acts_at = lambda r, cut, kept: [(a.act, a.args) for a in strategies.flip_terms(  # noqa: E731
+        flip, world.View(r, {"atlas": node(cut_millionths=cut, fee_share_millionths=kept)}), None)]
+    expect("flip_terms gives all, then keeps all, in turns of flip_rounds",
+           (acts_at(1, 0, 10**6), acts_at(2, 0, 0), acts_at(3, 0, 0), acts_at(5, 10**6, 10**6)),
+           ([("set-fee-share", {"node": "atlas", "kept_millionths": 0})], [],
+            [("set-fee-share", {"node": "atlas", "kept_millionths": 10**6}), ("set-cut", {"node": "atlas", "cut_millionths": 10**6})],
+            [("set-fee-share", {"node": "atlas", "kept_millionths": 0}), ("set-cut", {"node": "atlas", "cut_millionths": 0})]))
+    held = scenario.Orchestrator("atlas", 1000, 250000, (), "set_terms", reward_cut_millionths=200000,
+                                 fee_kept_millionths=500000)
+    expect("set_terms sets what differs, once",
+           ([(a.act, a.args) for a in strategies.set_terms(held, world.View(1, {"atlas": node()}), None)],
+            strategies.set_terms(held, world.View(2, {"atlas": node(cut_millionths=200000, fee_share_millionths=500000)}), None)),
+           ([("set-fee-share", {"node": "atlas", "kept_millionths": 500000}), ("set-cut", {"node": "atlas", "cut_millionths": 200000})],
+            []))
+    holder = scenario.Delegator("h", 200, "follow_yield", "a", yield_rounds=2)
+    lpt = scenario.LPT_WEI
+
+    def moved(a: dict, b: dict) -> list:
+        nodes = {"a": node(stake_wei=1000 * lpt, stake_due_wei=1000 * lpt, **a),
+                 "b": node(stake_wei=1000 * lpt, stake_due_wei=1000 * lpt, **b)}
+        view = world.View(3, nodes, {"bonds_wei": {"a": 200 * lpt}})
+        return [(x.act, x.args["to"], x.args["amount_wei"] // lpt) for x in strategies.follow_yield(holder, view, None)]
+    even = {"fees_by_round_micro_usdc": (500000, 500000), "scores_by_round_millionths": (10**6, 10**6)}
+    expect("follow_yield: equal fees and scores move nothing; a zero score, or a cut that keeps all, moves the holder's share",
+           (moved(even, even), moved({**even, "scores_by_round_millionths": (0, 0)}, even),
+            moved({**even, "cut_millionths": 10**6}, even), moved({**even, "scores_by_round_millionths": (10**6, 0)}, even)),
+           ([], [("transfer", "b", 200)], [("transfer", "b", 200)], [("transfer", "b", 66)]))
+    plain = scenario.Delegator("h", 200, "follow_fees", "a", fee_rounds=2)
+    nodes = {"a": node(stake_wei=1000 * lpt, stake_due_wei=1000 * lpt, fees_by_round_micro_usdc=(500000, 250000),
+                       scores_by_round_millionths=(10**6, 10**6)),
+             "b": node(stake_wei=500 * lpt, stake_due_wei=500 * lpt, fees_by_round_micro_usdc=(750000, 1000000),
+                       scores_by_round_millionths=(10**6, 10**6))}
+    view = world.View(3, nodes, {"bonds_wei": {"a": 200 * lpt}})
+    expect("follow_yield at full scores and no cut moves as follow_fees does",
+           strategies.follow_yield(holder, view, None), [dataclasses.replace(x) for x in strategies.follow_fees(plain, view, None)])
+    clean = scenario.Orchestrator("m", 1000, 250000, (), "claim_after_clean_round")
+    claims = lambda sent, failed: [a.args["earned_round"] for a in strategies.claim_after_clean_round(  # noqa: E731
+        clean, world.View(4, {"m": node(claimable_rounds=(9, 10), jobs_sent_by_round=sent, jobs_failed_by_round=failed)}), None)]
+    expect("claim_after_clean_round claims every round due only after a round with jobs and none failed",
+           (claims((3, 4), (1, 0)), claims((3, 4), (0, 1)), claims((3, 0), (0, 0)), claims((), ())), ([9, 10], [], [], []))
+
+
 def fast_run(s: scenario.Scenario, text: str, into: Path, w: fast.FastWorld | None = None
              ) -> tuple[list[dict], list[dict], dict]:
     """The file run the fast way, as `run --fast` runs it, in world `w` when
@@ -2604,7 +2719,8 @@ def main() -> int:
                        ("faults: compare and the page", check_fault_compare),
                        ("faults: the page's upper bound", check_fault_upper_bound),
                        ("faults: a lost ticket and a node-cut change", check_fault_cut),
-                       ("faults: the live stop, start and cohorts", check_fault_live)):
+                       ("faults: the live stop, start and cohorts", check_fault_live),
+                       ("owners, and the strategies of attack profiles", check_owners)):
         before = len(FAILURES)
         print(f"{name}")
         try:

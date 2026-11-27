@@ -29,11 +29,14 @@ import scenario
 import strategies
 
 QUIET_AFTER = 20  # a longer run prints every tenth of its rounds
+SCORES: list = [None, 0, {}]  # the record's round lines, how many there were, and the scores by node read from them
 
 
 def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
     """The file's rounds, then the drain, in any world: in each round every
-    app decides from what it sees and the world does its acts. The last round played."""
+    app decides from what it sees and the world does its acts. The last round played.
+    Every participant decides from the file without its owners."""
+    s = scenario.unowned(s)
     r = 0
     for r in range(1, s.rounds + 1):
         # A node entering in this round starts, registers, bonds its own stake
@@ -64,12 +67,12 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         # The validators first: each opts in once its node's own bond counts,
         # and votes while a member, so every claim of the round reads the round's votes.
         do(world, rec, r, {o.name: ([strategies.opt_in(o)] if r == strategies.opt_in_round(o) else [])
-                           + strategies.validate(s, o, world.view(o.name), lambda purpose, n=o.name: s.draw(n, r, purpose))
+                           + strategies.validate(s, o, seen(world, rec, o.name), lambda purpose, n=o.name: s.draw(n, r, purpose))
                            for o in s.orchestrators if o.validator and o.enter_round <= r})
         decided = {o.name: [] if s.down(o.name, r) else
                    strategies.operate(o, operator_view(o, world, rec, r), lambda purpose, n=o.name: s.draw(n, r, purpose))
                    for o in s.orchestrators if o.enter_round <= r}
-        decided.update({d.name: strategies.delegate(d, world.view(d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
+        decided.update({d.name: strategies.delegate(d, seen(world, rec, d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
                         for d in s.delegators})
         do(world, rec, r, decided)
         for a in s.announced(r):
@@ -102,9 +105,23 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
 def jobs_of(app: scenario.App, world, rec: record.Record, s: scenario.Scenario, r: int) -> list:
     """An app's jobs for round r, from what it sees and, in `me`, its own
     record of where it last paid for each capability."""
-    view = world.view(app.name)
+    view = seen(world, rec, app.name)
     view = dataclasses.replace(view, me={**view.me, "last_paid": dict(rec.last_paid.get(app.name, {}))})
     return strategies.decide(app, view, lambda purpose: s.draw(app.name, r, purpose))
+
+
+def seen(world, rec: record.Record, name: str):
+    """What a participant sees at the round's start: the world's view, each
+    node with its score in each ended round of the run, oldest first, as the
+    record read it at the round's end (10^6 in a file without validators).
+    Both ways take it from the record, so they show the same."""
+    view = world.view(name)
+    if SCORES[0] is not rec.rounds or SCORES[1] != len(rec.rounds):  # read once a round
+        SCORES[:] = [rec.rounds, len(rec.rounds), {n: tuple(line["orchestrators"][n].get("score", scenario.MILLION) for line in rec.rounds)
+                           for n in (rec.rounds[0]["orchestrators"] if rec.rounds else ())}]
+    scores = {n: SCORES[2].get(n, ()) for n in view.nodes}
+    return dataclasses.replace(view, nodes={n: dataclasses.replace(v, scores_by_round_millionths=scores[n])
+                                            for n, v in view.nodes.items()})
 
 
 def market(s: scenario.Scenario, world, rec: record.Record, r: int | None) -> None:
@@ -123,7 +140,7 @@ def operator_view(o: scenario.Orchestrator, world, rec: record.Record, r: int):
     entry per file round from the one it entered in to this one, oldest first:
     its jobs served and booked by capability, its cost (the round line's, and
     for this round its jobs served at the file's cost) and its switches."""
-    view = world.view(o.name)
+    view = seen(world, rec, o.name)
     costs = {x.capability: x.cost_micro_usdc for x in o.offers + o.may_offer}
     lines = {line["round"]: line for line in rec.rounds}
     own = []

@@ -33,7 +33,8 @@ DEPLOYMENT = "full-local.json"  # the deployment a live run pins, in deployments
 # Each strategy's options: keys of its entry that no other strategy takes, each required.
 OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",),
            "switch_capability": ("patience_rounds",), "draw_stake": ("step_millionths",),
-           "leave_when_unpaid": ("unpaid_rounds", "least_fees_micro_usdc")}
+           "leave_when_unpaid": ("unpaid_rounds", "least_fees_micro_usdc"), "follow_yield": ("yield_rounds",),
+           "flip_terms": ("flip_rounds",), "set_terms": ("reward_cut_millionths", "fee_kept_millionths")}
 # Each validator strategy's options, the same way: required ones, then optional ones.
 VALIDATOR_OPTIONS = {"late": (("late_rounds",), ()), "colluding": ((), ("validator_group",))}
 
@@ -98,6 +99,10 @@ class Orchestrator:
     late_rounds: int = 0  # late: the rounds its votes trail honest's by
     validator_group: str = ""  # colluding: the group it votes with
     fail_millionths: int = 0  # the share of the jobs sent to it that fail, drawn per job
+    flip_rounds: int = 0  # flip_terms' option
+    reward_cut_millionths: int = 0  # set_terms' options: the reward cut and fee share it holds
+    fee_kept_millionths: int = 0
+    owner: str | None = None  # the actor whose accounts it is among, for the report only; in no view
 
     def terms(self, capability: str) -> Offer | None:
         """Its terms for a capability: of its offers, else of may_offer."""
@@ -114,6 +119,7 @@ class App:
     demand_from: tuple[tuple[int, dict[str, int]], ...] = ()  # (round, base from that round on), rounds ascending
     send: str = ONE_AFTER_ANOTHER  # how a round's jobs go: one after another, or all at once
     first_route: str | None = None  # stay_with_last: the route of a job with no last choice to stay with
+    owner: str | None = None  # the actor whose accounts it is among, for the report only; in no view
 
     def demand_at(self, round_: int) -> dict[str, int]:
         """The base demand in force in the file's round: `demand`, or the
@@ -133,6 +139,8 @@ class Delegator:
     start_on: str
     chance_millionths: int = 0  # wander's chance of moving, a round
     fee_rounds: int = 0  # follow_fees: the ended rounds whose fees it sums
+    yield_rounds: int = 0  # follow_yield: the ended rounds whose paid fees it sums
+    owner: str | None = None  # the actor whose accounts it is among, for the report only; in no view
 
 
 @dataclass(frozen=True)
@@ -281,10 +289,11 @@ CAPABILITY = {"runner": str, "hold_ms": int}
 ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int, "strategy": str,
                 "may_offer": list, "enter_round": int, "switch_cost_micro_usdc": int, "patience_rounds": int,
                 "step_millionths": int, "unpaid_rounds": int, "least_fees_micro_usdc": int,
-                "validator": str, "late_rounds": int, "validator_group": str, "fail_millionths": int}
+                "validator": str, "late_rounds": int, "validator_group": str, "fail_millionths": int,
+                "flip_rounds": int, "reward_cut_millionths": int, "fee_kept_millionths": int, "owner": str}
 OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micro_usdc": int}
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
-       "demand_from": list, "send": str, "first_route": str}
+       "demand_from": list, "send": str, "first_route": str, "owner": str}
 # The keys a counted entry may give as a list, one item per member: the
 # orchestrator's own and each offer's. Every other key is one value for all members.
 LISTED = ("self_stake_lpt", "ticket_face_micro_usdc")
@@ -310,15 +319,16 @@ NOTICE_ROUNDS = 7  # a change announced in round r counts from r + 7 (R-25)
 GROUP_NUMBERS = {"fee": 1, "emission": 2, "reward-delay": 4, "set-size": 5, "unbonding": 7}
 UINT112 = 2**112 - 1  # the pool's reserves are v2's 112-bit numbers
 DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str, "chance_millionths": int,
-             "fee_rounds": int}
+             "fee_rounds": int, "yield_rounds": int, "owner": str}
 OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from", "strategy", "chance_millionths",
             "fee_rounds", "hold_ms", "send", "first_route", "buys", "may_offer", "enter_round",
             "switch_cost_micro_usdc", "patience_rounds", "step_millionths", "unpaid_rounds", "least_fees_micro_usdc",
-            "validator", "late_rounds", "validator_group", "fail_millionths"}
+            "validator", "late_rounds", "validator_group", "fail_millionths", "yield_rounds", "flip_rounds", "owner",
+            "reward_cut_millionths", "fee_kept_millionths"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
 POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds", "pool_usdc_micro_usdc", "pool_lpt",
             "usdc_in_micro_usdc", "lpt_in", "add_usdc_micro_usdc", "add_lpt", "enter_round", "patience_rounds",
-            "step_millionths", "unpaid_rounds", "late_rounds"}
+            "step_millionths", "unpaid_rounds", "late_rounds", "yield_rounds", "flip_rounds"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -394,7 +404,9 @@ def parse(text: str) -> Scenario:
                                           raw.get("step_millionths", 0), raw.get("unpaid_rounds", 0),
                                           raw.get("least_fees_micro_usdc", 0), validator,
                                           raw.get("late_rounds", 0), raw.get("validator_group", ""),
-                                          raw.get("fail_millionths", 0)))
+                                          raw.get("fail_millionths", 0), raw.get("flip_rounds", 0),
+                                          raw.get("reward_cut_millionths", 0), raw.get("fee_kept_millionths", 0),
+                                          owner(raw, name)))
         if orchestrators[-1].enter_round > 1 and not orchestrators[-1].self_stake_lpt:
             raise ScenarioError(SCENARIO_UNREADABLE, name, "a node that enters later bonds its own stake: self_stake_lpt"
                                 " is at least one")
@@ -427,7 +439,7 @@ def parse(text: str) -> Scenario:
             demand(step["demand"], capabilities, name, f"demand_from round {step['round']}")
             steps.append((step["round"], dict(step["demand"])))
         apps.append(App(name, raw["budget_micro_usdc"], raw["route"], dict(raw["demand"]), vary, tuple(steps), send,
-                        raw.get("first_route")))
+                        raw.get("first_route"), owner(raw, name)))
 
     nodes = [o.name for o in orchestrators]
     if apps and not any(o.enter_round == 1 for o in orchestrators):
@@ -450,7 +462,8 @@ def parse(text: str) -> Scenario:
         on = counted.get(raw["start_on"], [raw["start_on"]])
         for i, name in enumerate(expanded):
             delegators.append(Delegator(claim(name), raw["lpt"], raw["strategy"], on[i % len(on)],
-                                        raw.get("chance_millionths", 0), raw.get("fee_rounds", 0)))
+                                        raw.get("chance_millionths", 0), raw.get("fee_rounds", 0),
+                                        raw.get("yield_rounds", 0), owner(raw, name)))
 
     pool = buyback(top["buyback"]) if "buyback" in top else None
     traders = []
@@ -617,6 +630,26 @@ def calendar(raw: list[dict], changed: dict[str, int], rounds: int) -> tuple[Ann
     return tuple(out)
 
 
+def unowned(s: Scenario) -> Scenario:
+    """The scenario as its participants decide from it: every owner taken out,
+    so no strategy can read one, its own or another's."""
+    import dataclasses
+    return dataclasses.replace(s, **{k: tuple(dataclasses.replace(x, owner=None) for x in getattr(s, k))
+                                     for k in ("orchestrators", "apps", "delegators")})
+
+
+def owner(raw: dict, name: str) -> str | None:
+    """An entry's `owner`: a name, as a participant's is (not empty, no /),
+    that ties one actor's accounts together for the report. It is in no
+    participant's view and changes nothing a run does. Every member of a
+    counted entry has its entry's owner."""
+    if "owner" not in raw:
+        return None
+    if not raw["owner"] or "/" in raw["owner"]:
+        raise ScenarioError(SCENARIO_UNREADABLE, name, "an owner is a name: not empty, with no /")
+    return raw["owner"]
+
+
 def numbered(name: str, count: int) -> list[str]:
     """A counted entry's members: <name>-01 to <name>-<count>, as wide as count's digits, at least two."""
     width = max(2, len(str(count)))
@@ -716,7 +749,7 @@ def options(raw: dict, strategy: str) -> None:
             raise ScenarioError(UNKNOWN_FIELD, raw["name"], f"{option} is not an option of {strategy}")
         if option in takes and option not in raw:
             raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{strategy} needs {option}")
-    for option in ("chance_millionths", "step_millionths"):
+    for option in ("chance_millionths", "step_millionths", "reward_cut_millionths", "fee_kept_millionths"):
         if raw.get(option, 0) > MILLION:
             raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{option} is at most 1000000")
 

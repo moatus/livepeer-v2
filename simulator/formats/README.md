@@ -34,6 +34,7 @@ never renamed.
 | `operators.toml` | A scenario file whose orchestrators act: a later entry, `may_offer`, a switch cost, and every orchestrator strategy that acts, with demand moving from caption to dub at round 2 |
 | `operator-acts.jsonl` | Lines of `acts.jsonl` for every act of an orchestrator on its entry, terms and offers: `operators.toml`'s own, the fast way, then each refusal |
 | `market-calendar-faults.toml` | `market-calendar.toml`'s market and a node cut announced in round 2 that counts from round 9, with two nodes, and atlas down in rounds 5 and 6 and back in round 7 |
+| `owners.toml` | A scenario whose actor holds an app, the node it pays and a holder on that node, tied together by `owner`, with `set_terms`, `flip_terms`, `claim_after_clean_round` and `follow_yield`: every key and strategy of "Owners" |
 | `live-buyback/` | A live run of `../two-apps.toml` with `[buyback]` added, as its run folder: after the drain, the test pool seeded at the file's price and one buy that burned what it bought, read from the chain |
 
 Whole numbers only: micro-USDC, whole LPT, millionths; wei as decimal
@@ -314,7 +315,10 @@ each ended round of the run, oldest first; `stake_due_wei`, its stake once every
 move made so far has counted (transfers arrived, bonds and unbonds
 counting); `claimable_rounds`, the earning chain rounds it may claim now
 (fees and stake above zero, in R-12's window under the reward delay in
-force for the round, not claimed); and `claimed_rounds`. A delegator's
+force for the round, not claimed); `claimed_rounds`; and
+`scores_by_round_millionths`, its score in each ended round of the run,
+oldest first, as the record read it at the round's end (10^6 in a file
+without validators), which both ways take from the record. A delegator's
 `me` holds `bonds_wei`, its bond staying at each node, and `parts_due`,
 each node's claimed rounds whose part is above zero and not withdrawn.
 Every participant sees the same view in the same round, read once.
@@ -440,6 +444,22 @@ no other (`UNKNOWN_FIELD` on another, `SCENARIO_UNREADABLE` missing):
   not below 0, each only when above 0; when f < s more stake earns it
   nothing, so it keeps more, setting its reward cut `step_millionths`
   higher, to at most 10^6, when below it. The fee share first.
+- `set_terms`, options `reward_cut_millionths` and `fee_kept_millionths`
+  (each 0 to 10^6): holds those terms, setting its reward cut and its fee
+  share, the fee share first, each when the one as it stands differs, so in
+  its first round, counting from the next (R-24).
+- `flip_terms`, option `flip_rounds` (1 or more): in turns of `flip_rounds`
+  file rounds it gives its holders everything, then keeps everything: in
+  rounds 1 to `flip_rounds` its reward cut and fee share are 0, in the
+  next `flip_rounds` both are 10^6, and so on. In each round it sets each
+  whose value as it stands differs, the fee share first; each counts from
+  the next round (R-24). With `flip_rounds` at least `rounds` it never
+  keeps: the terms it first offered, held.
+- `claim_after_clean_round`, no options: claims as `claim_due` does, but
+  only in a round whose last ended round sent its node at least one job
+  and saw none fail (`jobs_sent_by_round`, `jobs_failed_by_round`), where
+  an `honest` validator votes 10^6; otherwise nothing. A round it never
+  gets to claim within its window is never minted.
 - `leave_when_unpaid`, options `unpaid_rounds` (1 or more) and
   `least_fees_micro_usdc`: when it has offers and in each of its last
   `unpaid_rounds` own rounds, the current one included, what the apps
@@ -484,6 +504,27 @@ A delegator's `strategy` is one of:
   it transfers its whole bond staying at the node where it has most (of
   equal bonds the name first in byte order) to one of the other nodes: of
   them in byte order, the one at draw `wander/to` mod their number.
+
+- `follow_yield`, option `yield_rounds` (1 or more): `follow_fees`, with each
+  node's fees weighed as its holders would be paid for them: over the last
+  `yield_rounds` ended rounds (all there are, when fewer), each round's
+  fees times its score of that round (`scores_by_round_millionths`),
+  summed, times 10^6 less its reward cut as it stands. The targets, gaps,
+  transfers and `withdraw-parts` are `follow_fees`' with those weights in
+  place of fees. So stake leaves a node scored down or keeping its whole
+  reward. At every score 10^6 and every cut 0 it moves as `follow_fees`
+  does. It reads no fee share: what a holder gets in USDC is not weighed
+  against LPT.
+
+**Owners.** An entry of `[[orchestrators]]`, `[[apps]]` or `[[delegators]]`
+may give `owner`, a name (not empty, holding no `/`, else
+`SCENARIO_UNREADABLE`): the actor whose accounts it is among. Every member
+of a counted entry has its entry's owner. It ties accounts together for
+the report and for nothing else: it is in no participant's view, and the
+participants decide from the file with every owner taken out, so no
+strategy can read one, its own or another's. A file run with its owners
+and without them gives the same record but `scenario.toml`. It adds no
+field to the record: the report reads it from `scenario.toml`.
 
 **Validators.** A validator is a role of an orchestrator entry, named by
 its key `validator`, apart from its `strategy`, which still decides its
@@ -762,7 +803,15 @@ this limit. A strategy that changes a price during a run is not covered.
 | `INCOMPLETE` | The run stopped early, a live record of a file with validators has no `voted`, a round line lacks the validator section its file records or holds one its file does not, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a fault did not happen as written (live: a node never stopped and started again, still listed after the wait, or a keeper round shorter than 50 + `late_blocks` blocks), a job was sent to a down node, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
 **The report.** A run leaves `report.html` in its folder (`../report.py`
-says what it shows); it adds no field to the record. A delegator's
+says what it shows); it adds no field to the record. In a file with
+owners it gives each owner's accounts together, USDC and LPT apart: what
+its apps paid, to its own nodes and to the network (R-03's split of each
+ticket at the node cut in force where it was redeemed); what its nodes'
+payouts kept of their half after their fee share and its holders were paid
+in fee parts (R-24); its nodes' assumed `cost`; and its LPT, reward cuts and
+holders' parts of node rewards and of validator pay (R-14), as though
+withdrawn when the run ends, from the calculator's ledger replaying the
+record with each claim at the score it read. A delegator's
 **yield** is its LPT reward over
 the run divided by its average bonded stake, sampled at the start of each
 of the file's rounds the record holds, the drain left out: a return in

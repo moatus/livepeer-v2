@@ -1,0 +1,64 @@
+# A scenario whose actor holds several accounts, tied together by `owner`:
+# an app that pays its own node, that node, and a holder on it. Every key
+# and strategy "Owners" adds. No participant sees an owner.
+name = "owners"
+seed = 31
+rounds = 4
+
+[deployment]
+reward_delay_rounds = 1
+unbonding_period_rounds = 2
+
+[capabilities]
+caption = { runner = "hello-world" }
+own     = { runner = "hello-world" }          # offered by the owner's node alone
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+strategy = "flip_terms"
+flip_rounds = 2                               # gives all for 2 rounds, then keeps all for 2
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 1000
+strategy = "set_terms"
+reward_cut_millionths = 200000                # keeps a fifth of its reward
+fee_kept_millionths = 500000                  # and half of its USDC half
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "mallory-node"
+owner = "mallory"
+self_stake_lpt = 2000
+strategy = "claim_after_clean_round"
+offers = [{ capability = "own", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 0 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 3 }
+
+[[apps]]
+name = "mallory-app"
+owner = "mallory"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { own = 2 }
+
+[[delegators]]
+name = "mallory-holder"
+owner = "mallory"
+lpt = 500
+strategy = "hold"
+start_on = "mallory-node"
+
+[[delegators]]
+name = "holder"
+count = 3
+lpt = 200
+strategy = "follow_yield"
+yield_rounds = 2
+start_on = "atlas"

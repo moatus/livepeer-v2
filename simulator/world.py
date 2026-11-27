@@ -44,6 +44,10 @@ class NodeView:
     # to the node and how many of them did not succeed, as the apps recorded them.
     jobs_sent_by_round: tuple[int, ...] = ()
     jobs_failed_by_round: tuple[int, ...] = ()
+    # Its score in each ended round of the run, oldest first, as read at the
+    # round's end: 10^6 in a file without validators (R-11). What a claim
+    # made now would be paid at, as far as anyone can see before the round's votes.
+    scores_by_round_millionths: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

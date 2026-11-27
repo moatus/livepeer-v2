@@ -126,24 +126,8 @@ def follow_fees(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
     holder at that node to do the same, the node would lose at most its
     excess, so a crowd seeing the same view does not overshoot; stake due
     counts the moves in flight, so a move is not made twice."""
-    acts = parts(d, view)
     fees = {n: sum(v.fees_by_round_micro_usdc[-d.fee_rounds:]) for n, v in view.nodes.items()}
-    due = {n: v.stake_due_wei for n, v in view.nodes.items()}
-    total_fees, total_stake = sum(fees.values()), sum(due.values())
-    if not total_fees or not total_stake:
-        return acts
-    gap = {n: fees[n] * total_stake // total_fees - due[n] for n in view.nodes}
-    to = min(view.nodes, key=lambda n: (-gap[n], n.encode()))
-    if gap[to] <= 0:
-        return acts
-    bonds = view.me.get("bonds_wei", {})
-    for frm in by_name(bonds):
-        if frm == to or gap.get(frm, 0) >= 0 or not bonds[frm]:
-            continue
-        amount = bonds[frm] * min(-gap[frm], gap[to]) // due[frm] // scenario.LPT_WEI * scenario.LPT_WEI
-        if amount:
-            acts.append(StakeAct(d.name, "transfer", {"from": frm, "to": to, "amount_wei": amount}))
-    return acts
+    return parts(d, view) + toward(d, view, fees)
 
 
 def wander(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
@@ -166,7 +150,46 @@ def wander(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
     return acts
 
 
-STRATEGIES = {"hold": hold, "follow_fees": follow_fees, "wander": wander}
+def follow_yield(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
+    """follow_fees, with each node's fees counted as its holders would be paid
+    for them: in each of the last yield_rounds ended rounds (all there are,
+    when fewer), its fees times its score of that round, summed, times what
+    its reward cut as it stands leaves its holders (10^6 less the cut). The
+    targets, gaps and transfers are follow_fees' for those weights. So stake
+    leaves a node scored down or keeping its whole reward, and goes where a
+    staked LPT is paid most (R-08, R-11, R-24). It reads no fee share: what a
+    holder gets in USDC is not weighed against LPT."""
+    acts = parts(d, view)
+    k = d.yield_rounds
+    weight = {n: sum(f * s for f, s in zip(v.fees_by_round_micro_usdc[-k:], v.scores_by_round_millionths[-k:]))
+              * (scenario.MILLION - v.cut_millionths) for n, v in view.nodes.items()}
+    return acts + toward(d, view, weight)
+
+
+def toward(d: scenario.Delegator, view: View, weight: dict[str, int]) -> list[StakeAct]:
+    """follow_fees' moves for any weights: each node's target is floor(weight
+    x S / W), with W the weights together and S the stakes due together, and
+    its gap the target less its stake due; nothing when W or S is 0."""
+    due = {n: v.stake_due_wei for n, v in view.nodes.items()}
+    total, total_stake = sum(weight.values()), sum(due.values())
+    if not total or not total_stake:
+        return []
+    gap = {n: weight[n] * total_stake // total - due[n] for n in view.nodes}
+    to = min(view.nodes, key=lambda n: (-gap[n], n.encode()))
+    if gap[to] <= 0:
+        return []
+    acts = []
+    bonds = view.me.get("bonds_wei", {})
+    for frm in by_name(bonds):
+        if frm == to or gap.get(frm, 0) >= 0 or not bonds[frm]:
+            continue
+        amount = bonds[frm] * min(-gap[frm], gap[to]) // due[frm] // scenario.LPT_WEI * scenario.LPT_WEI
+        if amount:
+            acts.append(StakeAct(d.name, "transfer", {"from": frm, "to": to, "amount_wei": amount}))
+    return acts
+
+
+STRATEGIES = {"hold": hold, "follow_fees": follow_fees, "wander": wander, "follow_yield": follow_yield}
 
 
 def claim_due(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
@@ -297,9 +320,56 @@ def leave_when_unpaid(o: scenario.Orchestrator, view: View, draw) -> list[StakeA
     return acts
 
 
+def terms(o: scenario.Orchestrator, view: View, cut: int, kept: int) -> list[StakeAct]:
+    """The acts that bring its reward cut and fee share as they stand to
+    these, the fee share first, each only when it differs."""
+    me, acts = view.nodes[o.name], []
+    if me.fee_share_millionths != kept:
+        acts.append(StakeAct(o.name, "set-fee-share", {"node": o.name, "kept_millionths": kept}))
+    if me.cut_millionths != cut:
+        acts.append(StakeAct(o.name, "set-cut", {"node": o.name, "cut_millionths": cut}))
+    return acts
+
+
+def set_terms(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """Holds the terms the file gives it: its reward cut at
+    reward_cut_millionths and its fee share at fee_kept_millionths, each set
+    when the one as it stands differs, so in its first round, counting from
+    the next (R-24). It also claims as claim_due does."""
+    return claim_due(o, view, draw) + terms(o, view, o.reward_cut_millionths, o.fee_kept_millionths)
+
+
+def flip_terms(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """Offers its holders everything, then keeps everything, in turns of
+    flip_rounds file rounds: in rounds 1 to flip_rounds its reward cut and fee
+    share are 0, so its holders get all of its reward and all of its USDC
+    half; in the next flip_rounds both are 10^6, so it keeps all of each; and
+    so on. It sets each, in the round, when the one as it stands differs, and
+    each counts from the next round (R-24). With flip_rounds at least the
+    file's rounds it never keeps: the terms it first offered, held. It also
+    claims as claim_due does."""
+    want = 0 if (view.round - 1) // o.flip_rounds % 2 == 0 else scenario.MILLION
+    return claim_due(o, view, draw) + terms(o, view, want, want)
+
+
+def claim_after_clean_round(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """Claims when a claim is paid in full: only in a round whose last ended
+    round sent its node at least one job and saw none fail, as every
+    validator observes it (jobs_sent_by_round, jobs_failed_by_round), and
+    then every round it may claim, oldest first, as claim_due does. A claim
+    reads the score as the round's votes leave it (R-11, R-12), and an honest
+    validator votes the last ended round's share served. A round it never
+    gets to claim in its window is never minted."""
+    me = view.nodes[o.name]
+    if me.jobs_sent_by_round and me.jobs_sent_by_round[-1] and not me.jobs_failed_by_round[-1]:
+        return claim_due(o, view, draw)
+    return []
+
+
 ORCHESTRATOR_STRATEGIES = {"hold": hold, "claim_due": claim_due, "undercut": undercut,
                            "switch_capability": switch_capability, "draw_stake": draw_stake,
-                           "leave_when_unpaid": leave_when_unpaid}
+                           "leave_when_unpaid": leave_when_unpaid, "set_terms": set_terms, "flip_terms": flip_terms,
+                           "claim_after_clean_round": claim_after_clean_round}
 
 
 def delegate(delegator: scenario.Delegator, view: View, draw) -> list:

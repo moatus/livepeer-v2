@@ -27,6 +27,11 @@ event's and the Broker's balance, beside what reconciliation against the
 calculator's buyback case found, and `verify` fails a page of a buy that
 does not reconcile.
 
+In a file whose entries name an `owner`, its first lines say, for each
+owner, what its accounts paid and received together, and a table gives the
+same, USDC and LPT apart, from the record and the calculator's ledger
+replaying it.
+
 With buys on schedule, a market section shows the price by round (the
 pool's spot after each round's market step and the TWAP each buy used), the
 LPT burned against the LPT minted by round, what the trader moved the price
@@ -74,8 +79,11 @@ MILLION = scenario.MILLION
 LEDGER_ACTS = {
     "bond": "bond", "unbond": "unbond", "rebond": "rebond", "transfer": "transfer",
     "withdraw-unbonded": "withdraw_unbonded", "withdraw-parts": "withdraw_parts",
-    "withdraw-fees": "withdraw_fees", "claim": "claim",
+    "withdraw-fees": "withdraw_fees", "claim": "claim", "set-cut": "set_cut", "set-fee-share": "set_fee_share",
 }
+# Acts that move no LPT or USDC in the ledger: offers are the simulator's own, and
+# a vote or an opt-in reaches the ledger as the score its claim read.
+NO_LEDGER_STEP = ("offer", "withdraw-offer", "opt-in", "vote")
 SAYS = {
     record.RECONCILED: "every amount the apps paid is accounted for, and the rule figures match the independent calculator",
     record.BOOKED_UNSETTLED: "when the run ended, an app had booked jobs on a node that were never paid for",
@@ -163,14 +171,18 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> 
                     add(round=r, action="redeem", ticket=f"t{ticket}", payer="apps", node=n, created_round=r,
                         face_micro_usdc=int(gross))
         for a in by_round.get(line["round"], []):
-            if a["act"] == "job" or a["outcome"] != "succeeded":
+            if a["act"] in ("job", *NO_LEDGER_STEP) or a["outcome"] != "succeeded":
                 continue
             action = LEDGER_ACTS.get(a["act"])
             if action is None:
                 return [], f"the calculator's ledger has no step here for {a['act']}"
             step = {"round": r, "action": action}
             if a["act"] == "claim":
-                step.update(caller=a["who"], node=a["node"], earned_round=a["earned_round"], score=figures.SCORE)
+                step.update(caller=a["who"], node=a["node"], earned_round=a["earned_round"],
+                            score=a.get("score", figures.SCORE))
+            elif a["act"] in ("set-cut", "set-fee-share"):
+                key = "cut_millionths" if a["act"] == "set-cut" else "kept_millionths"
+                step.update(caller=a["who"], node=a["node"], **{key: a[key]})
             else:
                 step["holder"] = a["who"]
                 for key in ("node", "from", "to", "amount_wei"):
@@ -184,10 +196,10 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> 
     return steps, None
 
 
-def ledger(s: scenario.Scenario, steps: list[dict]) -> dict:
+def ledger(s: scenario.Scenario, steps: list[dict], members: dict | None = None) -> dict:
     calculate, parameters, _ = figures.changed_calculator(tuple(sorted(s.deployment.items())))
     steps = [dict(x, step=str(i)) for i, x in enumerate(steps, 1)]
-    return calculate("ledger", {"steps": steps}, parameters, {})
+    return calculate("ledger", {"steps": steps, **({"members": members} if members else {})}, parameters, {})
 
 
 def holders_lpt(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> tuple[dict | None, str | None]:
@@ -235,6 +247,99 @@ def holders_lpt(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> t
     return {h: int(every["lpt_wei"].get(h, 0)) - int(without["lpt_wei"].get(h, 0)) for h in holders}, None
 
 
+def accounts(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> tuple[dict | None, str | None]:
+    """What each participant paid and received over the run, USDC and LPT
+    kept apart, every figure a rule defines the calculator's. An app: what it
+    paid (its settlements, read), and of that what went to its own owner's
+    nodes and what to the network (R-03's split of each ticket, at the node
+    cut in force where it was redeemed). A node: its fees, what its payout
+    kept of its half after its fee share (R-03, R-24) and its assumed cost.
+    Every holder, a node's operator among them: its USDC fee parts and its
+    LPT, the reward cut to its node's payout, its parts of its nodes' claims
+    and of the validator pay of their member rounds (R-14), each as though
+    withdrawn when the run ends: the ledger replaying the record with every
+    claim, validator mint and withdrawal, less the ledger with none. Or None
+    and the reason."""
+    got, why = holders_lpt(s, acts, rounds)
+    if got is None:
+        return None, why
+    steps, _ = ledger_steps(s, acts, rounds)
+    after = rounds[-1]["chain_round"] + 1
+    holders = [o.name for o in s.orchestrators] + [d.name for d in s.delegators]
+    nodes = [o.name for o in s.orchestrators]
+    chain_rounds = [line["chain_round"] for line in rounds]
+    claimed = sorted({(a["node"], a["earned_round"]) for a in acts if a["act"] == "claim" and a["outcome"] == "succeeded"})
+    members = {str(line["chain_round"]): line["members"] for line in rounds if line.get("members")}
+    fees_drawn = {(a["who"], a["node"], e) for a in acts if a["act"] == "withdraw-fees" and a["outcome"] == "succeeded"
+                  for e in a["earned_rounds"]}
+    drawn = {(a["who"], a["node"], e) for a in acts if a["act"] == "withdraw-parts" and a["outcome"] == "succeeded"
+             for e in a["earned_rounds"]}
+    end = [{"round": str(after), "action": "withdraw_parts", "holder": h, "node": n, "rounds": [str(e)]}
+           for h in holders for n, e in claimed if (h, n, e) not in drawn]
+    end += [{"round": str(after), "action": "mint_shares", "earned_round": r} for r in members]
+    end += [{"round": str(after), "action": "withdraw_validator_parts", "holder": h, "node": n,
+             "rounds": [r for r in members if n in members[r]]}
+            for h in holders for n in nodes if any(n in m for m in members.values())]
+    if any(a["act"] == "set-fee-share" and a["outcome"] == "succeeded" for a in acts):
+        end += [{"round": str(after), "action": "withdraw_fees", "holder": h, "node": n,
+                 "rounds": [str(r) for r in chain_rounds if (h, n, r) not in fees_drawn]} for h in holders for n in nodes]
+    try:
+        every = ledger(s, steps + end, members)
+        bare = ledger(s, [x for x in steps if x["action"] not in ("claim", "withdraw_parts")], members)
+    except ValueError as error:
+        return None, f"the calculator refused the replay of the record's acts: {error}"
+    refused = [x for x in every["refused"] if int(x["step"]) > len(steps)]
+    if refused:
+        return None, f"the calculator refuses {len(refused)} of the withdrawals at the run's end, the first with {refused[0]['code']}"
+    paid = every["paid_micro_usdc"]
+    parts = every.get("fees_withdrawn_micro_usdc", {})
+    rulebook_cut = scenario.rulebook_parameters()["node_cut_millionths"]
+    faces = {o.name: o.face_micro_usdc for o in s.orchestrators}
+    owners = {x.name: x.owner for x in (*s.orchestrators, *s.apps, *s.delegators)}
+    out = {}
+    for a in s.apps:
+        spent = network = own = 0
+        for line in rounds:
+            c = s.in_force(line["round"]).get("node_cut_millionths", rulebook_cut)
+            for n, v in line["apps"][a.name]["settled"].items():
+                face = faces[n]
+                spent += v
+                network += v // face * (face - face * c // MILLION) + (v % face)
+                own += v if a.owner is not None and owners.get(n) == a.owner else 0
+        out[a.name] = {"kind": "app", "owner": a.owner, "usdc_paid": spent, "usdc_network": network,
+                       "usdc_to_own_nodes": own}
+    for h in holders:
+        lpt_wei = int(every["lpt_wei"].get(h, 0)) - int(bare["lpt_wei"].get(h, 0))
+        row = {"kind": "orchestrator" if h in faces else "delegator", "owner": owners[h], "lpt_wei": str(lpt_wei),
+               "usdc_fee_parts": int(parts.get(h, 0))}
+        if h in faces:
+            row.update(usdc_fees=sum(line["orchestrators"][h]["fees"] for line in rounds),
+                       usdc_kept=int(paid.get(h, 0)), cost=sum(line["orchestrators"][h]["cost"] for line in rounds))
+        out[h] = row
+    return out, None
+
+
+def owners_of(s: scenario.Scenario, every: dict) -> list[dict]:
+    """Each owner the file names, in the file's order, with its accounts and
+    their figures together: what its apps paid, to its own nodes and to the
+    network; what its nodes kept and its holders were paid in fee parts; its
+    nodes' assumed cost; its LPT; and its USDC net, received less paid and cost."""
+    out: dict[str, dict] = {}
+    for x in (*s.orchestrators, *s.apps, *s.delegators):
+        if x.owner is None:
+            continue
+        o = out.setdefault(x.owner, {"owner": x.owner, "accounts": [], "usdc_paid": 0, "usdc_network": 0,
+                                     "usdc_to_own_nodes": 0, "usdc_kept": 0, "usdc_fee_parts": 0, "cost": 0, "lpt_wei": 0})
+        o["accounts"].append(x.name)
+        for k in ("usdc_paid", "usdc_network", "usdc_to_own_nodes", "usdc_kept", "usdc_fee_parts", "cost"):
+            o[k] += every[x.name].get(k, 0)
+        o["lpt_wei"] += int(every[x.name].get("lpt_wei", 0))
+    for o in out.values():
+        o["usdc_net"] = o["usdc_kept"] + o["usdc_fee_parts"] - o["usdc_paid"] - o["cost"]
+        o["lpt_wei"] = str(o["lpt_wei"])
+    return list(out.values())
+
+
 # --- the figures --------------------------------------------------------------------
 
 def figures_of(folder: Path) -> dict:
@@ -247,7 +352,7 @@ def figures_of(folder: Path) -> dict:
            "buyback": None, "market": None, "changes": [], "faults": [], "delegators": None, "delegators_why": None,
            "delegators_usdc": None, "mint_differs": [], "stand_ins": run.get("stand_ins", []),
            "warnings": run.get("warnings", []), "offers": None,
-           "validators": None}
+           "validators": None, "owners": None}
     if s is not None and refused is None:
         out["reconciled_again"] = record.reconcile(s, run, acts, rounds)
     if not rounds:
@@ -327,6 +432,9 @@ def figures_of(folder: Path) -> dict:
     out["never_minted"] = {"delay": delay, "window": record.CLAIM_WINDOW, "last_chain_round": last,
                            "first_closes": closes[0], "final_rounds": sum(1 for c in closes if c < last)}
     delegators(out, s, run, acts, rounds, claims, refused)
+    if s is not None and refused is None and any(x.owner for x in (*s.orchestrators, *s.apps, *s.delegators)):
+        every, why = accounts(s, acts, rounds) if not out["mint_differs"] else (None, out["delegators_why"])
+        out["owners"] = {"owners": owners_of(s, every) if every else None, "why": why, "accounts": every}
     out["offers"] = offers_by_round(s, acts, rounds)
     if s is not None and refused is None and "members" in rounds[0]:
         out["validators"] = validators(s, acts, rounds, per)
@@ -1087,7 +1195,48 @@ def summary(f: dict) -> list[str]:
                  f" {lpt(emitted).split('.')[0]} LPT a round on average, against a starting stake of"
                  f" {lpt(stake).split('.')[0]} LPT, so LPT amounts and yields are large and no forecast")
     out.append("Read it knowing these stand-ins: " + "; ".join(stand) + ".")
-    return validators_said(f) + out
+    return validators_said(f) + owners_said(f) + out
+
+
+def owners_said(f: dict) -> list[str]:
+    """Each owner's accounts together, in a sentence: what its apps paid, to
+    its own nodes and to the network; what came back in USDC; its assumed
+    cost; its LPT."""
+    o = f.get("owners")
+    if not o:
+        return []
+    if o["owners"] is None:
+        return [f"The file ties accounts together by owner, but what they paid and received cannot be given: {o['why']}."]
+    out = []
+    for x in o["owners"]:
+        said = f"{x['owner']} holds {names(x['accounts'])}."
+        if x["usdc_paid"]:
+            said += (f" Its apps paid {usdc(x['usdc_paid'])} USDC in fees, {usdc(x['usdc_to_own_nodes'])} of it to its own"
+                     f" nodes and {usdc(x['usdc_network'])} of it to the network for the buyback.")
+        said += (f" It received {usdc(x['usdc_kept'])} USDC of fees kept by its nodes and {usdc(x['usdc_fee_parts'])} in"
+                 f" fee parts, against an assumed cost of {usdc(x['cost'])}: {usdc(x['usdc_net'])} USDC net."
+                 f" It received {lpt(x['lpt_wei'])} LPT in reward cuts and holders' parts"
+                 + (", validator pay included." if f["validators"] else "."))
+        out.append(said)
+    return out
+
+
+def owners_section(f: dict) -> list[str]:
+    """The owners' table: one row per owner, USDC and LPT kept apart."""
+    o = f.get("owners")
+    if not o or o["owners"] is None:
+        return []
+    rows = [[x["owner"], names(x["accounts"]), usdc(x["usdc_paid"]), usdc(x["usdc_to_own_nodes"]), usdc(x["usdc_network"]),
+             usdc(x["usdc_kept"]), usdc(x["usdc_fee_parts"]), usdc(x["cost"]), usdc(x["usdc_net"]), lpt(x["lpt_wei"])]
+            for x in o["owners"]]
+    return ["<h2>Owners</h2>",
+            '<p class="note">An owner ties one actor\'s accounts together, as the file names them; no participant sees it.'
+            " USDC and LPT are kept apart. Paid is what its apps settled; kept is what its nodes' payouts received of their"
+            " half after their fee share; fee parts are its holders' USDC shares of nodes' fees; cost is the file's"
+            " assumed cost of the work. LPT is reward cuts and holders' parts of node rewards and validator pay, as though"
+            " withdrawn when the run ends, from the calculator's ledger replaying the record.</p>",
+            table(["Owner", "Accounts", "Paid, USDC", "To its own nodes", "To the network", "Kept", "Fee parts", "Cost",
+                   "Net USDC", "LPT"], rows)]
 
 
 def names(xs) -> str:
@@ -1300,6 +1449,7 @@ def render(f: dict) -> str:
         return page(title, body, f)
     t, per, nodes = f["run"], f["per_round"], f["nodes"]
     body.append(headline(f))
+    body += owners_section(f)
     body.append("<h2>Stake share against fee share</h2>")
     body.append('<p class="note">A node\'s reward share is the smaller of its fee share and its stake share (R-08): where'
                 " its stake line is above its fee line, its fees limit its reward. Rounds after the file's last are the"
