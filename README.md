@@ -63,6 +63,7 @@ local chain with keys it makes itself and never touches a public chain.
 | `contracts/` | The contracts and their tests (Solidity 0.8.30, Foundry). `interfaces/` is each contract's public shape |
 | `programs/` | What runs beside the node, in Go (table below) |
 | `demo/` | The end-to-end demos, and `public-run` for a chain you do not control |
+| `simulator/` | The simulator: a scenario file of named apps, nodes and delegators, run on a local testnet or with no chain, and the record and report it leaves |
 | `deployments/` | One manifest for each testnet version: what it contains and every stand-in it uses |
 | `tools/`, `dev` | The checks behind `./dev` |
 
@@ -105,6 +106,19 @@ Each program's header comment says how to run it.
 Each ends with `DEMO PASSED`, `DEMO FAILED` naming what differed, or
 `DEMO NOT RUN` naming what was missing. [`demo/README.md`](demo/README.md)
 says what each one does, what it needs and where its logs are.
+
+## Simulate
+
+`simulator/run simulator/stake-follows-fees.toml` runs a scenario on a
+fresh local testnet (minutes); `--fast` runs the same file with no chain,
+as a loop over the calculator (seconds, for files with no claims or stake
+moves yet). Each run leaves a folder under `.cache/simulator/runs/`, named
+for the scenario and the time, whose `report.html` opens in any browser:
+the outcome, each node's stake share against its fee share by round, the
+reward eligible, minted and capped, fees, operators' profit and
+delegators' yield. `simulator/report <run folder>` makes it again from a
+kept folder. [`simulator/formats/`](simulator/formats/README.md) says what
+a scenario may say and what the record holds.
 
 ## Run a node
 

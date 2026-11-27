@@ -11,7 +11,9 @@ a few minutes), starts the live world, and plays the file's rounds: in
 each, every app decides from what it sees and the world does its acts;
 then the drain, until every app's settled equals its booked on every node
 or two more rounds have ended. It leaves .cache/simulator/runs/<name>-<UTC
-time>/ (formats/README.md), whose run.json ends with the outcome.
+time>/ (formats/README.md), whose run.json ends with the outcome, and
+report.html beside it, the page of what the run showed (report.py;
+simulator/report makes it again from a kept folder).
 --fast runs the same file and the same decisions with no chain, as a loop
 over the calculator (fast.py), in seconds, and leaves the same record.
 --reconcile reads a kept folder and gives its outcome again; the reader refuses
@@ -113,7 +115,18 @@ def fast(path: Path, s: scenario.Scenario) -> int:
         rec.write_run()
     seconds = time.monotonic() - began
     say(f"  {len(rec.rounds)} round(s) in {seconds:.1f} s, {len(rec.rounds) / max(seconds, 1e-9):,.1f} a second")
+    leave_report(folder)
     return show(run["outcome"])
+
+
+def leave_report(folder: Path) -> None:
+    """The record's report beside it (report.py). A report that cannot be
+    made is said, and changes nothing of the run or its outcome."""
+    import report
+    try:
+        say(f"  the report: {report.write(folder)}")
+    except Exception as error:  # the run's outcome stands whatever the page does
+        say(f"  the report could not be made: {error!r}")
 
 
 def stopped_in(at: int, rec: record.Record) -> int | None:
@@ -191,6 +204,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         world.close()
         rec.write_run()
+    leave_report(folder)
     return show(run["outcome"])
 
 

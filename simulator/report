@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Make a run record's report again, or check one.
+
+    simulator/report <run folder> [--to <file>]
+    simulator/report --check <run folder> [<report file>]
+
+The report is one HTML page a browser opens with no network: what the run
+showed, its stake and fee shares by round, its reward, fees, operators and
+delegators (report.py). `run` leaves it in the run folder as report.html;
+this makes it again from a kept folder, there or at --to. --check makes the
+figures again from the record and the calculator and says whether the
+report, report.html in the folder by default, is the one they give.
+
+Exit 0 written or the report checks, 1 it differs or the record cannot be
+read, 64 usage.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import report  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) in (2, 3) and argv[0] == "--check":
+        folder = Path(argv[1])
+        page = Path(argv[2]) if len(argv) == 3 else folder / report.NAME
+        try:
+            found = report.verify(folder, page.read_text())
+        except (OSError, ValueError, KeyError) as error:
+            print(f"could not check {page}: {error}")
+            return 1
+        for line in found:
+            print(f"differs: {line}")
+        print(f"{page}: " + ("differs from its record and the calculator" if found
+                             else "every figure is its record's and the calculator's"))
+        return 1 if found else 0
+    if len(argv) == 1 or (len(argv) == 3 and argv[1] == "--to"):
+        try:
+            to = report.write(Path(argv[0]), Path(argv[2]) if len(argv) == 3 else None)
+        except (OSError, ValueError, KeyError) as error:
+            print(f"could not make the report of {argv[0]}: {error}")
+            return 1
+        print(f"the report: {to}")
+        return 0
+    print("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:4]))
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -50,6 +50,15 @@ reader and the calculator. No chain, node or network; seconds.
   minted its earning round's eligible reward, and a changed digit gives
   CALCULATOR_DIFFERS; formats/stake-acts.jsonl holds every act on stake,
   each read by the record's reader, which refuses a broken one.
+- The run fast leaves report.html beside its record, which checks. The
+  report of formats/live-start/, the first four rounds of a live run, has
+  every delegator's LPT from the calculator's ledger replaying its acts,
+  which agrees with the chain's stake and parts; one changed digit in the
+  report's figures or text fails `report --check`; a record whose eligible
+  reward differs shows the calculator's, marked, and one whose parts
+  differ shows no delegator figure. The report of an unsettled run leads
+  with the app, the node, the amount, and the rule figures still the
+  calculator's.
 
 Exit 0 passed, 1 failed, 2 could not run.
 """
@@ -75,6 +84,7 @@ import fast  # noqa: E402
 import figures  # noqa: E402
 import play  # noqa: E402
 import record  # noqa: E402
+import report  # noqa: E402
 import scenario  # noqa: E402
 import strategies  # noqa: E402
 import world  # noqa: E402
@@ -452,6 +462,14 @@ def check_sums(s: scenario.Scenario) -> None:
                 continue
             print(f"   {folder.name}: {got['code']}")
             expect(f"{folder.name}'s outcome", got["code"], want)
+        shown["outcome"] = record.reconcile(*record.read(drained))  # as run writes it at the end
+        (drained / "run.json").write_text(json.dumps(shown))
+        page = report.render(report.figures_of(drained))
+        lead = page[page.index('<div class="outcome'):page.index("</div>", page.index('<div class="outcome'))]
+        print(f"   the report of {drained.name} leads: {lead[lead.index('<b>'):lead.index('<b>') + 40]}...")
+        for words in ("BOOKED_UNSETTLED", f"clipper booked {report.usdc(dub)} USDC ({dub:,} micro-USDC) of jobs on borealis"
+                      " that never settled", "are still the calculator's"):
+            expect(f"the report of an unsettled run leads with {words!r}", words in lead, True)
         expect("carried through the drain", [line["carried_micro_usdc"] for line in record.read_lines(drained / "rounds.jsonl")],
                [dub] * 3)
         for what, folder, r, path, to in (
@@ -547,6 +565,8 @@ def check_fast(s: scenario.Scenario) -> None:
             expect("each round's fees are its bookings", [line["fees_micro_usdc"] for line in rounds],
                    [sum(a["booked_micro_usdc"] for a in acts if a["round"] == line["round"]) for line in rounds])
             check_compare(s, folder)
+            out = subprocess.run([str(HERE / "report"), "--check", str(folder)], capture_output=True, text=True)
+            expect("run --fast leaves a report beside the record that checks", out.returncode, 0)
         finally:
             shutil.rmtree(folder)
     with tempfile.TemporaryDirectory() as tmp:
@@ -826,6 +846,68 @@ def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -
             expect(f"the reader reads {what}", read, want == record.RECONCILED)
 
 
+def check_report(_: scenario.Scenario) -> None:
+    """formats/live-start/, the first four rounds of a live run, gets a report
+    whose figures are the record's and the calculator's: each delegator's LPT
+    from the calculator's ledger replaying the record's acts, which gives each
+    node's stake and each holder's parts withdrawn as the chain did. The
+    report checks against its record; one changed digit, in its figures or
+    in its text, fails the check. A record whose eligible reward differs from
+    the calculator's shows the calculator's, marked; one whose parts received
+    differ from the replay shows no delegator figure, and says why."""
+    folder = FORMATS / "live-start"
+    f = report.figures_of(folder)
+    d = f["delegators"] or {}
+    print(f"   live-start: {f['outcome']['code']}; delegators by strategy "
+          + ", ".join(f"{x['strategy']} {x['count']} at {report.pct(x['yield_mean_ppm'])}" for x in d.get("by_strategy", []))
+          + (f"; none: {f['delegators_why']}" if not d else ""))
+    expect("live-start's delegators by strategy", [(x["strategy"], x["count"]) for x in d.get("by_strategy", [])],
+           [("follow_fees", 16), ("wander", 4), ("hold", 2)])
+    expect("live-start's minted is its claims'", f["run"]["minted_wei"],
+           str(sum(int(a["minted_wei"]) for a in record.read_lines(folder / "acts.jsonl") if a["act"] == "claim")))
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        page = report.write(folder, tmp / "report.html")
+        text = page.read_text()
+
+        def checked(what: str, body: str, folder: Path = folder) -> subprocess.CompletedProcess:
+            (tmp / "changed.html").write_text(body)
+            out = subprocess.run([str(HERE / "report"), "--check", str(folder), str(tmp / "changed.html")],
+                                 capture_output=True, text=True)
+            print(f"   {what}: exit {out.returncode}, {(out.stdout.splitlines() or [''])[0][:110]}")
+            return out
+        expect("the report checks against its record", checked("as made", text).returncode, 0)
+        wei = f["per_round"][0]["nodes"]["atlas"]["eligible_wei"]
+        one = wei[:-1] + str((int(wei[-1]) + 1) % 10)
+        data = text.index('id="figures">')
+        out = checked("one digit of an eligible reward in its figures", text[:data] + text[data:].replace(f'"{wei}"', f'"{one}"', 1))
+        expect("a changed eligible digit in the report's figures", (out.returncode, "the calculator's" in out.stdout), (1, True))
+        cell = f"<td>{report.lpt(wei)}</td>"
+        shown = report.lpt(wei)
+        out = checked("one digit of an eligible reward in its text",
+                      text.replace(cell, f"<td>{shown[:-1]}{(int(shown[-1]) + 1) % 10}</td>", 1))
+        expect("a changed digit in the report's text", (cell in text, out.returncode), (True, 1))
+        copy_ = tmp / "record"
+        shutil.copytree(folder, copy_)
+        lines = record.read_lines(copy_ / "rounds.jsonl")
+        lines[0]["orchestrators"]["atlas"]["eligible_wei"] = one
+        (copy_ / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        g = report.figures_of(copy_)
+        print(f"   a record with one eligible digit changed: {g['per_round'][0]['differs']}, reconciled again"
+              f" {g['reconciled_again']['code']}")
+        expect("the report of a record whose eligible differs", (g["per_round"][0]["nodes"]["atlas"]["eligible_wei"],
+               len(g["per_round"][0]["differs"]), g["reconciled_again"]["code"]), (wei, 1, record.CALCULATOR_DIFFERS))
+        shutil.copy(folder / "rounds.jsonl", copy_ / "rounds.jsonl")
+        acts = record.read_lines(copy_ / "acts.jsonl")
+        part = next(a for a in acts if a["act"] == "withdraw-parts")
+        part["received_wei"] = str(int(part["received_wei"]) + 1)
+        (copy_ / "acts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in acts))
+        g = report.figures_of(copy_)
+        print(f"   a record with one part received changed: no delegator figures, {g['delegators_why']}")
+        expect("the report of a record whose parts differ from the calculator's", (g["delegators"], part["who"] in
+               (g["delegators_why"] or "")), (None, True))
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -843,7 +925,8 @@ def main() -> int:
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("the fast way", check_fast), ("moving-stake.toml reads", check_moving),
-                       ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined)):
+                       ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined),
+                       ("the report", check_report)):
         before = len(FAILURES)
         print(f"{name}")
         step(s)

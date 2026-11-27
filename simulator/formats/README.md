@@ -22,6 +22,7 @@ never renamed.
 | `decisions.json` | One round's view of `moving-stake.toml` and the acts each kind of strategy decides from it, with its draws |
 | `stake-acts.jsonl` | Lines of `acts.jsonl` for every act on stake and rewards, succeeded and refused |
 | `claim-round.jsonl` | Two rounds of `moving-stake.toml` in `acts.jsonl` and `rounds.jsonl`: the second holds the nodes' claims of the first and what they minted |
+| `live-start/` | The first four rounds of a live run of `../stake-follows-fees.toml`, as its run folder, with claims, transfers and withdrawals of parts read from the chain: the record `../check` makes a report of |
 | `deployment.json` | `run.json`'s `changed_parameters` and the stand-ins they add, for `moving-stake.toml` |
 
 Whole numbers only: micro-USDC, whole LPT, millionths; wei as decimal
@@ -214,3 +215,21 @@ it was found at (null for `RECONCILED`) and what it found.
 | `BOOKED_UNSETTLED` | When the drain ends, an app has booked more on a node than was settled |
 | `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept`; a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's |
 | `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
+
+**The report.** A run leaves `report.html` in its folder, and
+`../report <run folder>` makes it again from a kept one: one page, with no
+script and no network, drawn from the record alone. It adds no field to
+the record. Each figure a rule defines on it is the calculator's for the
+record's fees, stake and tickets, and each round where the record's own
+figure differs is marked. A delegator's **yield** is its LPT reward over
+the run divided by its average bonded stake over the file's rounds. Its
+LPT reward is its parts of the rounds its nodes claimed in the run,
+withdrawn or not, from the calculator's ledger replaying the record's
+acts on stake (starting bonds the round before the file's first, each
+act in the chain round of its file round); the report gives it only when
+that replay gives every node's stake and every holder's parts withdrawn
+as the record has them. Its bonded stake in a round is its starting bond
+with the bonds, rebonds and unbonds before that round; a transfer moves it
+and it stays bonded. By strategy the report gives count, mean, minimum and
+maximum. A record in an older format, which the reader refuses, still
+gets a page, which says what the record lacks.

@@ -1,0 +1,261 @@
+{
+ "name": "stake-follows-fees",
+ "way": "live",
+ "seed": 11,
+ "rounds": 18,
+ "first_chain_round": 9,
+ "started_utc": "2026-11-27T11:41:38Z",
+ "pins": {
+  "lp2_core": "359918201d8b92b5646d6399f81e30b69a36345c",
+  "node": "f45d83fd68f73d195dffe8b45f6cac296d023c49",
+  "builder_core": "d67836bacd3b24ee7930a4aa1525220eb3070162",
+  "gateway_sdk": "2017a80c740af5fcb0fef4ee84659af9b07fb90c",
+  "runner_examples": "a526b4332ab6e89e9c60f95e20045130a7f301ba",
+  "discovery": "f45d83fd68f73d195dffe8b45f6cac296d023c49"
+ },
+ "rulebook": "october-main-text-v8",
+ "deployment": "full-local",
+ "orchestrators": {
+  "atlas": {
+   "face_micro_usdc": 250000,
+   "advertised_micro_usdc": {
+    "caption": 249999,
+    "upscale": 999999
+   }
+  },
+  "borealis": {
+   "face_micro_usdc": 600000,
+   "advertised_micro_usdc": {
+    "dub": 599999
+   }
+  }
+ },
+ "strategies": {
+  "atlas": "claim_due",
+  "borealis": "claim_due",
+  "studio": "lowest_price",
+  "follower-01": "follow_fees",
+  "follower-02": "follow_fees",
+  "follower-03": "follow_fees",
+  "follower-04": "follow_fees",
+  "follower-05": "follow_fees",
+  "follower-06": "follow_fees",
+  "follower-07": "follow_fees",
+  "follower-08": "follow_fees",
+  "follower-09": "follow_fees",
+  "follower-10": "follow_fees",
+  "follower-11": "follow_fees",
+  "follower-12": "follow_fees",
+  "follower-13": "follow_fees",
+  "follower-14": "follow_fees",
+  "follower-15": "follow_fees",
+  "follower-16": "follow_fees",
+  "wanderer-01": "wander",
+  "wanderer-02": "wander",
+  "wanderer-03": "wander",
+  "wanderer-04": "wander",
+  "holder-01": "hold",
+  "holder-02": "hold"
+ },
+ "stand_ins": [
+  "Local chain",
+  "MockUSDC",
+  "Fixed rate --wei-per-usd 1000000",
+  "Every ticket wins",
+  "The signer's ticket limits in micro-USDC",
+  "50-block rounds",
+  "Tiny model",
+  "G, the governance stand-in",
+  "TestPool",
+  "The deployment's buyback values",
+  "A second Buyback and TestPool",
+  "Tickets signed and redeemed by the demo",
+  "Moved time",
+  "Test LPT",
+  "Genesis supply of 10,000,000 test LPT",
+  "Treasury address",
+  "Scripted validators",
+  "ValidatorSetSize 3",
+  "Keeper",
+  "U, the upgrade key",
+  "S, the pause key",
+  "Proxy, a short proxy of our own",
+  "An earmark of one ticket face for each node, beside the budget",
+  "The hello-world runner example serves every capability",
+  "cost_micro_usdc, the file's assumed cost of a job",
+  "Builder Core with no usage source: its cost record stays pending",
+  "reward_delay_rounds 1, not the rulebook's 7 ([deployment])",
+  "unbonding_period_rounds 2, not the rulebook's 21 ([deployment])"
+ ],
+ "changed_parameters": [
+  {
+   "name": "reward_delay_rounds",
+   "value": 1,
+   "rulebook": 7,
+   "counts_from_chain_round": 8
+  },
+  {
+   "name": "unbonding_period_rounds",
+   "value": 2,
+   "rulebook": 21,
+   "counts_from_chain_round": 8
+  }
+ ],
+ "accounts": {
+  "atlas": "0x2119e90E57Ad37bfd03170Bc18Ff91eF53EACa06",
+  "borealis": "0xfd37e61A637c682A9F7eDf609e92253E45A7cA55",
+  "studio": "0x1E517fB19B1E55e3FdBc33DBa86aBE70c39b8f73",
+  "follower-01": "0x50F68B8A9aa073523cdF28e8d7aBbDDECe6188ff",
+  "follower-02": "0x8e4eE41e7fcEc48c79F77d3788F55cD662b57cfC",
+  "follower-03": "0x1f08386D5b1dDbf22Ead4EFD3eB3F0dA5368Ad35",
+  "follower-04": "0xF73657178A1468B660Edd0da86a3Ce7b6F5c49eC",
+  "follower-05": "0xCc059a65cBBA3864e0A043eB8b9488Ff097033D0",
+  "follower-06": "0xf47C10a12FfDee8C9B039DB4368A183505473648",
+  "follower-07": "0xB2f39d897f986C202636007c3dbe240032350B5A",
+  "follower-08": "0x1245669dA9b59a8Dca9454E4B5c2A113126fF4c6",
+  "follower-09": "0x7D5fd179fD3b2d83A18b52a58f39b12e10a1ce5C",
+  "follower-10": "0x21309a2017EdfdBAD95632000A86dFE55769994c",
+  "follower-11": "0xD2aC070a5b0e2670b32584d31c31d7e7Af15DD58",
+  "follower-12": "0xe39Cf629702BdEE7f2E2081F2EFB2a9B1a104f98",
+  "follower-13": "0x28d7a752d1Aa2F055cb54397C7b66130D2EBc7a2",
+  "follower-14": "0x0AFF7b4914B18284dA3E4f26822a21e519834fff",
+  "follower-15": "0x1EC4E6d4A17F61942121C2B8ffA9d0dbcB8D7692",
+  "follower-16": "0x516e6CBEBB85F16Ee0F099ce1f7B99FD0c859583",
+  "wanderer-01": "0x3B8d29887f812A5d865cF63F2d62288e75790693",
+  "wanderer-02": "0x7c01505e0daE3BA3717A35Fc90a6DcA6B9a87EC0",
+  "wanderer-03": "0xEc470746fA159a9e159612375eAb71D6B321c1b2",
+  "wanderer-04": "0x3751a80B69E5D8134114839c4c5022e341511A81",
+  "holder-01": "0xB18f697eB2c6C856e778722a6DD6ea56Ea0bED55",
+  "holder-02": "0x4DAd36A4776651d5e019960a999893A1E59eb183"
+ },
+ "explorer": {
+  "block": 1425,
+  "chain_block": 1422,
+  "names": {
+   "atlas": "atlas",
+   "borealis": "borealis",
+   "studio": "studio",
+   "follower-02": "follower-02",
+   "follower-01": "follower-01",
+   "follower-05": "follower-05",
+   "follower-03": "follower-03",
+   "follower-10": "follower-10",
+   "follower-07": "follower-07",
+   "follower-09": "follower-09",
+   "follower-14": "follower-14",
+   "follower-11": "follower-11",
+   "follower-13": "follower-13",
+   "follower-12": "follower-12",
+   "follower-08": "follower-08",
+   "follower-04": "follower-04",
+   "follower-06": "follower-06",
+   "wanderer-01": "wanderer-01",
+   "follower-16": "follower-16",
+   "follower-15": "follower-15",
+   "wanderer-04": "wanderer-04",
+   "wanderer-02": "wanderer-02",
+   "wanderer-03": "wanderer-03",
+   "holder-01": "holder-01",
+   "holder-02": "holder-02"
+  },
+  "rounds": {
+   "9": {
+    "fees_micro_usdc": {
+     "borealis": 1200000,
+     "atlas": 500000
+    },
+    "stake_wei": {
+     "borealis": "4900000000000000000000",
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "borealis": "659163613613145569346",
+     "atlas": "158273749031405009588"
+    },
+    "capped_wei": "116377756640738977641",
+    "fee_share_ppm": {
+     "borealis": 705882,
+     "atlas": 294117
+    },
+    "stake_share_ppm": {
+     "borealis": 830508,
+     "atlas": 169491
+    }
+   },
+   "10": {
+    "fees_micro_usdc": {
+     "borealis": 600000,
+     "atlas": 1500000
+    },
+    "stake_wei": {
+     "borealis": "4900000000000000000000",
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "borealis": "266584250294295785193",
+     "atlas": "158143199327124618335"
+    },
+    "capped_wei": "508317426408614844650",
+    "fee_share_ppm": {
+     "borealis": 285714,
+     "atlas": 714285
+    },
+    "stake_share_ppm": {
+     "borealis": 830508,
+     "atlas": 169491
+    }
+   },
+   "11": {
+    "fees_micro_usdc": {
+     "borealis": 600000,
+     "atlas": 1500000
+    },
+    "stake_wei": {
+     "borealis": "4900000000000000000000",
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "borealis": "266364362313789147067",
+     "atlas": "158012757304790171989"
+    },
+    "capped_wei": "507898148479682695681",
+    "fee_share_ppm": {
+     "borealis": 285714,
+     "atlas": 714285
+    },
+    "stake_share_ppm": {
+     "borealis": 830508,
+     "atlas": 169491
+    }
+   },
+   "12": {
+    "fees_micro_usdc": {
+     "borealis": 1200000,
+     "atlas": 1750000
+    },
+    "stake_wei": {
+     "borealis": "4020000000000000000000",
+     "atlas": "1880000000000000000000"
+    },
+    "eligible_wei": {
+     "borealis": "378917814901396436776",
+     "atlas": "296818955006093875474"
+    },
+    "capped_wei": "255769525058442594826",
+    "fee_share_ppm": {
+     "borealis": 406779,
+     "atlas": 593220
+    },
+    "stake_share_ppm": {
+     "borealis": 681355,
+     "atlas": 318644
+    }
+   }
+  }
+ },
+ "outcome": {
+  "code": "INCOMPLETE",
+  "round": 5,
+  "detail": "the run stopped before round 5"
+ }
+}
