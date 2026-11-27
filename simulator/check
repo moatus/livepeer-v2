@@ -12,6 +12,12 @@ reader and the calculator. No chain, node or network; seconds.
   with an unknown key or capability are refused with their codes.
 - formats/draws.jsonl holds every draw the file's round 2 takes, each
   recomputed from its seed, name, round and purpose, with the jobs it gives.
+- Each app's decide (strategies.py) from a fixed view: demand steps give
+  the jobs of the base in force each round, varied by the same draws;
+  stake_weighted sends each job by stake, about three in four to a node
+  with three quarters of the stake, none to a node with none, and where
+  every offering node has none, where lowest_price would, taking no draw;
+  a draw on the boundary between two nodes falls on the later one.
 - A zero price, a number too long to read and an empty counted name are
   refused with their codes.
 - formats/round-2.jsonl, the file's round 2 without newsroom as the fast way
@@ -70,6 +76,60 @@ def check_scenario(s: scenario.Scenario) -> None:
     holders = [d.name for d in s.delegators]
     expect("count expands", holders, [f"holder-{i:02d}" for i in range(1, 11)])
     expect("named accounts", len(nodes) + len(s.apps) + len(holders), 15)
+
+
+def check_decide(_: scenario.Scenario) -> None:
+    """decide from a fixed view: demand steps by round, and stake_weighted's choices."""
+    s = scenario.read(FORMATS / "routes.toml")
+    apps = {a.name: a for a in s.apps}
+
+    def decided(app: scenario.App, round_: int, stake: dict[str, int], taken: list | None = None):
+        view = world.View(round_, {n: dataclasses.replace(v, stake_wei=stake.get(n, 0)) for n, v in world.offers_of(s).items()})
+
+        def draw(purpose: str) -> int:
+            if taken is not None:
+                taken.append(purpose)
+            return s.draw(app.name, round_, purpose)
+        return [(j.capability, j.to) for j in strategies.decide(app, view, draw)]
+    stake = {"atlas": 1000 * scenario.LPT_WEI, "borealis": 3000 * scenario.LPT_WEI}
+    clipper = apps["clipper"]
+    expect("clipper's jobs by round, stepping up at 3 and stopping at 5",
+           [decided(clipper, r, stake) for r in range(1, 7)],
+           [[("caption", "atlas")] * 2 + [("dub", "borealis")]] * 2 + [[("caption", "atlas")] * 2 + [("dub", "borealis")] * 3] * 2
+           + [[]] * 2)
+    switched = dataclasses.replace(clipper, demand={"caption": 1}, demand_from=((2, {"dub": 2}),))
+    expect("a step to another capability", [decided(switched, r, stake) for r in (1, 2)],
+           [[("caption", "atlas")], [("dub", "borealis")] * 2])
+    varied = dataclasses.replace(clipper, vary_millionths=500000)
+    dub = 3 - 1 + s.draw("clipper", 3, "demand/dub") % 3  # v = floor(3 x 1/2) = 1 on the step's base
+    expect("a varied step's dub jobs in round 3", sum(1 for c, _ in decided(varied, 3, stake) if c == "dub"), dub)
+    studio = apps["studio"]
+    weighted = dataclasses.replace(studio, demand={"caption": 1000})
+    to = [n for _, n in decided(weighted, 1, stake)]
+    share = to.count("borealis")
+    print(f"   stake_weighted, atlas 1,000 LPT and borealis 3,000: {share} of 1,000 jobs to borealis")
+    expect("about three in four jobs to the node with three quarters of the stake", 720 <= share <= 780, True)
+    expect("no job to a node with no stake", set(decided(weighted, 1, {"borealis": 3000 * scenario.LPT_WEI})),
+           {("caption", "borealis")})
+    taken = []
+    expect("every offering node without stake: where lowest_price sends it", decided(studio, 1, {}, taken),
+           [("caption", "atlas")] * 4)
+    expect("draws taken with no stake anywhere", taken, [])
+    taken = []
+    decided(studio, 1, stake, taken)
+    expect("draws taken by stake_weighted", taken, [f"route/caption/{i}" for i in range(1, 5)])
+    alone = dataclasses.replace(studio, demand={"dub": 3})
+    expect("a capability one node offers", decided(alone, 1, stake), [("dub", "borealis")] * 3)
+
+    def at(draw_value: int, stake: dict[str, int]) -> str:
+        """The node stake_weighted names for one job, given the draw itself."""
+        view = world.View(1, {n: dataclasses.replace(v, stake_wei=stake.get(n, 0)) for n, v in world.offers_of(s).items()})
+        return strategies.stake_weighted(view, "caption", 1, lambda _: draw_value)[0]
+    one_each = {"atlas": 1, "borealis": 1}
+    expect("the last draw below a boundary stays on the node before it", at(2**63 - 1, one_each), "atlas")
+    expect("a draw on a boundary falls on the node after it", at(2**63, one_each), "borealis")
+    expect("the highest draw falls on the last node", at(2**64 - 1, one_each), "borealis")
+    expect("draw zero passes over a node with no stake", at(0, {"borealis": 1}), "borealis")
 
 
 def check_faces(_: scenario.Scenario) -> None:
@@ -406,7 +466,7 @@ def main() -> int:
         print(f"failed   formats/first-loop.toml was refused: {error}")
         return 1
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
-                       ("routes and demand steps", check_routes),
+                       ("routes and demand steps", check_routes), ("decide", check_decide),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),

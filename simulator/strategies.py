@@ -46,14 +46,15 @@ ROUTES = {"lowest_price": lowest_price, "stake_weighted": stake_weighted}
 
 
 def decide(app: scenario.App, view: View, draw) -> list[Job]:
-    """An app's jobs for the round: for each capability of its demand, in
-    the file's order, the jobs its demand and draw give, each to the node
-    its route names for that job (the round's jobs of a capability numbered
-    from 1). `draw(purpose)` is the app's draw for the round."""
+    """An app's jobs for the round: for each capability of the demand in
+    force in the view's round, in the file's order, the jobs that demand and
+    the draw give, each to the node its route names for that job (the
+    round's jobs of a capability numbered from 1). `draw(purpose)` is the
+    app's draw for the round."""
     route = ROUTES[app.route]
     acts = []
-    for capability in app.demand:
-        for job in range(1, scenario.jobs(app, capability, draw) + 1):
+    for capability in app.demand_at(view.round):
+        for job in range(1, scenario.jobs(app, capability, view.round, draw) + 1):
             to, price = route(view, capability, job, draw) or (None, 0)
             acts.append(Job(app.name, capability, to, price))
     return acts

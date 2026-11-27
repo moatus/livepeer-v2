@@ -1,0 +1,19 @@
+# An app's demand step has a key a demand step does not have.
+name = "unknown-field-demand-from"
+seed = 7
+rounds = 6
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "stake_weighted"
+demand = { caption = 3 }
+demand_from = [{ round = 3, demand = { caption = 5 }, until = 4 }]

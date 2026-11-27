@@ -293,7 +293,7 @@ Unit = "fixed"
                 await BuilderEngine.create(settings, supply=EngineSupply(selection=policy, usage_source=None)))
             actor = ActorContext(actor_id=a.name, permissions=frozenset({"discover", "jobs.run", "jobs.read", "costs.read"}))
             for _ in range(60):
-                if {o.app for o in engine.discovery.offerings()} >= set(a.demand):
+                if {o.app for o in engine.discovery.offerings()} >= set(a.demand).union(*(d for _, d in a.demand_from)):
                     break
                 await asyncio.sleep(0.5)
             self.engines[a.name] = (engine, actor, policy)
