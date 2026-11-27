@@ -43,6 +43,7 @@ async def register_offer(*args, **kwargs):
 
 live_runner.register_runner = register_offer
 serve = web.run_app
+FAILED = "failed by the simulator after the node received the payment"
 
 
 async def health(_):
@@ -64,7 +65,8 @@ async def failing(request, handler):
         except ValueError:
             body = None
         if isinstance(body, dict) and body.get("fail") is True:
-            return web.Response(status=500, text="failed by the simulator")
+            # The node calls the runner only after it received and charged the payment.
+            return web.json_response({"error": FAILED}, status=500)
     return await handler(request)
 
 

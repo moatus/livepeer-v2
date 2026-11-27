@@ -477,12 +477,17 @@ every vote from the strategies and every median from the calculator.
 job i of the file's round (counted from 1, in the order they are sent)
 fails when the draw of the node's name, the round and purpose `fail/<i>`,
 mod 10^6, is below it. A failed job has been paid: live, the run's own
-launcher around the unchanged runner example (`../hello.py`) answers 500
-for a job whose body says `"fail": true`, after the node took the
-payment; Builder Core reports the failure kind `runner_error` with the
-payment sent, so the job books its price, and its tickets settle as any
-other's. Without a chain, its tickets are redeemed and it is refused
-`runner_error`. `run.json` lists each such node among the stand-ins.
+launcher around the unchanged runner example (`../hello.py`) answers a job
+whose body says `"fail": true` with HTTP 500 and `{"error": "failed by the
+simulator after the node received the payment"}`. The pinned node calls
+the runner only after it has received and charged the payment
+(`proxyPaidSingleShot`), and passes that answer through. Its ticket settles
+as any other's. Booking does not yet take that answer as evidence of
+receipt: it is not one of "Booking"'s answers from after receipt, so the
+job is recorded `payment_unresolved` and books 0, and a live run with such
+a node ends `SETTLED_OVER_BOOKED`. Without a chain, its tickets are
+redeemed, it books its price and it is refused `runner_error`. `run.json`
+lists each such node among the stand-ins.
 
 **Acts on stake and rewards.** A line of `acts.jsonl` for a delegator's or
 an orchestrator's act on stake spells it as `lp2-stake` does and gives its arguments by
