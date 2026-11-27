@@ -173,9 +173,8 @@ strings, rounds as chain rounds. Then `outcome`; a refused act carries
 `CLAIM_TOO_EARLY`, ...), whether the act was refused when asked or when
 mined, or the raw revert data (`0x` when empty) when the contracts declare
 no code for it. One failure is not a refusal: a mined act whose
-transaction ran out of gas, with no revert data, is sent again, alone,
-after the round's other acts, and the line records what came of the act
-sent again; a run counts each such resend. A `claim` that succeeded carries `minted_wei`,
+transaction ran out of gas, with no revert data, stops the run
+`INCOMPLETE`, naming the act. A `claim` that succeeded carries `minted_wei`,
 what it minted (`Claimed`: paid), and a `withdraw-parts` `received_wei`,
 read from its transaction.
 

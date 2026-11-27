@@ -44,9 +44,7 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
             say(f"  round {r} (chain round {line['chain_round']}): {rec.jobs(r)} job(s),"
                 f" fees settled {line['fees_micro_usdc']:,} micro-USDC, carried {line['carried_micro_usdc']:,}")
             if s.delegators or any(o.strategy != "hold" for o in s.orchestrators):
-                say(stake_summary(line, rec.by_round.get(r, []), getattr(world, "resent", [])))
-        if getattr(world, "resent", None):
-            world.resent.clear()
+                say(stake_summary(line, rec.by_round.get(r, [])))
     drained = 0
     while rec.unsettled() and drained < record.DRAIN_ROUNDS:
         drained += 1
@@ -61,7 +59,7 @@ def share(millionths: int | None) -> str:
     return "n/a" if millionths is None else f"{millionths / 10**4:.2f}%"
 
 
-def stake_summary(line: dict, acts: list[dict], resent: list[str]) -> str:
+def stake_summary(line: dict, acts: list[dict]) -> str:
     """A round's stake and rewards in a few lines: each node's two shares and
     mint, then what the round's acts on stake did."""
     out = "    " + "; ".join(f"{n} fee share {share(o['fee_share_millionths'])}, stake share"
@@ -75,6 +73,4 @@ def stake_summary(line: dict, acts: list[dict], resent: list[str]) -> str:
         out += (f"\n    {len(moved)} transfer(s), {sum(int(a['amount_wei']) for a in moved) / 10**18:,.0f} LPT;"
                 f" {done('claim')} claim(s); {done('withdraw-parts')} withdrawal(s) of parts;"
                 f" refused: {', '.join(refused) or 'none'}")
-    if resent:
-        out += f"\n    sent again after running out of gas: {len(resent)} act(s) ({'; '.join(resent)})"
     return out

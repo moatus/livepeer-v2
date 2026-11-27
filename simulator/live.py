@@ -55,7 +55,6 @@ NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-
 CLAIM_WINDOW = 21  # rounds after the reward delay (R-12)
 MOST_ROUNDS = 840  # the longest unbonding period or reward delay (R-25)
 ACTING = 16        # participants whose acts on stake are sent at once
-RESENDS = 3        # times an act that reverted with no refusal is sent again, alone
 REDEEM = "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"
 CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
 PARTS_WITHDRAWN = "PartsWithdrawn(address,address,uint256[],uint256)"
@@ -176,8 +175,6 @@ class LiveWorld:
         self.ended_block = 0
         self.public: tuple[int, dict] | None = None   # (chain round, the nodes as anyone sees them)
         self.delays: dict[int, int] = {}              # the reward delay in force for each earning round
-        self.resent: list[str] = []                   # each act sent again this round, after running out of gas
-        self.resent_total = 0
         self.scanned = 0                              # the last block searched for redemptions out of gas
         self.redeemed_again: list[str] = []           # each node's redemption the run sent again
         self.redeem_settled = 0                       # of those, the ones whose resend settled
@@ -536,28 +533,19 @@ Unit = "fixed"
         """Each participant's acts on stake, in its order, the participants at
         once: their keys are their own. What came of each, by participant.
 
-        lp2-stake sets a transaction's gas by an estimate against the chain's
-        pending state, which may hold another participant's transaction, or
-        the keeper's, that is mined after this one: the estimate then misses
-        a first write it must pay for, and the transaction runs out of gas.
-        An act whose receipt failed and whose trace shows a call out of gas,
-        with no revert data (world.mined_outcome), is sent again, alone, after
-        the round's other acts, up to RESENDS times; each resend is counted in
-        self.resent. Any other revert is a refusal, recorded with its code."""
+        lp2-stake sends with a fifth over its gas estimate, which covers a
+        first write that a transaction mined ahead of it adds. An act whose
+        receipt failed and whose trace shows a call out of gas, with no
+        revert data (world.mined_outcome), stops the run, naming it. Any
+        other revert is a refusal, recorded with its code."""
         def one(who):
             return who, [self.stake_act(a) for a in acts[who]]
         with ThreadPoolExecutor(ACTING) as pool:
             done = dict(pool.map(one, [w for w in acts if acts[w]]))
         for who, came in done.items():
             for i, got in enumerate(came):
-                for _ in range(RESENDS):
-                    if got["outcome"] != "out_of_gas":
-                        break
-                    self.resent.append(f"{who} {acts[who][i].act}: {got['detail']}")
-                    self.resent_total += 1
-                    got = came[i] = self.stake_act(acts[who][i])
                 if got["outcome"] == "out_of_gas":
-                    raise c.Failed(f"{who}'s {acts[who][i].act} ran out of gas {RESENDS + 1} times: {got['detail']}")
+                    raise c.Failed(f"{who}'s {acts[who][i].act} ran out of gas: {got['detail']}")
         return done
 
     async def job(self, act: Job) -> dict:
