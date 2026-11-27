@@ -102,16 +102,23 @@ def fast(path: Path, s: scenario.Scenario) -> int:
     try:
         r = 1  # from here an early stop names the round it stopped in
         play.play(s, world, rec, say)
+        r = 2
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
     except KeyboardInterrupt:
-        run["outcome"] = record.outcome(record.INCOMPLETE, len(rec.rounds) + 1 if r else None, "the run was stopped")
+        run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), "the run was stopped")
     except (world_module.FastWorldError, play.NoDoor, record.RecordError) as error:
-        run["outcome"] = record.outcome(record.INCOMPLETE, len(rec.rounds) + 1 if r else None, str(error))
+        run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), str(error))
     finally:
         rec.write_run()
     seconds = time.monotonic() - began
     say(f"  {len(rec.rounds)} round(s) in {seconds:.1f} s, {len(rec.rounds) / max(seconds, 1e-9):,.1f} a second")
     return show(run["outcome"])
+
+
+def stopped_in(at: int, rec: record.Record) -> int | None:
+    """The round an early stop names: none before the rounds start (at 0),
+    the round under way while they run (at 1), the last one played after (at 2)."""
+    return None if not at else len(rec.rounds) + (at == 1)
 
 
 def live(path: Path, s: scenario.Scenario) -> int:
@@ -147,6 +154,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
         rec.write_run()
         r = 1  # from here an early stop names the round it stopped in
         play.play(s, world, rec, say)
+        r = 2  # after the rounds, an early stop names the last round played
         totals = world.chain_totals()
         count = sum(n for n, _ in totals["by_payer_node"].values())
         say(f"  the chain shows {count} FeeSettled, {sum(v for _, v in totals['by_payer_node'].values()):,} micro-USDC:")
@@ -158,10 +166,10 @@ def live(path: Path, s: scenario.Scenario) -> int:
         say("  the explorer names " + ", ".join(f"{n} as {v!r}" for n, v in named.items()))
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
     except KeyboardInterrupt:
-        run["outcome"] = record.outcome(record.INCOMPLETE, len(rec.rounds) + 1 if r else None, "the run was stopped")
+        run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), "the run was stopped")
     except (world_module.c.Failed, world_module.c.NotRun, upstream.NotReady, scenario.ScenarioError,
             record.RecordError, play.NoDoor) as error:
-        run["outcome"] = record.outcome(record.INCOMPLETE, len(rec.rounds) + 1 if r else None, str(error))
+        run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), str(error))
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         world.close()

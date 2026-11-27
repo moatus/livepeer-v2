@@ -8,12 +8,15 @@ round's fees by node and each node's stake from a ledger call of the whole
 round. The calculator replays a ledger from fresh state on every call, so
 each call starts from the state the calculator gave at the end of the
 round before (each app's deposit and earmarks, as its own figures), not
-from the run's first round: a round costs the same at round 10 as at round
-10,000.
+from the run's first acts. The calculator still walks its rounds from 0 on
+each call, so a call costs more as the chain round grows.
 
 What it assumes, against a run on a chain: a job settles in the round it
 was sent; no jobs run at once, so capacity never binds; no latency, no
 gas. A delegator act is refused: the starting bonds are the only stake.
+A job its app's funds pay only in part books its whole price and keeps
+what the calculator paid of it; the rest stays carried. A live signer
+refuses such a job instead.
 """
 from __future__ import annotations
 
@@ -29,7 +32,8 @@ STAND_INS = ("Every ticket wins",
              "No jobs at once: capacity never binds",
              "No latency and no gas",
              "An earmark of one ticket face for each node, beside the budget",
-             "cost_micro_usdc, the file's assumed cost of a job")
+             "cost_micro_usdc, the file's assumed cost of a job",
+             "A job its app's funds pay only in part books its whole price")
 TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
 
 
@@ -41,6 +45,8 @@ class FastWorld:
     def __init__(self, s: scenario.Scenario):
         if os.environ.get(TEST_FAULT):
             raise FastWorldError(f"{TEST_FAULT} is a fault of a live node's advertised price; the fast world has none")
+        if s.apps and not s.orchestrators:
+            raise FastWorldError("the file has apps and no orchestrator: the calculator funds a payer only toward a node")
         self.s = s
         self.nodes = {o.name: o for o in s.orchestrators}
         self.apps = {a.name: a for a in s.apps}

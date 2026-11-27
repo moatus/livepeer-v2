@@ -75,7 +75,7 @@ def compare(one: Path, two: Path) -> list[str]:
     for r in range(n):
         for i, side in enumerate(per):
             to_date[i] += sum(v for k, v in side[r].items() if k.endswith(" fees")) if r < len(side) else 0
-        carried = [side[r]["carried"] if r < len(side) else side[-1]["carried"] for side in per]
+        carried = [side[min(r, len(side) - 1)]["carried"] if side else 0 for side in per]
         fees, held = to_date[0] - to_date[1], carried[0] - carried[1]
         out.append(f"| {r + 1} | {fees:,} | {held:,} | {fees + held:,} |")
     return out
