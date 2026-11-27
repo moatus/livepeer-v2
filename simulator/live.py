@@ -391,8 +391,10 @@ Unit = "fixed"
 
     # --- the world --------------------------------------------------------------
 
-    def settled(self, chain_round: int) -> tuple[dict, dict]:
-        fees, settled = {}, {}
+    def settled(self, chain_round: int) -> tuple[dict, dict, dict]:
+        """The chain round's FeeSettled: fees by node, settled by payer and
+        node, and each node's tickets as {gross: count}."""
+        fees, settled, tickets = {}, {}, {}
         for x in c.settlements():
             if x["round"] != chain_round:
                 continue
@@ -400,7 +402,9 @@ Unit = "fixed"
             fees[node] = fees.get(node, 0) + x["gross"]
             mine = settled.setdefault(payer, {})
             mine[node] = mine.get(node, 0) + x["gross"]
-        return fees, settled
+            counts = tickets.setdefault(node, {})
+            counts[x["gross"]] = counts.get(x["gross"], 0) + 1
+        return fees, settled, tickets
 
     def stakes(self, chain_round: int) -> dict[str, int]:
         nodes = [o.name for o in self.s.orchestrators]
@@ -564,7 +568,7 @@ Unit = "fixed"
         r = self.chain_round
         wait(f"chain round {r} to end", lambda: c.current_round() > r, ROUND_WAIT)
         ended = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
-        fees, settled = self.settled(r)
+        fees, settled, tickets = self.settled(r)
         stake = self.stakes(r)
         minted: dict[str, int] = {}
         for lg in c.logs(c.C["Claims"], CLAIMED, ended):
@@ -573,7 +577,7 @@ Unit = "fixed"
                 minted[node] = minted.get(node, 0) + int(lg["data"][2 + 64 * 2:2 + 64 * 3], 16)
         self.ended_block = self.round_start = ended
         self.chain_round = r + 1
-        return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted)
+        return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets)
 
     def explorer_round(self, r: int, block: int) -> dict:
         """The explorer's fees, stake and eligible reward for each node in chain

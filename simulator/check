@@ -389,7 +389,8 @@ def check_reconcile(s: scenario.Scenario) -> None:
     # Clipper's dub settles nothing: the drain's two rounds end with it unsettled.
     unpaid = changed(line, ("apps", "clipper", "settled"), lambda v: {"atlas": v["atlas"]})
     unpaid = changed(unpaid, ("orchestrators", "borealis", "fees"), lambda v: 0)
-    unpaid_read = dataclasses.replace(read, fees_micro_usdc={**read.fees_micro_usdc, "borealis": 0})
+    unpaid_read = dataclasses.replace(read, fees_micro_usdc={**read.fees_micro_usdc, "borealis": 0},
+                                      tickets_micro_usdc={**read.tickets_micro_usdc, "borealis": {}})
     unpaid = {**unpaid, **{k: v for k, v in record.round_line(without, 1, unpaid_read, acts, 0).items()
                           if k in ("fees_micro_usdc", "capped_wei", "orchestrators")}}
     shown = changed(run, ("explorer", "rounds", "3"), lambda v: explorer_of(unpaid))
@@ -428,6 +429,7 @@ def check_sums(s: scenario.Scenario) -> None:
     # Clipper's dub settles nothing, and two quiet drain rounds follow.
     dub = sum(a["booked_micro_usdc"] for a in acts if a["who"] == "clipper" and a["to"] == "borealis")
     unpaid = dataclasses.replace(read, fees_micro_usdc={**read.fees_micro_usdc, "borealis": 0},
+                                 tickets_micro_usdc={**read.tickets_micro_usdc, "borealis": {}},
                                  settled_micro_usdc={**read.settled_micro_usdc, "clipper": {
                                      n: v for n, v in read.settled_micro_usdc["clipper"].items() if n != "borealis"}})
     quiet = [RoundRead(read.chain_round + r, {}, read.stake_wei, {}) for r in (1, 2)]
@@ -652,8 +654,25 @@ def check_moving(_: scenario.Scenario) -> None:
     expect("emission shares that sum to a whole", scenario.announcements(shares.deployment)[0], ("emission", [900000, 10000, 90000]))
     cut = scenario.parse(text.replace(deploy, "node_cut_millionths = 600000\n" + deploy))
     expect("a changed fee cut's announcement", scenario.announcements(cut.deployment)[0], ("fee", [600000, 400000]))
-    figs = figures.round_figures(10, {"atlas": 2500000, "borealis": 0}, {"atlas": 1, "borealis": 1}, cut.deployment)
+    figs = figures.round_figures(10, {"atlas": 2500000, "borealis": 0}, {"atlas": 1, "borealis": 1}, cut.deployment,
+                                 {"atlas": {250000: 10}})
     expect("the calculator keeps the changed fee cut", figs["nodes"]["atlas"]["kept"], 1500000)
+    # R-03 floors each ticket's node amount: at a cut of 600,002, two tickets of
+    # 250,000 keep 150,000 each, 300,000, where one split of 500,000 would keep 300,001.
+    odd = scenario.parse(text.replace(deploy, "node_cut_millionths = 600002\n" + deploy))
+    figs = figures.round_figures(10, {"atlas": 500000, "borealis": 0}, {"atlas": 1, "borealis": 1}, odd.deployment,
+                                 {"atlas": {250000: 2}})
+    expect("two tickets of 250,000 at a cut of 600,002 keep", figs["nodes"]["atlas"]["kept"], 300000)
+    line = record.round_line(odd, 1, RoundRead(10, {"atlas": 500000}, {"atlas": 1, "borealis": 1}, {"studio": {"atlas": 500000}},
+                                               tickets_micro_usdc={"atlas": {250000: 2}}), [], 0)
+    expect("the round line keeps, ticket by ticket", line["orchestrators"]["atlas"]["kept"], 300000)
+    bad = copy.deepcopy(line)
+    bad["orchestrators"]["atlas"]["tickets_micro_usdc"] = {"250000": 1}
+    try:
+        record.check_round(bad)
+        FAILURES.append("a round line whose tickets do not add up to its fees was read")
+    except record.RecordError as error:
+        print(f"   refused: {error}")
     shown = json.loads((FORMATS / "deployment.json").read_text())
     expect("deployment.json's changed parameters", shown["changed_parameters"],
            record.changed_parameters(s, shown["first_chain_round"] - 1))
@@ -705,7 +724,8 @@ def check_claims(_: scenario.Scenario) -> None:
         read = RoundRead(line["chain_round"], {n: o["fees"] for n, o in nodes.items()},
                          {n: int(o["stake_wei"]) for n, o in nodes.items()},
                          {a: app["settled"] for a, app in line["apps"].items()},
-                         minted_wei={n: int(o["minted_wei"]) for n, o in nodes.items()})
+                         minted_wei={n: int(o["minted_wei"]) for n, o in nodes.items()},
+                         tickets_micro_usdc={n: record.tickets_of(o) for n, o in nodes.items()})
         expect(f"claim-round.jsonl round {line['round']}",
                record.round_line(s, line["round"], read, acts, line["carried_micro_usdc"]), line)
     by_chain = {x["chain_round"]: x for x in rounds}

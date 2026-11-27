@@ -69,6 +69,7 @@ class FastWorld:
         self.chain_round = FIRST_CHAIN_ROUND
         self.jobs: list[dict] = []  # the round's redeem steps, in the order its jobs were sent
         self.settled: dict[str, dict[str, int]] = {}
+        self.tickets: dict[str, dict[int, int]] = {}  # the round's tickets by node, {gross: count}
         file = {a.name: (a.budget_micro_usdc, {o.name: o.face_micro_usdc for o in s.orchestrators}) for a in s.apps}
         steps = self.state(s.apps, file, FIRST_CHAIN_ROUND - 1) + self.observe(FIRST_CHAIN_ROUND)
         out = self.ledger(steps)
@@ -147,15 +148,33 @@ class FastWorld:
                     "node": act.to, "created_round": str(r), "face_micro_usdc": str(face)} for _ in range(faces)]
         for i, x in enumerate(redeems):
             x["ticket"] += f"/{i}"
+        self.funds_before = self.funds
         out = self.ledger(self.state([self.apps[act.who]], self.funds, r - 1) + [dict(x) for x in redeems])
         paid = int(out["fees_micro_usdc"].get(str(r), {}).get(act.to, 0))
         self.funds = {**self.funds, act.who: self.carried(out)[act.who]}
         self.jobs += redeems
         mine = self.settled.setdefault(act.who, {})
         mine[act.to] = mine.get(act.to, 0) + paid
+        # Each ticket's gross, which R-03 splits on its own: the face, unless the
+        # app's funds paid the job in part, when each prefix of its tickets is asked.
+        grosses = [face] * faces if paid == faces * face else self.ticket_grosses(act, redeems, r)
+        counts = self.tickets.setdefault(act.to, {})
+        for gross in grosses:
+            if gross:
+                counts[gross] = counts.get(gross, 0) + 1
         code = out["refused"][0]["code"] if out["refused"] else None
         return {"outcome": "refused" if code else "succeeded", "code": code,
                 "booked_micro_usdc": act.price_micro_usdc if paid else 0}
+
+    def ticket_grosses(self, act: Job, redeems: list[dict], r: int) -> list[int]:
+        """What each of a job's tickets paid, from a ledger of each prefix of them."""
+        paid, out = 0, []
+        for i in range(1, len(redeems) + 1):
+            got = self.ledger(self.state([self.apps[act.who]], self.funds_before, r - 1) + [dict(x) for x in redeems[:i]])
+            now = int(got["fees_micro_usdc"].get(str(r), {}).get(act.to, 0))
+            out.append(now - paid)
+            paid = now
+        return out
 
     def end_round(self) -> RoundRead:
         """The round as one ledger from its start: its fees by node and each
@@ -171,8 +190,10 @@ class FastWorld:
                 by_node[n] = by_node.get(n, 0) + v
         if {n: v for n, v in by_node.items() if v} != fees or self.carried(out) != self.funds:
             raise FastWorldError(f"chain round {r}: the round's ledger and its jobs' ledgers differ")
-        read = RoundRead(r, fees, self.observed(steps, out, r), self.settled)
+        if {n: sum(g * c for g, c in t.items()) for n, t in self.tickets.items() if t} != fees:
+            raise FastWorldError(f"chain round {r}: the jobs' tickets do not add up to the round's fees")
+        read = RoundRead(r, fees, self.observed(steps, out, r), self.settled, tickets_micro_usdc=self.tickets)
         self.stake = self.observed(steps, out, r + 1)
-        self.fees_last, self.settled, self.jobs, self.start = fees, {}, [], self.funds
+        self.fees_last, self.settled, self.jobs, self.start, self.tickets = fees, {}, [], self.funds, {}
         self.chain_round = r + 1
         return read

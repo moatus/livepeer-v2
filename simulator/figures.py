@@ -45,11 +45,13 @@ def changed_calculator(changed: tuple[tuple[str, int], ...]):
 
 
 def round_figures(chain_round: int, fees: dict[str, int], stake_wei: dict[str, int],
-                  changed: dict[str, int] | None = None) -> dict:
+                  changed: dict[str, int] | None = None, tickets: dict[str, dict[int, int]] | None = None) -> dict:
     """The calculator's figures for a chain round with these fees and stakes,
     under the rulebook's parameters with `changed` (a scenario's [deployment],
     in force in every round the record holds), by node:
-    {"capped_wei": str, "nodes": {node: {"kept": int, "eligible_wei": str}}}."""
+    {"capped_wei": str, "nodes": {node: {"kept": int, "eligible_wei": str}}}.
+    A node's kept is split ticket by ticket, as R-03 floors each ticket's
+    node amount: `tickets` gives each node's settled tickets as {gross: count}."""
     calculate, parameters, values = changed_calculator(tuple(sorted((changed or {}).items())))
     nodes = [{"node": n, "fees_micro_usdc": str(fees.get(n, 0)), "stake_wei": str(stake_wei[n]), "score": str(SCORE)}
              for n in stake_wei]
@@ -58,8 +60,11 @@ def round_figures(chain_round: int, fees: dict[str, int], stake_wei: dict[str, i
     ceiling = calculate("ceiling", {"round": str(chain_round - 1)}, parameters, {})["ceiling_wei"]
     out = {}
     for n in nodes:
-        split = calculate("fee-split", {"gross_micro_usdc": n["fees_micro_usdc"],
-                                        "kept_millionths": values["default_fee_share_millionths"],
-                                        "bonds_wei": {n["node"]: n["stake_wei"]}}, parameters, {})
-        out[n["node"]] = {"kept": int(split["node_micro_usdc"]), "eligible_wei": str(rewards["paid_wei"][n["node"]])}
+        kept = 0
+        for gross, count in (tickets or {}).get(n["node"], {}).items():
+            split = calculate("fee-split", {"gross_micro_usdc": str(gross),
+                                            "kept_millionths": values["default_fee_share_millionths"],
+                                            "bonds_wei": {n["node"]: n["stake_wei"]}}, parameters, {})
+            kept += count * int(split["node_micro_usdc"])
+        out[n["node"]] = {"kept": kept, "eligible_wei": str(rewards["paid_wei"][n["node"]])}
     return {"capped_wei": str(ceiling - rewards["minted_wei"]), "nodes": out}

@@ -27,7 +27,7 @@ REFUSED_JOB = ("round", "who", "act", "capability", "to", "outcome", "code", "bo
 ROUND = ("round", "chain_round", "fees_micro_usdc", "stake_wei", "capped_wei", "orchestrators", "apps",
          "carried_micro_usdc")
 NODE = ("fees", "kept", "stake_wei", "eligible_wei", "cost", "fee_share_millionths", "stake_share_millionths",
-        "minted_wei")
+        "minted_wei", "tickets_micro_usdc")
 APP = ("booked", "settled", "unserved")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
@@ -102,7 +102,8 @@ def jobs_of(acts: list[dict]) -> list[dict]:
 def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[dict], carried: int) -> dict:
     """A round's line of rounds.jsonl: what was read of its chain round, the
     calculator's figures for those fees and stakes, and the round's acts."""
-    calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei, s.deployment)
+    calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei, s.deployment,
+                                 read.tickets_micro_usdc)
     mine = [a for a in jobs_of(acts) if a["round"] == round_]
     total_fees, total_stake = sum(read.fees_micro_usdc.values()), sum(read.stake_wei.values())
     orchestrators = {}
@@ -115,7 +116,9 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
                                  "cost": sum(costs[a["capability"]] for a in served),
                                  "fee_share_millionths": share(read.fees_micro_usdc.get(o.name, 0), total_fees),
                                  "stake_share_millionths": share(read.stake_wei[o.name], total_stake),
-                                 "minted_wei": str(read.minted_wei.get(o.name, 0))}
+                                 "minted_wei": str(read.minted_wei.get(o.name, 0)),
+                                 "tickets_micro_usdc": {str(g): c for g, c in
+                                                        sorted(read.tickets_micro_usdc.get(o.name, {}).items())}}
     apps = {}
     for app in s.apps:
         booked = {}
@@ -161,6 +164,13 @@ def check_round(line: dict) -> None:
     keys("a round line", line, ROUND)
     for name, node in line["orchestrators"].items():
         keys(f"round {line['round']} node {name}", node, NODE)
+        tickets = node["tickets_micro_usdc"]
+        if not isinstance(tickets, dict) or not all(isinstance(g, str) and g.isdigit() and int(g) > 0 and isinstance(c, int)
+                                                    and not isinstance(c, bool) and c > 0 for g, c in tickets.items()):
+            raise RecordError(f"round {line['round']} node {name}: tickets_micro_usdc {tickets!r}")
+        if sum(int(g) * c for g, c in tickets.items()) != node["fees"]:
+            raise RecordError(f"round {line['round']} node {name}: its tickets sum to"
+                              f" {sum(int(g) * c for g, c in tickets.items())}, its fees are {node['fees']}")
     for name, app in line["apps"].items():
         keys(f"round {line['round']} app {name}", app, APP)
 
@@ -222,7 +232,8 @@ def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bo
         read = RoundRead(line["chain_round"], {n: o["fees"] for n, o in nodes.items()},
                          {o.name: int(nodes.get(o.name, {}).get("stake_wei", 0)) for o in s.orchestrators},
                          {a: dict(app["settled"]) for a, app in line["apps"].items()},
-                         minted_wei={n: int(o.get("minted_wei", 0)) for n, o in nodes.items()})
+                         minted_wei={n: int(o.get("minted_wei", 0)) for n, o in nodes.items()},
+                         tickets_micro_usdc={n: tickets_of(o) for n, o in nodes.items()})
         want = round_line(s, r, read, by_round.get(r, []), booked - settled)
         want["capped_wei"] = line["capped_wei"]
         for n, o in want["orchestrators"].items():
@@ -230,6 +241,11 @@ def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bo
                 o[figure] = nodes.get(n, {}).get(figure)
         if line != want:
             raise RecordError(f"round {r}: " + "; ".join(differences(line, want)))
+
+
+def tickets_of(node: dict) -> dict[int, int]:
+    """A round line node's tickets, {gross: count}, as whole numbers."""
+    return {int(g): c for g, c in node.get("tickets_micro_usdc", {}).items()}
 
 
 def by_round_of(acts: list[dict]) -> dict[int, list[dict]]:
@@ -364,7 +380,8 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                 return outcome(SETTLED_OVER_BOOKED, r, f"{app} settled {-v} micro-USDC more on {node} than it booked")
         fees = {n: o["fees"] for n, o in line["orchestrators"].items()}
         stake = {n: int(o["stake_wei"]) for n, o in line["orchestrators"].items()}
-        calc = figures.round_figures(line["chain_round"], fees, stake, s.deployment)
+        calc = figures.round_figures(line["chain_round"], fees, stake, s.deployment,
+                                     {n: tickets_of(o) for n, o in line["orchestrators"].items()})
         for n, o in line["orchestrators"].items():
             for figure in ("kept", "eligible_wei"):
                 if o[figure] != calc["nodes"][n][figure]:

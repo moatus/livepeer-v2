@@ -93,6 +93,9 @@ class RoundRead:
     explorer: dict | None = None
     # Per node, the LPT its claims run in this round minted (Claimed: paid).
     minted_wei: dict[str, int] = field(default_factory=dict)
+    # Per node, the tickets settled in this round, as {gross: count}: what
+    # the round's fees are summed from, and what R-03 splits one by one.
+    tickets_micro_usdc: dict[str, dict[int, int]] = field(default_factory=dict)
 
 
 class World(Protocol):

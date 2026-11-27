@@ -165,7 +165,12 @@ booked and not yet settled. Each node's `fee_share_millionths` and
 `stake_share_millionths` are its fees and its stake over the round's, in
 millionths, floored, as the explorer computes them, null when the total
 is 0; its `minted_wei` is what the claims run in this chain round for it
-minted, read from the chain. `capped_wei` is what the stake cap and rounding
+minted, read from the chain; its `tickets_micro_usdc` is the tickets
+settled for it in this chain round, `{gross: count}` (each `FeeSettled`
+live; each redeem that paid, in a world with no chain), which add up to
+its `fees`. `kept` is split ticket by ticket, as R-03 floors each ticket's
+node amount: at a fee cut of 600,002, two tickets of 250,000 keep 150,000
+each, 300,000, where one split of their 500,000 would keep 300,001. `capped_wei` is what the stake cap and rounding
 leave of the nodes' part, not the round's never-minted amount.
 The record's reader and writer refuse a round line whose own sums differ
 from what they are summed from: the round's fees and stake from its nodes',

@@ -34,7 +34,11 @@ def figures(line: dict) -> dict[str, int]:
     out = {}
     for n, o in line["orchestrators"].items():
         for figure in record.NODE:
-            out[f"{n} {figure}"] = int(o[figure])
+            if figure == "tickets_micro_usdc":
+                for gross, count in o[figure].items():
+                    out[f"{n} tickets of {gross}"] = count
+            elif o[figure] is not None:  # a share is null in a round with no fees or no stake
+                out[f"{n} {figure}"] = int(o[figure])
     out["capped_wei"] = int(line["capped_wei"])
     for a, app in line["apps"].items():
         out[f"{a} booked"] = sum(app["booked"].values())
