@@ -16,9 +16,10 @@ builds it, its Go modules, the tiny model (about 145 MB, checked against its
 sha256) and the model server's image (pinned by digest). These are kept in
 `.cache/demo/`, so later runs start at once. A run takes about three minutes.
 
-It uses fourteen local ports from 47700 (`LP2_DEMO_PORT_BASE=48000 ./dev demo`
-moves them) and stops everything it started when it ends, including on
-Ctrl-C. Two runs at once need separate checkouts as well as separate ports,
+It uses fourteen local ports from 27700 (`LP2_DEMO_PORT_BASE=28000 ./dev demo`
+moves them), below the ports Linux gives outgoing connections (from 32768),
+so none of them can be taken by one. It stops everything it started when
+it ends, including on Ctrl-C. Two runs at once need separate checkouts as well as separate ports,
 since each run starts by clearing `.cache/demo/run/`. It never touches a
 public chain: everything runs on a local chain with throwaway keys made by
 the run.
@@ -166,7 +167,7 @@ then shows nodes N and M paid once a round with nobody acting, a node whose
 runner never answers given up at the 10 s bound while they are still paid,
 and a sender restarted within a round paying nobody twice, and it reads
 each node's tickets and payouts from the chain. A run takes about three
-and a half minutes, and uses 14 local ports, from 47700 to 24 above it.
+and a half minutes, and uses 14 local ports, from 27700 to 24 above it.
 
 Beside the sender runs `lp2-faucet`, which holds a faucet account's key and
 gives each node the Registry shows registered one grant of test LPT (1,000
@@ -207,7 +208,7 @@ that `./calculator/check` reproduces, and checks the container's explorer
 against it. The pool is not seeded, so no buy
 draws the network share or burns LPT and the case holds every LPT and USDC
 movement. A run takes about 12 minutes once the image is built. It uses
-seven local ports, from `LP2_DEMO_PORT_BASE` (47700 unless set) to 30 above
+seven local ports, from `LP2_DEMO_PORT_BASE` (27700 unless set) to 30 above
 it; the chain and the sender also listen on Docker's bridge address, where
 the container reaches them.
 

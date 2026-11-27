@@ -40,7 +40,7 @@ allows it.
 | `LP2_DEPLOYER_PASSWORD_FILE` | A file that holds that password, outside the repository |
 | `LP2_STATE_DIR` | A directory outside the repository. It holds the keys the run makes, the addresses, the steps done, the logs, the node's data and the run's `manifest.json`. Keep it: N's key is the team node's identity |
 | `LP2_ROLE_GAS_WEI` | Optional. The gas money the deployer gives each of N, P, V and the keeper. The default is 0.003 ETH |
-| `LP2_DEMO_PORT_BASE` | Optional. Moves the local ports of the node, the signer and the model (default 47700) |
+| `LP2_DEMO_PORT_BASE` | Optional. Moves the local ports of the node, the signer and the model (default 27700) |
 | `LP2_RPC_BATCH_SIZE` | Optional. The most calls in one JSON-RPC batch (default 100) |
 | `LP2_LOG_PAGE_BLOCKS` | Optional. The most blocks asked for in one `eth_getLogs` (default 5000). Lower it for an endpoint that caps the range below that |
 

@@ -26,7 +26,7 @@ Environment (all required but the last four):
   LP2_ROLE_GAS_WEI            gas money the deployer gives each of N, P, V and
                               the keeper (default 3000000000000000, 0.003 ETH)
   LP2_DEMO_PORT_BASE          moves the local ports of the node, signer and
-                              model (default 47700)
+                              model (default 27700)
   LP2_RPC_BATCH_SIZE          the most calls in one JSON-RPC batch (default 100)
   LP2_LOG_PAGE_BLOCKS         the most blocks asked for in one eth_getLogs
                               (default 5000; common.LOG_PAGE)

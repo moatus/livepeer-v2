@@ -45,7 +45,7 @@
 
 Exit 0 every figure equal and every behaviour seen; 1 a figure differed or
 a behaviour was missing; 2 the demo could not run (a tool, a download or a
-port). Environment: LP2_DEMO_PORT_BASE (default 47700) moves the ports the
+port). Environment: LP2_DEMO_PORT_BASE (default 27700) moves the ports the
 demo uses; LP2_NODE_SOURCE fetches the pinned node commit from another
 clone of it.
 """
