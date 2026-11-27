@@ -22,7 +22,7 @@ PRICE_NOT_ON_FACE = "PRICE_NOT_ON_FACE"
 LPT_WEI = 10**18
 MILLION = 10**6
 MAX_FACES = 100  # a price is 1 to 100 whole faces of its node
-ROUTES = ("lowest_price",)
+ROUTES = ("lowest_price", "stake_weighted")
 STRATEGIES = ("hold",)
 
 
@@ -61,6 +61,16 @@ class App:
     route: str
     demand: dict[str, int]  # base jobs a round, by capability
     vary_millionths: int
+    demand_from: tuple[tuple[int, dict[str, int]], ...] = ()  # (round, base from that round on), rounds ascending
+
+    def demand_at(self, round_: int) -> dict[str, int]:
+        """The base demand in force in the file's round: `demand`, or the
+        last step of `demand_from` whose round is at or before it."""
+        base = self.demand
+        for start, step in self.demand_from:
+            if start <= round_:
+                base = step
+        return base
 
 
 @dataclass(frozen=True)
@@ -112,9 +122,11 @@ TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
 CAPABILITY = {"runner": str}
 ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int}
 OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micro_usdc": int}
-APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int}
+APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
+       "demand_from": list}
+STEP = {"round": int, "demand": dict}
 DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str}
-OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count"}
+OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
 POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count"}
 
@@ -179,13 +191,21 @@ def parse(text: str) -> Scenario:
         entry(raw, APP, raw.get("name"), required=("name", "budget_micro_usdc", "route", "demand"))
         name = claim(raw["name"])
         known(raw["route"], ROUTES, name, "route")
-        for capability, base in raw["demand"].items():
-            known(capability, capabilities, name, "capability")
-            whole(base, name, f"demand.{capability}", positive=False)
+        demand(raw["demand"], capabilities, name, "demand")
         vary = raw.get("vary_millionths", 0)
         if vary > MILLION:
             raise ScenarioError(SCENARIO_UNREADABLE, name, "vary_millionths is at most 1000000")
-        apps.append(App(name, raw["budget_micro_usdc"], raw["route"], dict(raw["demand"]), vary))
+        steps = []
+        for step in raw.get("demand_from", []):
+            if not isinstance(step, dict):
+                raise ScenarioError(SCENARIO_UNREADABLE, name, "each of demand_from is a table")
+            entry(step, STEP, name)
+            if not (steps[-1][0] if steps else 0) < step["round"] <= top["rounds"]:
+                raise ScenarioError(SCENARIO_UNREADABLE, name, f"demand_from's rounds ascend, each once, from 1 to"
+                                    f" {top['rounds']}; round {step['round']} does not")
+            demand(step["demand"], capabilities, name, f"demand_from round {step['round']}")
+            steps.append((step["round"], dict(step["demand"])))
+        apps.append(App(name, raw["budget_micro_usdc"], raw["route"], dict(raw["demand"]), vary, tuple(steps)))
 
     nodes = [o.name for o in orchestrators]
     delegators = []
@@ -205,6 +225,13 @@ def parse(text: str) -> Scenario:
 
     return Scenario(top["name"], top["seed"], top["rounds"], capabilities,
                     tuple(orchestrators), tuple(apps), tuple(delegators))
+
+
+def demand(table: dict, capabilities: dict, name: str, what: str) -> None:
+    """A demand table: base jobs a round, each of a capability the file has."""
+    for capability, base in table.items():
+        known(capability, capabilities, name, "capability")
+        whole(base, name, f"{what}.{capability}", positive=False)
 
 
 def valid(name: str) -> None:

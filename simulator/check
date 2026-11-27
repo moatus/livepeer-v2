@@ -4,7 +4,12 @@ reader and the calculator. No chain, node or network; seconds.
 
 - formats/first-loop.toml is read, with the faces, prices and participants
   its conventions give.
-- Each file in formats/wrong/ is refused with the code it is named for.
+- Each file in formats/wrong/ is refused with the code its name begins with.
+- formats/routes.toml is read with its routes and demand steps, and
+  formats/route-draws.jsonl, every route draw its stake_weighted app takes
+  in round 2, is recomputed by that app's decide (strategies.py) with the
+  node each draw gives; demand steps out of order, past the last round, or
+  with an unknown key or capability are refused with their codes.
 - formats/draws.jsonl holds every draw the file's round 2 takes, each
   recomputed from its seed, name, round and purpose, with the jobs it gives.
 - A zero price, a number too long to read and an empty counted name are
@@ -101,7 +106,7 @@ def refused(*cases: tuple[str, str], code: str) -> None:
 
 def check_wrong(_: scenario.Scenario) -> None:
     wrong = sorted((FORMATS / "wrong").glob("*.toml"))
-    codes = {path.stem for path in wrong}
+    codes = {code(path) for path in wrong}
     expect("one wrong file per scenario code", codes, {scenario.SCENARIO_UNREADABLE, scenario.UNKNOWN_FIELD,
                                                        scenario.DUPLICATE_NAME, scenario.UNKNOWN_NAME,
                                                        scenario.PRICE_NOT_ON_FACE})
@@ -109,10 +114,56 @@ def check_wrong(_: scenario.Scenario) -> None:
         try:
             scenario.read(path)
         except scenario.ScenarioError as error:
-            expect(f"wrong/{path.name} refused", error.code, path.stem)
+            expect(f"wrong/{path.name} refused", error.code, code(path))
             print(f"   refused {path.name}: {error}")
         else:
-            FAILURES.append(f"wrong/{path.name} was read, expected {path.stem}")
+            FAILURES.append(f"wrong/{path.name} was read, expected {code(path)}")
+
+
+def code(path: Path) -> str:
+    """The code a wrong file is refused with: its name up to the first -."""
+    return path.stem.partition("-")[0]
+
+
+def check_routes(_: scenario.Scenario) -> None:
+    """formats/routes.toml: a stake_weighted route's draws and the nodes they
+    give, and an app's demand steps as the reader reads them."""
+    text = (FORMATS / "routes.toml").read_text()
+    s = scenario.parse(text)
+    apps = {a.name: a for a in s.apps}
+    expect("routes.toml's routes", {a.name: a.route for a in s.apps}, {"studio": "stake_weighted", "clipper": "lowest_price"})
+    expect("clipper's base demand by round", [apps["clipper"].demand_at(r) for r in range(1, 7)],
+           [{"caption": 2, "dub": 1}] * 2 + [{"caption": 2, "dub": 3}] * 2 + [{}] * 2)
+    lines = [json.loads(line) for line in (FORMATS / "route-draws.jsonl").read_text().splitlines()]
+    stake = {o.name: stake_lpt(s, o.name) * scenario.LPT_WEI for o in s.orchestrators}
+    view = world.View(2, {n: dataclasses.replace(v, stake_wei=stake[n]) for n, v in world.offers_of(s).items()})
+    taken = []
+
+    def draw(purpose: str) -> int:
+        taken.append(purpose)
+        return s.draw("studio", 2, purpose)
+    jobs = strategies.decide(apps["studio"], view, draw)
+    expect("studio's route draws in route-draws.jsonl", [d["purpose"] for d in lines], taken)
+    expect("studio's jobs in round 2", [(j.capability, j.to, j.price_micro_usdc) for j in jobs],
+           [("caption", d["to"], {"atlas": 250000, "borealis": 300000}[d["to"]]) for d in lines])
+    total = sum(stake.values())
+    for d in lines:
+        what = f"draw {d['seed']}/{d['name']}/{d['round']}/{d['purpose']}"
+        got = scenario.draw(d["seed"], d["name"], d["round"], d["purpose"])
+        expect(what, str(got), d["draw"])
+        expect(f"{what} point", str(got * total >> 64), d["point"])
+        print(f"   studio round 2 {d['purpose']}: point {d['point']} of {total}, to {d['to']}")
+    step = '{ round = 3, demand = { caption = 2, dub = 3 } }'
+    refused(("a demand step in round 0", text.replace(step, step.replace("round = 3", "round = 0"))),
+            ("a demand step past the last round", text.replace(step, step.replace("round = 3", "round = 7"))),
+            ("two demand steps in one round", text.replace(step, step.replace("round = 3", "round = 5"))),
+            ("a demand step that is not a table", text.replace(step, "3")),
+            ("a demand step with no round", text.replace(step, step.replace("round = 3, ", ""))),
+            code=scenario.SCENARIO_UNREADABLE)
+    refused(("a demand step with another key", text.replace(step, step.replace("round = 3,", "round = 3, vary_millionths = 1,"))),
+            code=scenario.UNKNOWN_FIELD)
+    refused(("a demand step of a capability the file lacks", text.replace(step, step.replace("dub = 3", "upscale = 3"))),
+            code=scenario.UNKNOWN_NAME)
 
 
 def check_draws(s: scenario.Scenario) -> None:
@@ -355,6 +406,7 @@ def main() -> int:
         print(f"failed   formats/first-loop.toml was refused: {error}")
         return 1
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
+                       ("routes and demand steps", check_routes),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
