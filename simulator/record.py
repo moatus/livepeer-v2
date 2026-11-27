@@ -207,6 +207,9 @@ def read(folder: Path) -> tuple[scenario.Scenario, dict, list[dict], list[dict]]
     for line in rounds:
         check_round(line)
     check_rollups(s, acts, rounds)
+    found = holds_together(s, run, acts, rounds)
+    if found:
+        raise RecordError(found)
     return s, run, acts, rounds
 
 
@@ -361,10 +364,43 @@ def outcome(code: str, round_: int | None = None, detail: str = "") -> dict:
     return {"code": code, "round": round_, "detail": detail}
 
 
+CLAIM_WINDOW = 21  # rounds after the reward delay (R-12)
+
+
+def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[dict]) -> str | None:
+    """What makes a record impossible, or None: a claim that succeeded in a
+    chain round outside its earning round's claim window (R-12: the earning
+    round plus the reward delay in force, to 21 rounds after), and a value
+    the file's [deployment] changes that run.json does not list in
+    changed_parameters and stand_ins."""
+    delay = s.deployment.get("reward_delay_rounds") or (scenario.rulebook_parameters()["reward_delay_rounds"]
+                                                         if any(a["act"] == "claim" for a in acts) else 0)
+    executed = {line["round"]: line["chain_round"] for line in rounds}
+    for a in acts:
+        if a["act"] != "claim" or a["outcome"] != "succeeded" or a["round"] not in executed:
+            continue
+        at, earned = executed[a["round"]], a["earned_round"]
+        if not earned + delay <= at <= earned + delay + CLAIM_WINDOW:
+            return (f"{a['who']}'s claim of chain round {earned} succeeded in chain round {at}, outside its claim"
+                    f" window, rounds {earned + delay} to {earned + delay + CLAIM_WINDOW}")
+    listed = run["changed_parameters"]
+    counts_from = {c["counts_from_chain_round"] for c in listed}
+    want = changed_parameters(s, min(counts_from)) if len(counts_from) == 1 else changed_parameters(s, 0)
+    if listed != want or (want and want[0]["counts_from_chain_round"] > (run["first_chain_round"] or 0)):
+        return f"run.json's changed_parameters {listed} are not the file's [deployment], {s.deployment}, in force by its round 1"
+    missing = [x for x in stand_ins(s) if x not in run["stand_ins"]]
+    if missing:
+        return f"run.json's stand_ins do not list {'; '.join(missing)}"
+    return None
+
+
 def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[dict]) -> dict:
     """The record's outcome: RECONCILED, or the first of the four failures
     found, in round order (formats/README.md)."""
     live = run["way"] == "live"
+    found = holds_together(s, run, acts, rounds)
+    if found:
+        return outcome(INCOMPLETE, None, f"the record does not hold together: {found}")
     by_round = by_round_of(acts)
     left: dict[tuple[str, str], int] = {}
     for i, line in enumerate(rounds):

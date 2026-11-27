@@ -743,6 +743,7 @@ def check_claims(_: scenario.Scenario) -> None:
     more["orchestrators"]["atlas"]["minted_wei"] = str(int(more["orchestrators"]["atlas"]["minted_wei"]) + 1)
     expect("the chain minted one wei more than the claims", (record.minted(more, mine, by_chain) or ("",))[0],
            record.CALCULATOR_DIFFERS)
+    check_together(s, acts, rounds)
     stake = record.read_lines(FORMATS / "stake-acts.jsonl")
     for number, x in enumerate(stake, 1):
         try:
@@ -757,6 +758,52 @@ def check_claims(_: scenario.Scenario) -> None:
         except record.RecordError:
             continue
         FAILURES.append(f"a broken act line was read: {broken}")
+
+
+def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> None:
+    """claim-round.jsonl as a whole record of two rounds, its changed values
+    listed as deployment.json lists them: it reconciles. A claim of a round
+    that was not yet claimable where it ran, or a changed value missing from
+    run.json, makes the record impossible: reconciliation gives INCOMPLETE and
+    the reader refuses the folder."""
+    first = rounds[0]["round"]
+    acts = [{**a, "round": a["round"] - first + 1} for a in acts]
+    # as a record of these two rounds alone, every booking settles in its round: nothing is carried
+    rounds = [{**x, "round": x["round"] - first + 1, "carried_micro_usdc": 0} for x in rounds]
+    s = dataclasses.replace(s, rounds=len(rounds))
+    shown = json.loads((FORMATS / "deployment.json").read_text())
+    run = json.loads((FORMATS / "run.json").read_text())
+    run.update(name=s.name, way="fast", seed=s.seed, rounds=s.rounds, first_chain_round=rounds[0]["chain_round"],
+               strategies={}, accounts={}, explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
+               changed_parameters=shown["changed_parameters"], stand_ins=run["stand_ins"] + shown["stand_ins"])
+    claim = next(i for i, a in enumerate(acts) if a["act"] == "claim")
+
+    def moved(to):
+        return [{**a, "earned_round": to} if i == claim else a for i, a in enumerate(acts)]
+    cases = (("the record", acts, run, record.RECONCILED),
+             ("a claim of the round it ran in", moved(rounds[-1]["chain_round"]), run, record.INCOMPLETE),
+             ("a claim of a later round", moved(rounds[-1]["chain_round"] + 4), run, record.INCOMPLETE),
+             ("no changed parameters listed", acts, {**run, "changed_parameters": []}, record.INCOMPLETE),
+             ("no stand-ins listed for them", acts, {**run, "stand_ins": shown["stand_ins"][:1]}, record.INCOMPLETE))
+    text = (FORMATS / "moving-stake.toml").read_text().replace("rounds = 6", f"rounds = {s.rounds}")
+    for what, these, r, want in cases:
+        got = record.reconcile(s, r, these, rounds)
+        print(f"   {what}: {got['code']}{': ' + got['detail'] if got['detail'] else ''}")
+        expect(f"{what} reconciles to", got["code"], want)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "scenario.toml").write_text(text)
+            (folder / "run.json").write_text(json.dumps(r))
+            (folder / "acts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in these))
+            (folder / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in rounds))
+            try:
+                record.read(folder)
+                read = True
+            except record.RecordError as error:
+                read = False
+                if want == record.RECONCILED:
+                    print(f"   refused: {error}")
+            expect(f"the reader reads {what}", read, want == record.RECONCILED)
 
 
 def main() -> int:
