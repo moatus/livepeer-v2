@@ -10,7 +10,7 @@ never renamed.
 
 | File | Is |
 |---|---|
-| `first-loop.toml` | A scenario file. Its nodes take their faces from their smallest price; its keys, a node's `ticket_face_micro_usdc`, which `../check` reads too, an app's `demand_from`, which `routes.toml` shows, the keys `moving-stake.toml` adds and `[buyback]`, which `live-buyback/` shows, are the whole format. Any other key is refused `UNKNOWN_FIELD` |
+| `first-loop.toml` | A scenario file whose nodes take their faces from their smallest price |
 | `routes.toml` | A scenario file with both routes, one app on each, and an app whose demand steps up at round 3 and stops at round 5 |
 | `route-draws.jsonl` | Every route draw `routes.toml`'s `stake_weighted` app takes in round 2, with the point it gives among the nodes' stakes and the node chosen |
 | `wrong/<CODE>.toml`, `wrong/<CODE>-<what>.toml` | Files the reader refuses, each with the code its name begins with: at least one for each scenario code |
@@ -23,8 +23,7 @@ never renamed.
 | `stake-acts.jsonl` | Lines of `acts.jsonl` for every act on stake and rewards, succeeded and refused |
 | `claim-round.jsonl` | Two rounds of `moving-stake.toml` in `acts.jsonl` and `rounds.jsonl`: the second holds the nodes' claims of the first and what they minted |
 | `live-start/` | The first four rounds of a live run of `../stake-follows-fees.toml`, as its run folder, with claims, transfers and withdrawals of parts read from the chain: the record `../check` makes a report of |
-| `live-buyback/` | A live run of `../two-apps.toml` with `[buyback]`, as its run folder: after the drain, the test pool seeded at the file's price and one buy that burned what it bought, read from the chain |
-| `deployment.json` | `run.json`'s `changed_parameters` and the stand-ins they add, for `moving-stake.toml` |
+| `live-buyback/` | A live run of `../two-apps.toml` with `[buyback]` added, as its run folder: after the drain, the test pool seeded at the file's price and one buy that burned what it bought, read from the chain |
 
 Whole numbers only: micro-USDC, whole LPT, millionths; wei as decimal
 strings in the record.
@@ -94,7 +93,7 @@ and mines through the 7 rounds of notice at setup, in seconds; the file's
 round 1 is the chain round after they count, so every round the record
 holds has them. The calculator takes the same values. `run.json` lists each one in
 `changed_parameters` (`name`, `value`, `rulebook`,
-`counts_from_chain_round`) and in `stand_ins`, as `deployment.json` shows,
+`counts_from_chain_round`) and in `stand_ins`, as `live-start/run.json` shows,
 and a run prints them with its figures.
 
 **`[buyback]`.** Optional: `pool_usdc_micro_usdc` and `pool_lpt`, the
@@ -109,8 +108,9 @@ fresh mock USDC, pokes the Buyback, sets the chain's next block one TWAP
 interval on, and calls `buy()` once (R-16): the buy spends what the
 network holds up to the slippage bound, swaps it for LPT at the pool and
 burns the burn share of what it bought. A buy runs once a round at most,
-so what one buy leaves held stays held, and the record says how much. The
-fast world has no pool and refuses the key `UNKNOWN_NAME`.
+so what one buy leaves held stays held, and the record says how much. A
+fast run makes the same seed, poke and buy, once after the drain, as the
+calculator's buyback case for the record's tickets.
 
 **Strategies.** A strategy is a name; its options are keys of the entry
 that no other strategy takes, each required with it (`UNKNOWN_FIELD` on
@@ -237,27 +237,15 @@ it was found at (null for `RECONCILED`) and what it found.
 | `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept`; a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after |
 | `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
-**The report.** A run leaves `report.html` in its folder, and
-`../report <run folder>` makes it again from a kept one: one page, with no
-script and no network, drawn from the record alone. It adds no field to
-the record. Each figure a rule defines on it is the calculator's for the
-record's fees, stake and tickets, and each round where the record's own
-figure differs is marked. A run with a buy shows the chain's figures for
-it, the `Bought` event's and the Broker's balance, beside what claims
-minted and the stand-in price, and whether reconciliation found them the
-calculator's; a page of a buy that does not reconcile fails its check. A delegator's **yield** is its LPT reward over
+**The report.** A run leaves `report.html` in its folder (`../report.py`
+says what it shows); it adds no field to the record. A delegator's
+**yield** is its LPT reward over
 the run divided by its average bonded stake, sampled at the start of each
 of the file's rounds the record holds, the drain left out: a return in
 simulated LPT over the run, not a yearly rate. Its
 LPT reward is its parts of the rounds its nodes claimed in the run,
 withdrawn or not, from the calculator's ledger replaying the record's
 acts on stake (starting bonds the round before the file's first, each
-act in the chain round of its file round); the report gives it only when
-that replay gives every node's stake and every holder's parts withdrawn
-as the record has them, and every claim minted its earning round's
-eligible reward; a mint that differs is shown as an observation and left
-out of every minted figure. Its bonded stake in a round is its starting bond
-with the bonds, rebonds and unbonds before that round; a transfer moves it
-and it stays bonded. By strategy the report gives count, mean, minimum and
-maximum. A record in an older format, which the reader refuses, still
-gets a page, which says what the record lacks.
+act in the chain round of its file round). Its bonded stake in a round is
+its starting bond with the bonds, rebonds and unbonds before that round; a
+transfer moves it and it stays bonded.

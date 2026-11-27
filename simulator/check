@@ -708,10 +708,15 @@ def check_moving(_: scenario.Scenario) -> None:
         FAILURES.append("a round line whose tickets do not add up to its fees was read")
     except record.RecordError:
         pass
-    shown = json.loads((FORMATS / "deployment.json").read_text())
-    expect("deployment.json's changed parameters", shown["changed_parameters"],
+    shown = json.loads((FORMATS / "live-start" / "run.json").read_text())  # a live run of the same [deployment]
+    expect("live-start's changed parameters", shown["changed_parameters"],
            record.changed_parameters(s, shown["first_chain_round"] - 1))
-    expect("deployment.json's stand-ins", shown["stand_ins"], record.stand_ins(s))
+    expect("live-start's stand-ins for them", deployment_stand_ins(shown), record.stand_ins(s))
+
+
+def deployment_stand_ins(run: dict) -> list[str]:
+    """The stand-ins a run.json lists for its [deployment]'s changed values."""
+    return [x for x in run["stand_ins"] if x.endswith("([deployment])")]
 
 
 def check_decisions(_: scenario.Scenario) -> None:
@@ -895,7 +900,7 @@ def check_redeem_again(s: scenario.Scenario) -> None:
 
 def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> None:
     """claim-round.jsonl as a whole record of two rounds, its changed values
-    listed as deployment.json lists them: it reconciles. A claim of a round
+    listed as live-start's run.json lists them: it reconciles. A claim of a round
     that was not yet claimable where it ran, or a changed value missing from
     run.json, makes the record impossible: reconciliation gives INCOMPLETE and
     the reader refuses the folder."""
@@ -904,11 +909,12 @@ def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -
     # as a record of these two rounds alone, every booking settles in its round: nothing is carried
     rounds = [{**x, "round": x["round"] - first + 1, "carried_micro_usdc": 0} for x in rounds]
     s = dataclasses.replace(s, rounds=len(rounds))
-    shown = json.loads((FORMATS / "deployment.json").read_text())
+    shown = json.loads((FORMATS / "live-start" / "run.json").read_text())
+    listed = deployment_stand_ins(shown)
     run = json.loads((FORMATS / "run.json").read_text())
     run.update(name=s.name, way="fast", seed=s.seed, rounds=s.rounds, first_chain_round=rounds[0]["chain_round"],
                strategies={}, accounts={}, explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
-               changed_parameters=shown["changed_parameters"], stand_ins=run["stand_ins"] + shown["stand_ins"])
+               changed_parameters=shown["changed_parameters"], stand_ins=run["stand_ins"] + listed)
     claim = next(i for i, a in enumerate(acts) if a["act"] == "claim")
 
     def moved(to):
@@ -916,7 +922,7 @@ def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -
     cases = (("the record", acts, run, record.RECONCILED),
              ("a claim of the round it ran in", moved(rounds[-1]["chain_round"]), run, record.INCOMPLETE),
              ("no changed parameters listed", acts, {**run, "changed_parameters": []}, record.INCOMPLETE),
-             ("no stand-ins listed for them", acts, {**run, "stand_ins": shown["stand_ins"][:1]}, record.INCOMPLETE))
+             ("no stand-ins listed for them", acts, {**run, "stand_ins": listed[:1]}, record.INCOMPLETE))
     text = (FORMATS / "moving-stake.toml").read_text().replace("rounds = 6", f"rounds = {s.rounds}")
     for what, these, r, want in cases:
         got = record.reconcile(s, r, these, rounds)

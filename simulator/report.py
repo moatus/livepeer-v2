@@ -13,7 +13,12 @@ calculator's: kept, eligible_wei and capped_wei come from figures.py for
 the record's fees, stake and tickets, and a delegator's or an operator's
 LPT from the calculator's ledger replaying the record's acts. Where the
 record's own figure differs from the calculator's, the page says so in
-that round. Nothing here computes a rule. A buy after the drain is shown
+that round. Delegators' yields (formats/README.md) are given, with each
+strategy's count, mean, minimum and maximum, only when that replay gives
+every node's stake and every holder's parts withdrawn as the record has
+them and every claim minted its earning round's eligible reward; a mint
+that differs is shown as an observation and left out of every minted
+figure. Nothing here computes a rule. A buy after the drain is shown
 as the chain gave it: its figures are the Bought
 event's and the Broker's balance, beside what reconciliation against the
 calculator's buyback case found, and `verify` fails a page of a buy that

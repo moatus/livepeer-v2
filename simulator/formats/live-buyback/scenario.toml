@@ -1,5 +1,6 @@
 # Two apps pay one node for one capability at one price, for three rounds.
-# simulator/run simulator/two-apps.toml runs it on a fresh local testnet.
+# simulator/two-apps.toml with [buyback] added. simulator/run
+# simulator/formats/live-buyback/scenario.toml runs it on a fresh local testnet.
 name = "two-apps-buyback"
 seed = 7
 rounds = 3
