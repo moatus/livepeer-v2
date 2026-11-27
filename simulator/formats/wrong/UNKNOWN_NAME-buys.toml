@@ -1,0 +1,12 @@
+# A way of buying the simulator does not have.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[buyback]
+pool_usdc_micro_usdc = 1000000000
+pool_lpt = 200
+buys = "every_hour"

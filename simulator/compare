@@ -16,9 +16,28 @@ mean, lowest and highest over the rounds both records have from round
 --from on (1 when not given), and each run's acts by kind and outcome, in
 all and in the round with most.
 
+With buys on schedule it adds each round's market (the pool's reserves and
+spot price, the TWAP, the USDC spent, the LPT bought and burned, what stayed
+held, refusals) and reconciles the total spent in micro-USDC: its
+difference between the runs is the difference in the network's receipts
+less the difference in what is held at the end, and the receipts'
+difference has two named parts, the network share of lost tickets (none
+without a fault) and the tickets settled across a node-cut change's first
+round at the other cut. A spend difference they leave is printed as a
+reconciliation error. The LPT burned is given apart, in wei, beside each
+run's spend and average price paid.
+
+It also prints the exact projection: for every act line its file round,
+`who`, `act` and scheduled inputs (a trade's input; an announcement's
+group, values and counts_from_round; a job's capability, node and booking;
+an act on stake's arguments, its rounds as file rounds), leaving out
+chain-round offsets and what an act received. For files whose decisions
+read no fees the projection is equal in both ways.
+
 A figure is a sum over rounds: the drain's rounds count, and a round one
 record lacks counts as zero there; a second difference is over the rounds
-both records have. Exit 0 printed, 1 a folder refused, 64 usage.
+both records have. Exit 0 printed and the projections equal, 1 a folder
+refused, 2 the projections differ, 64 usage.
 """
 from __future__ import annotations
 
@@ -28,8 +47,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import figures as rule_figures  # noqa: E402
 import record  # noqa: E402
 import scenario  # noqa: E402
+from world import STAKE_ACTS  # noqa: E402
+
+PROJECTION_DIFFERS = 2
 
 
 def figures(line: dict) -> dict[str, int]:
@@ -48,10 +71,133 @@ def figures(line: dict) -> dict[str, int]:
         for n, v in app["settled"].items():
             out[f"{a} settled on {n}"] = v
     out["carried"] = line["carried_micro_usdc"]
+    m = line.get("market")
+    if m is not None:
+        out["market spent"] = (m["buy"] or {}).get("usdc_in_micro_usdc", 0)
+        out["market LPT bought"] = int((m["buy"] or {}).get("lpt_out_wei", 0))
+        out["market LPT burned"] = int((m["buy"] or {}).get("burned_wei", 0))
+        out["market buys refused"] = int(m["refused"] is not None)
     return out
 
 
-def compare(one: Path, two: Path, first: int = 1) -> list[str]:
+def projection(run: dict, acts: list[dict]) -> list[tuple]:
+    """Every act line's file round, who, act and scheduled inputs; rounds an
+    act on stake names, as file rounds."""
+    first = run["first_chain_round"] or 1
+    out = []
+    for a in acts:
+        if a["act"] == "job":
+            inputs = (a["capability"], a["to"], a["booked_micro_usdc"])
+        elif a["act"] == "announce":
+            inputs = (a["group"], tuple(a["values"]), a["counts_from_round"])
+        elif a["act"] in record.TRADE_ACTS:
+            inputs = tuple((k, a[k]) for k in ("usdc_micro_usdc", "lpt_wei") if k in a)
+        else:
+            inputs = tuple((k, a[k] - first + 1 if k == "earned_round" else
+                            tuple(r - first + 1 for r in a[k]) if k == "earned_rounds" else a[k])
+                           for k in STAKE_ACTS.get(a["act"], ()))
+        out.append((a["round"], a["who"], a["act"], inputs))
+    return out
+
+
+def spent(run: dict) -> int:
+    return sum(x["bought"]["usdc_in_micro_usdc"] for x in (run.get("buyback") or {}).get("steps", []) if x["bought"])
+
+
+def burned(run: dict) -> int:
+    return sum(int(x["bought"]["burned_wei"]) for x in (run.get("buyback") or {}).get("steps", []) if x["bought"])
+
+
+def bought(run: dict) -> int:
+    return sum(int(x["bought"]["lpt_out_wei"]) for x in (run.get("buyback") or {}).get("steps", []) if x["bought"])
+
+
+def receipts(rounds: list[dict]) -> int:
+    """The network's share of every ticket the record settled (R-03, the calculator's kept)."""
+    return sum(o["fees"] - o["kept"] for line in rounds for o in line["orchestrators"].values())
+
+
+def settled_before(rounds: list[dict], r: int) -> dict[int, int]:
+    """Tickets settled before the file's round r, {gross: count}."""
+    out: dict[int, int] = {}
+    for line in rounds:
+        if line["round"] < r:
+            for o in line["orchestrators"].values():
+                for g, k in record.tickets_of(o).items():
+                    out[g] = out.get(g, 0) + k
+    return out
+
+
+def across_cut(s: scenario.Scenario, rounds1: list[dict], rounds2: list[dict]) -> int:
+    """A − B of the network's receipts from tickets settled on the other side
+    of a node-cut change's first round: for each gross, the tickets one run
+    settled before that round and the other from it, each at the share the
+    calculator gives it under the cut before and the cut after."""
+    out = 0
+    for a in s.announcements:
+        if a.group != "fee":
+            continue
+        k = a.counts_from_round
+        one, two = settled_before(rounds1, k), settled_before(rounds2, k)
+        for g in set(one) | set(two):
+            crossed = one.get(g, 0) - two.get(g, 0)
+            if crossed:
+                share = [g - rule_figures.round_figures(1, {"n": g}, {"n": 0}, s.in_force(r), {"n": {g: 1}})["nodes"]["n"]["kept"]
+                         for r in (k - 1, k)]
+                out += crossed * (share[0] - share[1])
+    return out
+
+
+def market_lines(s: scenario.Scenario, run1: dict, run2: dict, rounds1: list[dict], rounds2: list[dict]) -> list[str]:
+    """Each round's market in both runs, then the spend reconciled in micro-USDC and the burn apart."""
+    out = ["", "Market by round (A, B; times from each run's setup poke):", "",
+           "| Round | Time A | Time B | Spot A | Spot B | TWAP x112 A | TWAP x112 B | Spent A | Spent B | Burned wei A |"
+           " Burned wei B | Held A | Held B | Refused A | Refused B |", "|---:|" + "---:|" * 14]
+    zero = []
+    for run in (run1, run2):
+        poke = next((x for x in run["buyback"]["steps"] if x["action"] == "poke"), {"time": 0})
+        zero.append(poke["time"])
+    buys = [[x for x in run["buyback"]["steps"] if x["action"] == "buy"] for run in (run1, run2)]
+    for i in range(max(len(rounds1), len(rounds2))):
+        cells = []
+        lines = [rounds[i] if i < len(rounds) else None for rounds in (rounds1, rounds2)]
+        get = lambda j, f: "—" if lines[j] is None else f(lines[j]["market"])  # noqa: E731
+        cells += [str(buys[j][i]["time"] - zero[j]) if i < len(buys[j]) else "—" for j in (0, 1)]
+        cells += [get(j, lambda m: f"{m['spot_micro_usdc']:,}") for j in (0, 1)]
+        cells += [get(j, lambda m: (m["buy"] or {}).get("twap_x112", "—")) for j in (0, 1)]
+        cells += [get(j, lambda m: f"{(m['buy'] or {}).get('usdc_in_micro_usdc', 0):,}") for j in (0, 1)]
+        cells += [get(j, lambda m: (m["buy"] or {}).get("burned_wei", "0")) for j in (0, 1)]
+        cells += [get(j, lambda m: f"{m['held_micro_usdc']:,}") for j in (0, 1)]
+        cells += [get(j, lambda m: (m["refused"] or {}).get("code", "")) for j in (0, 1)]
+        out.append(f"| {(lines[0] or lines[1])['round']} | " + " | ".join(cells) + " |")
+    spend = [spent(run1), spent(run2)]
+    held = [run1["buyback"]["held_after_micro_usdc"], run2["buyback"]["held_after_micro_usdc"]]
+    got = [receipts(rounds1), receipts(rounds2)]
+    lost = 0  # no fault, no lost ticket
+    cut = across_cut(s, rounds1, rounds2)
+    error = (spend[0] - spend[1]) - ((lost + cut) - (held[0] - held[1]))
+    out += ["", "The spend reconciled, micro-USDC (A − B):", "",
+            "| | A | B | A − B |", "|---|---:|---:|---:|",
+            f"| spent by the buys | {spend[0]:,} | {spend[1]:,} | {spend[0] - spend[1]:,} |",
+            f"| the network's receipts | {got[0]:,} | {got[1]:,} | {got[0] - got[1]:,} |",
+            f"| held at the end | {held[0]:,} | {held[1]:,} | {held[0] - held[1]:,} |",
+            f"| receipts: the network share of lost tickets | | | {lost:,} |",
+            f"| receipts: tickets settled across a node-cut change at the other cut | | | {cut:,} |",
+            f"| receipts not explained by those two parts | | | {(got[0] - got[1]) - lost - cut:,} |"]
+    out.append("")
+    out.append(f"reconciliation error: {error:,} micro-USDC of the spend difference is not explained" if error else
+               "The spend difference is the receipts' named parts less the difference in what is held: no reconciliation error.")
+    price = [f"{spend[j] * scenario.LPT_WEI // bought(run) / scenario.MILLION:,.6f}" if bought(run) else "—"
+             for j, run in enumerate((run1, run2))]
+    out += ["", "The burn, apart (no part of it is assigned to receipts or holdings):", "",
+            "| | A | B | A − B |", "|---|---:|---:|---:|",
+            f"| LPT burned, wei | {burned(run1)} | {burned(run2)} | {burned(run1) - burned(run2)} |",
+            f"| USDC spent, micro-USDC | {spend[0]:,} | {spend[1]:,} | {spend[0] - spend[1]:,} |",
+            f"| average price paid, USDC per LPT | {price[0]} | {price[1]} | |"]
+    return out
+
+
+def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
     runs = []
     for folder in (one, two):
         s, run, acts, rounds = record.read(folder)
@@ -60,7 +206,16 @@ def compare(one: Path, two: Path, first: int = 1) -> list[str]:
     a, b = f"{run1['way']} {Path(one).name}", f"{run2['way']} {Path(two).name}"
     out = [f"A: {a}, {len(rounds1)} round lines, {run1['outcome']['code']}",
            f"B: {b}, {len(rounds2)} round lines, {run2['outcome']['code']}",
-           f"acts: {'the same' if acts1 == acts2 else 'they differ'} ({len(acts1)} and {len(acts2)} lines)", ""]
+           f"acts: {'the same' if acts1 == acts2 else 'they differ'} ({len(acts1)} and {len(acts2)} lines)"]
+    p1, p2 = projection(run1, acts1), projection(run2, acts2)
+    same = p1 == p2
+    out.append(f"exact projection: {'equal' if same else 'it differs'} ({len(p1)} and {len(p2)} act lines)")
+    if not same:
+        diff = [(i, x, y) for i, (x, y) in enumerate(zip(p1, p2)) if x != y][:10]
+        out += [f"  act line {i + 1}: A {x}, B {y}" for i, x, y in diff]
+        if len(p1) != len(p2):
+            out.append(f"  A has {len(p1)} act lines, B {len(p2)}")
+    out.append("")
     per = [[figures(line) for line in rounds] for rounds in (rounds1, rounds2)]
     n = max(len(rounds1), len(rounds2))
     names = list(dict.fromkeys(k for side in per for line in side for k in line))
@@ -106,7 +261,9 @@ def compare(one: Path, two: Path, first: int = 1) -> list[str]:
                     by[x["round"]] = by.get(x["round"], 0) + 1
             cells += [f"{sum(by.values()):,}", f"{max(by.values(), default=0):,}"]
         out.append(f"| {k} | {' | '.join(cells)} |")
-    return out
+    if s1.on_schedule and run1.get("buyback") and run2.get("buyback"):
+        out += market_lines(s1, run1, run2, rounds1, rounds2)
+    return out, same
 
 
 def main(argv: list[str]) -> int:
@@ -117,11 +274,12 @@ def main(argv: list[str]) -> int:
         print(__doc__.strip().splitlines()[2].strip())
         return 64
     try:
-        print("\n".join(compare(Path(argv[0]), Path(argv[1]), first)))
+        lines, same = compare(Path(argv[0]), Path(argv[1]), first)
     except (record.RecordError, scenario.ScenarioError) as error:
         print(f"refused a record: {error}")
         return 1
-    return 0
+    print("\n".join(lines))
+    return 0 if same else PROJECTION_DIFFERS
 
 
 if __name__ == "__main__":

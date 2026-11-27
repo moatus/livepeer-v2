@@ -1,0 +1,11 @@
+# An announcement of the round length, fixed at deployment.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[announcements]]
+round = 1
+values = { round_length_blocks = 100 }

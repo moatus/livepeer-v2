@@ -1,0 +1,17 @@
+# A trade that both buys and sells: a trade is exactly one of a buy, a sell and an addition of depth.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[buyback]
+pool_usdc_micro_usdc = 1000000000
+pool_lpt = 200
+buys = "on_schedule"
+
+[[traders]]
+name = "trader"
+strategy = "path"
+trades = [{ round = 3, usdc_in_micro_usdc = 30000000, lpt_in = 1 }]

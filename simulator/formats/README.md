@@ -26,6 +26,8 @@ never renamed.
 | `stake-acts.jsonl` | Lines of `acts.jsonl` for every act on stake and rewards, succeeded and refused |
 | `claim-round.jsonl` | Two rounds of `moving-stake.toml` in `acts.jsonl` and `rounds.jsonl`: the second holds the nodes' claims of the first and what they minted |
 | `live-start/` | The first four rounds of a live run of `../stake-follows-fees.toml`, as its run folder, with claims, transfers and withdrawals of parts read from the chain: the record `../check` makes a report of |
+| `market-calendar.toml` | A scenario whose Buyback buys on the deployment's schedule during the run, from a pool a trader moves by buying, adding depth and selling, with a node cut announced in round 1 that counts from round 8 |
+| `live-market/` | A live run of `market-calendar.toml`, as its run folder: a buy or a refusal in every round and one after, the trader's trades, tickets settled before and after a buy, and the node cut's change in force from round 8, read from the chain |
 | `live-buyback/` | A live run of `../two-apps.toml` with `[buyback]` added, as its run folder: after the drain, the test pool seeded at the file's price and one buy that burned what it bought, read from the chain |
 
 Whole numbers only: micro-USDC, whole LPT, millionths; wei as decimal
@@ -159,6 +161,61 @@ so what one buy leaves held stays held, and the record says how much. A
 fast run makes the same seed, poke and buy, once after the drain, as the
 calculator's buyback case for the record's tickets.
 
+**Buys on schedule.** `[buyback]` may name `buys`: `"after_drain"`, the
+default, the one buy above; or `"on_schedule"` (any other is
+`UNKNOWN_NAME`). On schedule, the run seeds the pool and pokes it at setup,
+and every round it executes, the file's and the drain's, has a market step,
+with one more in the round after the last it executed. In it the chain's
+clock moves one TWAP interval (the latest block's time plus 3,600 s); then
+each trader's trades of the round, in the file's order (none in a drain
+round or the last one); then one `buy()`, and a `poke()` only when that buy
+was refused. The run's own account calls both (anyone may, R-16). Whatever
+is held at the end is recorded. A run without blocks puts the seed at time
+0, the poke at 1, and its n-th round's step at 1 + n × 3,600, that round's
+tickets just before its buy.
+
+**Traders.** `[[traders]]` names a trader (`count` as for any entry) with
+`strategy = "path"` (another is `UNKNOWN_NAME`) and that strategy's one
+option, `trades` (missing: `SCENARIO_UNREADABLE`): a list of
+`{ round = r, ... }`, the rounds ascending, each from 1 to `rounds`, each
+entry exactly one of `usdc_in_micro_usdc = n` (it buys LPT: `swap` with
+`usdc_micro_usdc`), `lpt_in = n` whole LPT (it sells: `swap` with
+`lpt_wei`), or `add_usdc_micro_usdc = n, add_lpt = m` (it adds depth:
+`mint`, which off the pool's ratio also moves the price). A round out of
+order or out of range, or an entry that is not exactly one of these, is
+`SCENARIO_UNREADABLE`; another key is `UNKNOWN_FIELD`; an amount whose wei
+or micro-USDC passes the pool's 112 bits is `VALUE_OUT_OF_RANGE`. A file
+with a trader needs `[buyback]` with `buys = "on_schedule"`
+(`SCENARIO_UNREADABLE`). A trader decides nothing from the view, and the
+view holds nothing about the pool: both ways send the same trades, and the
+price path is their effect. It gets exactly what its trades send at setup,
+fresh mock USDC and the deployer's genesis LPT. Live, a trade sends its
+input to the pool, then `swap` for v2's `getAmountOut` at the reserves just
+before it, as a router fills in a trade, or `mint`. A trade that would
+receive nothing stops the run `INCOMPLETE`, naming it.
+
+**Announcements.** `[[announcements]]` holds entries
+`{ round = r, values = { <name> = n, ... } }`: the names, ranges and codes
+of `[deployment]`, checked under the values in force at r (`UNKNOWN_FIELD`,
+`NOT_ADJUSTABLE`, `VALUE_OUT_OF_RANGE`, `IDENTITY_NOT_WHOLE`; the
+half-life and the buyback values `UNKNOWN_NAME`). Each group an entry
+names is one act, `announce`, by the Parameters' authority `G`, in
+ascending group number, entries of one round in the file's order. A group
+is announced whole: the names the entry leaves out take the values in
+force at r, not pending ones. A change counts from round r + 7 (R-25's
+notice), which must be at most `rounds`, and a group may not be announced
+again while an earlier announcement of it is pending (both
+`SCENARIO_UNREADABLE`). Live, `lp2-params announce` is sent in r's chain
+round and the notice is real. A refused announcement stops the run
+`INCOMPLETE`. Each round line's `kept`, `eligible_wei` and `capped_wei`
+are the calculator's under the values in force in that round: group 1 for
+the round a fee is redeemed in, group 2 for the earning round.
+
+**The round's steps**, in both ways: (1) none yet; (2) the views; (3) the
+apps' jobs; (4) the orchestrators' and delegators' acts; (5) the
+authority's announcements; (6) the market step; (7) the round ends. A drain
+round runs steps 1 and 6 only.
+
 **Strategies.** A strategy is a name; its options are keys of the entry
 that no other strategy takes, each required with it (`UNKNOWN_FIELD` on
 another strategy, `SCENARIO_UNREADABLE` missing). It decides only from the
@@ -215,7 +272,14 @@ name: `bond`, `unbond` and `rebond` a `node` and an `amount_wei`;
 `transfer` `from`, `to` and `amount_wei`; `withdraw-unbonded` none;
 `withdraw-parts` and `withdraw-fees` a `node` and `earned_rounds`;
 `claim` a `node` and an `earned_round`. Nodes by name, wei as decimal
-strings, rounds as chain rounds. Then `outcome`; a refused act carries
+strings, rounds as chain rounds.
+An announcement's line is
+`{"round":r,"who":"G","act":"announce","group":"fee","values":[...],"counts_from_round":r+7,"outcome":...}`,
+its group as `lp2-params` spells it (`code` when refused). A trader's line
+is `swap` with `usdc_micro_usdc` or `lpt_wei`, or `mint` with both, then
+where it was mined, `chain_round`, `time` (the block's), `block` and
+`index` (null without blocks), its `outcome`, and for a swap what it
+received, `lpt_out_wei` or `usdc_out_micro_usdc`. Then `outcome`; a refused act carries
 `code`, the contract's own refusal code (`AMOUNT_TOO_LARGE`,
 `CLAIM_TOO_EARLY`, ...), whether the act was refused when asked or when
 mined, or the raw revert data (`0x` when empty) when the contracts declare
@@ -240,6 +304,15 @@ its `fees`. `kept` is split ticket by ticket, as R-03 floors each ticket's
 node amount: at a fee cut of 600,002, two tickets of 250,000 keep 150,000
 each, 300,000, where one split of their 500,000 would keep 300,001. `capped_wei` is what the stake cap and rounding
 leave of the nodes' part, not the round's never-minted amount.
+With buys on schedule a round line
+also holds `market`, the round's market step: the pool's reserves after it
+(`usdc_micro_usdc`, `lpt_wei`) and its spot price, `spot_micro_usdc` per
+whole LPT, floored; the `buy`'s `twap_x112`, `usdc_in_micro_usdc`,
+`lpt_out_wei` and `burned_wei`, or null; the buy's `refused` code with
+R-16's `args`, or null; the poke's `poke_refused`, or null; and
+`held_micro_usdc`, the network's USDC held after the buy. Live these are
+read from the chain; without one they are the calculator's case and its
+reserves after each step.
 The record's reader and writer refuse a round line whose own sums differ
 from what they are summed from: the round's fees and stake from its nodes',
 `cost` and `booked` and `unserved` from the acts, `carried` from the acts'
@@ -312,7 +385,14 @@ deployment's `split_millionths` of what is bought (`burn`, `treasury`, `validato
 the Broker held before and after (`held_before_micro_usdc`, `held_after_micro_usdc`), and each `step`
 (`seed`, `poke`, `buy`) with its `chain_round`, its block's `time`, its `refused` code and arguments or
 null, and for a buy that took effect `bought`, the `Bought` event's `usdc_in_micro_usdc`,
-`lpt_out_wei`, `burned_wei`, `max_in_micro_usdc` and `twap_x112`; and `outcome`: its `code`, the round
+`lpt_out_wei`, `burned_wei`, `max_in_micro_usdc` and `twap_x112`; with buys on schedule, every
+step, the seed and the poke at setup, then each buy and each poke after a refused one, also holds its
+file `round` (null at setup and in the round after the last), `block` and transaction `index` (null
+without blocks), and a buy `tickets_before`, the tickets settled in its chain round at an earlier block
+and index, `{gross: count}`: the calculator's case places those before the buy and the round's other
+tickets after it, each at the chain round it settled in, so the cut in force is that round's (record.py,
+`market_steps`); a changed parameter of `[[announcements]]` is one entry per name it gives, with
+`announced_chain_round` added, and is not a stand-in; and `outcome`: its `code`, the round
 it was found at (null for `RECONCILED`) and what it found.
 
 | Outcome | When |
@@ -320,8 +400,8 @@ it was found at (null for `RECONCILED`) and what it found.
 | `RECONCILED` | None of the four below |
 | `SETTLED_OVER_BOOKED` | At a round's end, an app's settled to date on a node exceeds its booked to date |
 | `BOOKED_UNSETTLED` | When the drain ends, an app has booked more on a node than was settled |
-| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept`; a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after |
-| `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
+| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept`; a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places |
+| `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
 **The report.** A run leaves `report.html` in its folder (`../report.py`
 says what it shows); it adds no field to the record. A delegator's

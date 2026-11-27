@@ -8,7 +8,12 @@ keeper, and the explorer with a labels file naming every account. Each
 delegator gets a key and its LPT and bonds to the node it starts on, with
 lp2-stake, before the file's round 1. A scenario's [deployment] is
 announced by the Parameters' authority at setup, and the run mines through
-the 7 rounds of notice before it starts. Each round, orchestrators and
+the 7 rounds of notice before it starts; an [[announcements]] entry is
+announced in its round's chain round, and its notice is real. With
+[buyback] buys = "on_schedule", the pool is seeded and poked at setup and
+each round's market step (play.py) moves the chain's clock one TWAP
+interval, sends each trader's trades and calls buy(), and poke() when the
+buy was refused, from the run's own account. Each round, orchestrators and
 delegators act on stake through lp2-stake, as their own keys, and the
 round's view is read once for them all. Each app
 is Builder Core embedded, with no usage source and a selection policy that
@@ -247,6 +252,8 @@ class LiveWorld:
         self.redeemed_again: list[str] = []           # each node's redemption the run sent again
         self.redeem_settled = 0                       # of those, the ones whose resend settled
         self.not_redeemed: list[str] = []             # each one not sent again: its estimate refused, or the send failed
+        self.bb: dict | None = None                   # run.json's buyback, with buys on schedule
+        self.market_read: dict | None = None          # the round's market step, for its read
 
     # --- setup ----------------------------------------------------------------
 
@@ -279,7 +286,7 @@ class LiveWorld:
         pw.write_text(os.urandom(16).hex())
         pw.chmod(0o600)
         self.keys = {}
-        authority = ["G"] if s.deployment else []  # Parameters' authority, to announce [deployment]
+        authority = ["G"] if s.deployment or s.announcements else []  # Parameters' authority, to announce
         for who in ("deployer", "Treasury", "Keeper", "Redeemer", *authority, *self.names()):
             c.new_key(who)
             if who not in ("deployer", "Treasury", "Redeemer"):
@@ -301,6 +308,7 @@ class LiveWorld:
         for a in s.apps:
             for i, o in enumerate(s.orchestrators):
                 c.fund(a.name, a.budget_micro_usdc if i == 0 else 0, o.face_micro_usdc, o.name)
+        self.bb = self.seed_market() if s.on_schedule else None
         setup_round = c.current_round()
         held = f"; {len(s.delegators)} delegator(s) bonded" if s.delegators else ""
         self.say(f"  in chain round {setup_round}: {', '.join(o.name for o in s.orchestrators)} registered and bonded;"
@@ -353,7 +361,8 @@ class LiveWorld:
                                            "advertised_micro_usdc": {x.capability: self.advertised(o.name, x) for x in o.offers}}
                                   for o in s.orchestrators},
                 "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS) + record.stand_ins(s) + fault,
-                "changed_parameters": record.changed_parameters(s, counts_from) if counts_from else [],
+                "changed_parameters": (record.changed_parameters(s, counts_from) if counts_from else [])
+                + record.calendar_parameters(s, first),
                 "node": c.MANIFEST["node"]["commit"]}
 
     def change_parameters(self, pw: Path) -> int | None:
@@ -384,7 +393,8 @@ class LiveWorld:
     def names(self) -> list[str]:
         """Every participant of the file, in its order: nodes, apps, delegators."""
         s = self.s
-        return [o.name for o in s.orchestrators] + [a.name for a in s.apps] + [d.name for d in s.delegators]
+        return ([o.name for o in s.orchestrators] + [a.name for a in s.apps] + [d.name for d in s.delegators]
+                + [x.name for x in s.traders])
 
     def lp2_stake(self, who: str, *argv: str) -> tuple[str, str]:
         """lp2-stake as `who`: its output, a refusal included, and its errors."""
@@ -659,7 +669,8 @@ Unit = "fixed"
                 minted[node] = minted.get(node, 0) + int(lg["data"][2 + 64 * 2:2 + 64 * 3], 16)
         self.ended_block = self.round_start = ended
         self.chain_round = r + 1
-        return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets)
+        market, self.market_read = self.market_read, None
+        return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets, market)
 
     def wait_round_end(self, r: int) -> None:
         """Wait for chain round r to end, searching for a node's redemption
@@ -757,18 +768,146 @@ Unit = "fixed"
         return out
 
     def buy_back(self) -> dict | None:
-        """[buyback]: one buy and burn after the drain (burn.py), or None."""
+        """[buyback]: one buy and burn after the drain (burn.py), or None; on
+        schedule, every step the run made, with what is held at the end."""
         import burn
+        if self.bb is not None:
+            self.bb["held_after_micro_usdc"] = burn.held()
+            return self.bb
         return burn.buy(self.s.buyback, self.say) if self.s.buyback else None
+
+    # --- the calendar and the market ------------------------------------------------
+
+    def announce_group(self, a: scenario.Announcement) -> dict:
+        """lp2-params announce, as the Parameters' authority, in this chain
+        round: succeeded when it counts from seven rounds on, else refused
+        with the contract's code."""
+        r = c.current_round()
+        if r != self.chain_round:
+            raise c.Failed(f"the {a.group} announcement of round {a.round} would be sent in chain round {r},"
+                           f" not {self.chain_round}")
+        out = c.sh([str(c.RUN / "bin" / "lp2-params"), "--rpc-url", c.RPC, "--parameters-address", c.C["Parameters"],
+                    "--round-clock-address", c.C["RoundClock"], "--keystore-file", str(self.keys["G"]),
+                    "--keystore-password-file", str(c.RUN / "pw"), "announce", a.group, *map(str, a.values)], check=False)
+        refused = [line for line in out.splitlines() if line.startswith("refused: ")]
+        if refused:
+            return {"outcome": "refused", "code": refused[-1].split()[1]}
+        if f"counts from round {r + NOTICE}" not in out:
+            raise c.Failed(f"lp2-params announce {a.group}: {out[-300:]}")
+        self.say(f"    announced {a.group} {' '.join(map(str, a.values))} in chain round {r}, in force from chain round"
+                 f" {r + NOTICE}")
+        return {"outcome": "succeeded", "code": None}
+
+    def scheduled(self, action: str, round_: int | None, r: dict, refused: dict | None = None,
+                  bought: dict | None = None) -> dict:
+        """A buyback step as run.json records it on schedule, from its receipt."""
+        import burn
+        block = int(r["blockNumber"], 16)
+        step = {"action": action, "round": round_, "chain_round": c.current_round(block), "time": burn.bb.block_time(r),
+                "block": block, "index": int(r["transactionIndex"], 16), "refused": refused, "bought": bought}
+        if action == "buy":
+            step["tickets_before"] = {}
+        return step
+
+    def seed_market(self) -> dict:
+        """At setup: each trader funded with what its trades send (fresh mock
+        USDC and the deployer's genesis LPT), the pool seeded with the file's
+        reserves and poked. run.json's `buyback`, so far."""
+        import burn
+        s, deployer, tp = self.s, c.KEY["deployer"], c.C["TestPool"]
+        for x in s.traders:
+            usdc, lpt = sum(t.usdc_micro_usdc for t in x.trades), sum(t.lpt_wei for t in x.trades)
+            if usdc:
+                c.send(deployer, c.C["MockUSDC"], "mint(address,uint256)", c.ADDR[x.name], usdc)
+            if lpt:
+                c.send(deployer, c.C["TestLPT"], "transfer(address,uint256)", c.ADDR[x.name], lpt)
+        usdc, lpt_wei = s.buyback.pool_usdc_micro_usdc, s.buyback.pool_lpt * scenario.LPT_WEI
+        c.send(deployer, c.C["MockUSDC"], "mint(address,uint256)", tp, usdc)
+        c.send(deployer, c.C["TestLPT"], "transfer(address,uint256)", tp, lpt_wei)
+        steps = [self.scheduled("seed", None, c.send(deployer, tp, "mint(address)", c.ADDR["deployer"]))]
+        poked = c.send(deployer, c.C["Buyback"], "poke()", gas=burn.bb.GAS)
+        steps.append(self.scheduled("poke", None, poked, burn.bb.refusal_of(poked)))
+        self.market_read = None
+        return {"pool_usdc_micro_usdc": usdc, "pool_lpt_wei": str(lpt_wei),
+                "split_millionths": {k: int(c.PARAMS[f"buyback_{k}_ppm"]) for k in ("burn", "treasury", "validator")},
+                "held_before_micro_usdc": burn.held(), "steps": steps, "held_after_micro_usdc": burn.held()}
+
+    def trade(self, r: int, who: str, x: scenario.Trade) -> dict:
+        """One trade as its trader: its input sent to the pool, then swap() for
+        v2's getAmountOut at the reserves just before it, as a router fills
+        it in, or mint(). Its act line."""
+        bb = __import__("burn").bb
+        key, me, tp = c.KEY[who], c.ADDR[who], c.C["TestPool"]
+        usdc_reserve, lpt_reserve = bb.reserves()
+        received = {}
+        if x.act == "swap":
+            pay, (ri, ro) = (x.usdc_micro_usdc, (usdc_reserve, lpt_reserve)) if x.usdc_micro_usdc else (x.lpt_wei, (lpt_reserve, usdc_reserve))
+            out = pay * 997 * ro // (ri * 1000 + pay * 997)
+            if out == 0:
+                raise c.Failed(f"{who}'s trade of round {r}, {x.inputs()}, would receive nothing")
+            token = c.C["MockUSDC"] if x.usdc_micro_usdc else c.C["TestLPT"]
+            c.send(key, token, "transfer(address,uint256)", tp, pay)
+            # out is LPT for USDC in, USDC for LPT in
+            lpt_out = bool(x.usdc_micro_usdc)
+            a0, a1 = ((0, out) if bb.usdc_is_0() else (out, 0)) if lpt_out else ((out, 0) if bb.usdc_is_0() else (0, out))
+            got = c.send(key, tp, "swap(uint256,uint256,address,bytes)", a0, a1, me, "0x")
+            received = {"lpt_out_wei": str(out)} if lpt_out else {"usdc_out_micro_usdc": out}
+        else:
+            c.send(key, c.C["MockUSDC"], "transfer(address,uint256)", tp, x.usdc_micro_usdc)
+            c.send(key, c.C["TestLPT"], "transfer(address,uint256)", tp, x.lpt_wei)
+            got = c.send(key, tp, "mint(address)", me)
+        step = self.scheduled(x.act, r, got)
+        return record.trade_line(r, who, x, step, received)
+
+    def market(self, r: int | None, trades: list[tuple[str, scenario.Trade]]) -> list[dict]:
+        """Step 6: the chain's clock one TWAP interval on (the latest block's
+        time plus it), each trade, one buy() and a poke() when the buy was
+        refused, all in this chain round. The trades' lines; the round's
+        `market` is kept for its read."""
+        import burn
+        bb = burn.bb
+        here = self.chain_round
+        latest = int(c.rpc("eth_getBlockByNumber", ["latest", False])["timestamp"], 16)
+        c.rpc("evm_setNextBlockTimestamp", [latest + int(c.PARAMS["buyback_twap_seconds"])])
+        lines = [self.trade(r, who, x) for who, x in trades]
+        bought = c.send(c.KEY["deployer"], c.C["Buyback"], "buy()", gas=bb.GAS)
+        refused = bb.refusal_of(bought)
+        got = None if refused else {k: (int(v) if k.endswith("micro_usdc") else v) for k, v in bb.bought_of(bought).items()}
+        buy = self.scheduled("buy", r, bought, refused, got)
+        settled = [x for x in c.settlements() if x["round"] == here and (x["block"], x["index"]) < (buy["block"], buy["index"])]
+        for x in settled:
+            buy["tickets_before"][str(x["gross"])] = buy["tickets_before"].get(str(x["gross"]), 0) + 1
+        buy["tickets_before"] = dict(sorted(buy["tickets_before"].items(), key=lambda kv: int(kv[0])))
+        self.bb["steps"].append(buy)
+        poke = None
+        if refused:
+            poked = c.send(c.KEY["deployer"], c.C["Buyback"], "poke()", gas=bb.GAS)
+            poke = self.scheduled("poke", r, poked, bb.refusal_of(poked))
+            self.bb["steps"].append(poke)
+        for step in [*(json.loads(json.dumps(line)) for line in lines), buy, *([poke] if poke else [])]:
+            if step["chain_round"] != here:
+                raise c.Failed(f"the market step of chain round {here} spilled into chain round {step['chain_round']}")
+        usdc, lpt = bb.reserves()
+        held = burn.held()
+        self.market_read = {"usdc_micro_usdc": usdc, "lpt_wei": str(lpt), "spot_micro_usdc": record.spot(usdc, lpt),
+                            "buy": {k: got[k] for k in record.MARKET_BUY} if got else None, "refused": refused,
+                            "poke_refused": poke["refused"] if poke else None, "held_micro_usdc": held}
+        said = (f"bought {c.lpt(got['lpt_out_wei'])} LPT for {got['usdc_in_micro_usdc']:,} micro-USDC" if got
+                else f"buy refused {refused['code']}")
+        self.say(f"    market, chain round {here}: {len(lines)} trade(s); {said}; spot {usdc * 10**18 // lpt / 10**6:,.6f}"
+                 f" USDC per LPT; {held:,} micro-USDC held")
+        return lines
 
     def chain_totals(self) -> dict:
         """From one read of the Broker's settlements: the number of FeeSettled
         and the settled total for each payer and node, each node's node
         amounts (the part of each ticket the fee cut gives it, R-03), and the
         gas the settlement transactions used, from one receipt each."""
-        by, node_amount = {}, {}
+        by, node_amount, network = {}, {}, {}
         txs = []
         for x in c.settlements():
+            shares = network.setdefault(x["round"], {})
+            shares[(x["gross"], x["network_amount"])] = shares.get((x["gross"], x["network_amount"]), 0) + 1
             node_amount[c.name(x["node"])] = node_amount.get(c.name(x["node"]), 0) + x["node_amount"]
             pair = by.setdefault((c.name(x["payer"]), c.name(x["node"])), [0, 0])
             pair[0] += 1
@@ -776,7 +915,8 @@ Unit = "fixed"
             if x["tx"] not in txs:
                 txs.append(x["tx"])
         gas = sum(int(c.receipt(tx)["gasUsed"], 16) for tx in txs)
-        return {"by_payer_node": by, "node_amount": node_amount, "transactions": len(txs), "gas": gas}
+        return {"by_payer_node": by, "node_amount": node_amount, "transactions": len(txs), "gas": gas,
+                "network_by_round": network}
 
     def finish(self) -> dict:
         """What the explorer showed at the end: the block its index reached

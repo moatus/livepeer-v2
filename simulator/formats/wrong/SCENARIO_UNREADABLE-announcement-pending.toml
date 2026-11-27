@@ -1,0 +1,15 @@
+# A second announcement of the fee group while the first, from round 1, is pending until round 8.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[announcements]]
+round = 1
+values = { node_cut_millionths = 700000 }
+
+[[announcements]]
+round = 2
+values = { node_cut_millionths = 600000 }

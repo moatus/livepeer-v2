@@ -613,9 +613,10 @@ def check_compare(s: scenario.Scenario, folder: Path) -> None:
         shutil.copytree(folder, empty)
         (empty / "rounds.jsonl").write_text("")
         (empty / "acts.jsonl").write_text("")
-        for a, b in ((folder, folder), (empty, folder), (folder, empty)):
+        # a record with acts and one without: their exact projections differ (exit 2)
+        for a, b, code in ((folder, folder, 0), (empty, folder, 2), (folder, empty, 2)):
             out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
-            expect(f"compare {a.name} {b.name} exits", (out.returncode, out.stderr), (0, ""))
+            expect(f"compare {a.name} {b.name} exits", (out.returncode, out.stderr), (code, ""))
 
 
 def check_compare_window(text: str, folder: Path) -> None:
@@ -648,7 +649,7 @@ def check_compare_window(text: str, folder: Path) -> None:
         return [c.strip() for c in found[-1].strip("|").split("|")[1:]] if found else None
     nodes = list(sides[0][3][0]["orchestrators"])
     want = {n: share(sides[0][3], n, 8) + share(sides[1][3], n, 8) for n in nodes}
-    expect("compare --from 8 exits", (out.returncode, out.stderr), (0, ""))
+    expect("compare --from 8 exits, the two seeds' acts differing", (out.returncode, out.stderr), (2, ""))
     expect("compare --from 8 names its rounds", f"Stake share in millionths, rounds 8 to {common}:" in lines, True)
     expect("the two records' stake differs, and differs before round 8",
            (want["atlas"][:3] != want["atlas"][3:], share(sides[0][3], "atlas", 1) != want["atlas"][:3]), (True, True))
@@ -1370,6 +1371,210 @@ def check_headline(_: scenario.Scenario) -> None:
                (True, True, False))
 
 
+# --- the market and the calendar: formats/market-calendar.toml -----------------
+
+# The worked number: a pool of 1,000 USDC and 200 LPT, five tickets of 250,000
+# a round, a trader buying with 30 USDC in round 3, at the fast way's times.
+WORKED = """name = "worked"
+seed = 1
+rounds = 5
+[capabilities]
+caption = { runner = "hello-world" }
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 5, cost_micro_usdc = 0 }]
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 5 }
+[buyback]
+pool_usdc_micro_usdc = 1000000000
+pool_lpt = 200
+buys = "on_schedule"
+[[traders]]
+name = "trader"
+strategy = "path"
+trades = [{ round = 3, usdc_in_micro_usdc = 30000000 }]
+"""
+
+
+def market_folder(text: str, into: Path) -> Path:
+    """The file run the fast way into a record folder with its buyback and outcome written."""
+    s = scenario.parse(text)
+    w = fast.FastWorld(s)
+    run = json.loads((FORMATS / "run.json").read_text())
+    run.update(way="fast", accounts={}, explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
+               **w.run_record())
+    rec = record.Record(into / f"run-{len(list(into.iterdir()))}", s, text, run)
+    play.play(s, w, rec, say=lambda _: None)
+    bought = w.buy_back(rec.rounds)
+    outcome = run.pop("outcome")
+    run["buyback"], run["outcome"] = bought, outcome
+    run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
+    rec.write_run()
+    return rec.folder
+
+
+def usdc_per_lpt(micro_per_lpt: int) -> str:
+    return f"{micro_per_lpt // 10**6}.{micro_per_lpt % 10**6:06d}"
+
+
+def check_worked(_: scenario.Scenario) -> None:
+    """The note's worked number, the fast way: rounds 1 and 2 buy all 625,000
+    held at TWAPs of 5.000000 and 5.006243; in round 3 the trader's 30 USDC
+    receives 5.794012780539306 LPT and moves spot from 5.012489 to 5.316898
+    (floored; 5.316899 rounded), so the buy is refused SLIPPAGE(625000, 0);
+    round 4 buys 1,250,000 for 0.234111233515980487 LPT at twap_x112
+    27,606,917,093,434,781,800,240; round 5 buys 625,000 for
+    0.116843386679276430 LPT and leaves nothing held. A changed digit of a
+    recorded buy gives CALCULATOR_DIFFERS."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = market_folder(WORKED, Path(tmp))
+        s, run, acts, rounds = record.read(folder)
+        m = {line["round"]: line["market"] for line in rounds}
+        twap = lambda r: report.twap_price(m[r]["buy"]["twap_x112"])  # noqa: E731
+        trade = next(a for a in acts if a["act"] == "swap")
+        expect("the worked number reconciles", run["outcome"]["code"], record.RECONCILED)
+        expect("rounds 1 and 2 buy all 625,000 held, at TWAPs 5.000000 and 5.006243",
+               [(m[r]["buy"]["usdc_in_micro_usdc"], twap(r), m[r]["held_micro_usdc"]) for r in (1, 2)],
+               [(625000, "5.000000", 0), (625000, "5.006243", 0)])
+        expect("round 3's trade and the spot before and after it",
+               (trade["round"], trade["lpt_out_wei"], usdc_per_lpt(m[2]["spot_micro_usdc"]),
+                usdc_per_lpt(m[3]["spot_micro_usdc"])), (3, "5794012780539305909", "5.012489", "5.316898"))
+        expect("round 3's buy is refused SLIPPAGE(625000, 0), and the poke records the new price",
+               (m[3]["buy"], m[3]["refused"], m[3]["poke_refused"], m[3]["held_micro_usdc"]),
+               (None, {"code": "SLIPPAGE", "args": ["625000", "0"]}, None, 625000))
+        expect("round 4 buys the 1,250,000 held", m[4]["buy"],
+               {"twap_x112": "27606917093434781800240", "usdc_in_micro_usdc": 1250000,
+                "lpt_out_wei": "234111233515980487", "burned_wei": "234111233515980487"})
+        expect("round 5 buys 625,000 and nothing is left held",
+               (m[5]["buy"]["usdc_in_micro_usdc"], m[5]["buy"]["lpt_out_wei"], m[5]["held_micro_usdc"]),
+               (625000, "116843386679276430", 0))
+        expect("one clock move a round and one more: a buy in each round and the round after",
+               [x["round"] for x in run["buyback"]["steps"] if x["action"] == "buy"], [1, 2, 3, 4, 5, None])
+        changed = copy.deepcopy(run)
+        step = next(x for x in changed["buyback"]["steps"] if x["action"] == "buy" and x["round"] == 4)
+        step["bought"]["lpt_out_wei"] = "234111233515980488"
+        expect("a changed digit of round 4's buy", record.reconcile(s, changed, acts, rounds)["code"],
+               record.CALCULATOR_DIFFERS)
+        lines = copy.deepcopy(rounds)
+        lines[4]["market"]["buy"]["burned_wei"] = "116843386679276431"
+        expect("a changed digit of round 5's market line", record.reconcile(s, run, acts, lines)["code"],
+               record.CALCULATOR_DIFFERS)
+
+
+def check_market(_: scenario.Scenario) -> None:
+    """formats/market-calendar.toml reads: buys on schedule, a trader that
+    buys, adds depth and sells, and one announcement of the node cut in
+    round 1 that counts from round 8. Its fast run reconciles, keeps 70% of
+    each ticket from round 8, and its report says the change and the refused
+    buy in words; compare of two of its runs finds their exact projections
+    equal, and a changed trade makes them differ (exit 2)."""
+    s = scenario.read(FORMATS / "market-calendar.toml")
+    expect("market-calendar buys on schedule", s.on_schedule, True)
+    expect("its trader buys, adds depth and sells", [(t.act, bool(t.usdc_micro_usdc), bool(t.lpt_wei))
+                                                     for t in s.traders[0].trades],
+           [("swap", True, False), ("mint", True, True), ("swap", False, True)])
+    expect("its announcement", [(a.round, a.group, a.values, a.counts_from_round) for a in s.announcements],
+           [(1, "fee", (700000, 300000), 8)])
+    expect("the cut in force by round", [s.in_force(r) for r in (7, 8)], [{}, {"node_cut_millionths": 700000}])
+    with tempfile.TemporaryDirectory() as tmp:
+        text = (FORMATS / "market-calendar.toml").read_text()
+        a, b = market_folder(text, Path(tmp)), market_folder(text, Path(tmp))
+        _, run, acts, rounds = record.read(a)
+        expect("market-calendar the fast way reconciles", run["outcome"]["code"], record.RECONCILED)
+        expect("kept is 50% of each ticket to round 7 and 70% from round 8",
+               [(x["round"], x["orchestrators"]["atlas"]["kept"] * 10 // x["orchestrators"]["atlas"]["fees"])
+                for x in rounds if x["orchestrators"]["atlas"]["fees"]],
+               [(r, 5 if r < 8 else 7) for r in range(1, 10)])
+        expect("its changed parameter is announced, not a stand-in",
+               (run["changed_parameters"], any("node_cut" in x for x in run["stand_ins"])),
+               ([{"name": "node_cut_millionths", "value": 700000, "rulebook": 500000,
+                  "counts_from_chain_round": run["first_chain_round"] + 7,
+                  "announced_chain_round": run["first_chain_round"]}], False))
+        page = report.write(a, Path(tmp) / "report.html").read_text()
+        expect("its report checks", report.verify(a, page), [])
+        expect("its report says the change and the refused buy",
+               (report.E("Announced in round 1, in force from round 8: the node cut rose from 50% to 70%, so the network's"
+                         " share for the buyback fell from 125,000 to 75,000 micro-USDC a ticket.") in page,
+                report.E("no purchase could be made within the price bound; the USDC stays held for a later buy") in page),
+               (True, True))
+        out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
+        expect("compare of two of its runs", (out.returncode, "exact projection: equal" in out.stdout,
+                                              "no reconciliation error" in out.stdout), (0, True, True))
+        moved = [json.loads(x) for x in (b / "acts.jsonl").read_text().splitlines()]
+        next(x for x in moved if x["act"] == "swap")["usdc_micro_usdc"] += 1
+        (b / "acts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in moved))
+        out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
+        expect("compare, one trade's input changed", (out.returncode, "exact projection: it differs" in out.stdout), (2, True))
+        # The calendar's refusals of an announcement: an act refused stops the run.
+        bad = text.replace("node_cut_millionths = 700000", "node_cut_millionths = 700000, unbonding_period_rounds = 3")
+        expect("an entry of two groups is two announcements, in group order",
+               [(x.group, x.counts_from_round) for x in scenario.parse(bad).announcements], [("fee", 8), ("unbonding", 8)])
+
+
+def check_after_drain(_: scenario.Scenario) -> None:
+    """two-apps.toml with [buyback] and no `buys` records its one buy after
+    the drain, as before: a seed, a poke and a buy, no market line."""
+    text = (HERE / "two-apps.toml").read_text() + "\n[buyback]\npool_usdc_micro_usdc = 1000000000\npool_lpt = 200\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = market_folder(text, Path(tmp))
+        _, run, _, rounds = record.read(folder)
+        expect("two-apps with [buyback]: one buy after the drain",
+               ([x["action"] for x in run["buyback"]["steps"]], {x["chain_round"] for x in run["buyback"]["steps"]},
+                any("market" in x for x in rounds), run["outcome"]["code"]),
+               (["seed", "poke", "buy"], {rounds[-1]["chain_round"] + 1}, False, record.RECONCILED))
+
+
+def check_live_market(_: scenario.Scenario) -> None:
+    """formats/live-market/, a live run of market-calendar.toml, reconciles:
+    every buy, refusal and market line is the calculator's case for the
+    chain's trades, tickets and announcement at the chain's places. It holds
+    a round whose tickets settled both before and after its buy. The replay
+    differs from the chain (CALCULATOR_DIFFERS) when every ticket is placed
+    before the seed, as a single buy after the drain places them, and when
+    the tickets settled in the round the cut change counts from are replayed
+    at the old cut."""
+    folder = FORMATS / "live-market"
+    s, run, acts, rounds = record.read(folder)
+    expect("live-market reconciles", record.reconcile(s, run, acts, rounds)["code"], record.RECONCILED)
+    lines = {x["chain_round"]: x for x in rounds}
+    split = [x["round"] for x in run["buyback"]["steps"] if x["action"] == "buy" and x["tickets_before"]
+             and sum(x["tickets_before"].values()) < sum(sum(record.tickets_of(o).values())
+                                                         for o in lines[x["chain_round"]]["orchestrators"].values())]
+    expect("live-market holds a round with tickets settled before and after its buy", bool(split), True)
+    k = s.announcements[0].counts_from_round
+    expect("live-market settles tickets in the round its cut change counts from",
+           sum(x["orchestrators"]["atlas"]["fees"] for x in rounds if x["round"] == k) > 0, True)
+    first_jobs = record.market_steps
+
+    def before_the_seed(*args):  # every ticket before the seed
+        steps = first_jobs(*args)
+        jobs = [x for x in steps if x["action"] == "job"]
+        start = {"round": steps[0]["round"], "time": steps[0]["time"]}
+        return [{**x, **start} for x in jobs] + [x for x in steps if x["action"] != "job"]
+
+    def old_cut(*args):  # the change's announcement a round later: its first round's tickets at the old cut
+        steps = first_jobs(*args)
+        at = next(i for i, x in enumerate(steps) if x["action"] == "announce")
+        later = next(i for i, x in enumerate(steps) if int(x["round"]) > int(steps[at]["round"]))
+        moved = {**steps[at], "round": steps[later]["round"], "time": steps[later - 1]["time"]}
+        return steps[:at] + steps[at + 1:later] + [moved] + steps[later:]
+    for what, broken in (("every ticket placed before the seed", before_the_seed),
+                         (f"round {k}'s tickets replayed at the old cut", old_cut)):
+        record.market_steps = broken
+        try:
+            got = record.reconcile(s, run, acts, rounds)["code"]
+        finally:
+            record.market_steps = first_jobs
+        expect(f"live-market with {what}", got, record.CALCULATOR_DIFFERS)
+    with tempfile.TemporaryDirectory() as tmp:
+        page = report.write(folder, Path(tmp) / "report.html").read_text()
+        expect("live-market's report checks", report.verify(folder, page), [])
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -1393,10 +1598,16 @@ def main() -> int:
                        ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined),
                        ("a node's redemption out of gas is sent again", check_redeem_again),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
-                       ("the buy after the drain", check_buyback), ("the report's headline", check_headline)):
+                       ("the buy after the drain", check_buyback), ("the report's headline", check_headline),
+                       ("the market's worked number", check_worked), ("market-calendar.toml", check_market),
+                       ("two-apps.toml buys once after the drain", check_after_drain),
+                       ("the market on a chain", check_live_market)):
         before = len(FAILURES)
         print(f"{name}")
-        step(s)
+        try:
+            step(s)
+        except Exception as error:  # noqa: BLE001 - a step that breaks is a failure, named
+            FAILURES.append(f"{name} raised {type(error).__name__}: {error}")
         for failure in FAILURES[before:]:
             print(f"   FAILED {failure}")
     if FAILURES:

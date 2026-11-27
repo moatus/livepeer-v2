@@ -1,0 +1,11 @@
+# An announcement of a node cut above 10^6.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[announcements]]
+round = 1
+values = { node_cut_millionths = 1000001 }

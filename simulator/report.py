@@ -27,6 +27,14 @@ event's and the Broker's balance, beside what reconciliation against the
 calculator's buyback case found, and `verify` fails a page of a buy that
 does not reconcile.
 
+With buys on schedule, a market section shows the price by round (the
+pool's spot after each round's market step and the TWAP each buy used), the
+LPT burned against the LPT minted by round, what the trader moved the price
+from and to, what the buys spent of the network's share and burned, and
+each refused buy's reason in plain words. Each change announced in
+[[announcements]] is a mark at the round it counts from on the share and
+reward charts, with a sentence.
+
 A fast run's page speaks of the fast model and its rounds, never of a
 chain; text the record carries for a live run is put in those words.
 
@@ -227,7 +235,7 @@ def figures_of(folder: Path) -> dict:
            "first_chain_round": run.get("first_chain_round"), "outcome": run.get("outcome"),
            "reconciled_again": None, "refused": refused, "lacks": lacks(rounds, run) if refused else [],
            "nodes": [], "per_round": [], "run": None, "unsettled": [], "never_minted": None,
-           "buyback": None, "delegators": None, "delegators_why": None,
+           "buyback": None, "market": None, "changes": [], "delegators": None, "delegators_why": None,
            "delegators_usdc": None, "mint_differs": [], "stand_ins": run.get("stand_ins", [])}
     if s is not None and refused is None:
         out["reconciled_again"] = record.reconcile(s, run, acts, rounds)
@@ -236,7 +244,6 @@ def figures_of(folder: Path) -> dict:
         return out
     nodes = list(rounds[0]["orchestrators"])
     out["nodes"] = nodes
-    changed = s.deployment if s is not None else {}
     claims = {}  # (node, earned chain round): minted
     for a in acts:
         if a["act"] == "claim" and a["outcome"] == "succeeded":
@@ -246,7 +253,7 @@ def figures_of(folder: Path) -> dict:
         fees = {n: o[n]["fees"] for n in nodes}
         stake = {n: int(o[n]["stake_wei"]) for n in nodes}
         tickets = {n: record.tickets_of(o[n]) for n in nodes} if all("tickets_micro_usdc" in o[n] for n in nodes) else None
-        calc = figures.round_figures(line["chain_round"], fees, stake, changed, tickets)
+        calc = figures.round_figures(line["chain_round"], fees, stake, s.in_force(line["round"]) if s else {}, tickets)
         total_fees, total_stake = sum(fees.values()), sum(stake.values())
         row = {"round": line["round"], "chain_round": line["chain_round"], "drain": line["round"] > (out["rounds"] or 0),
                "fees": total_fees, "capped_wei": calc["capped_wei"], "differs": [], "nodes": {}}
@@ -295,10 +302,13 @@ def figures_of(folder: Path) -> dict:
                                                  sum(int(x["stake_wei"]) for r in per for x in r["nodes"].values()))
     total["played_rounds"] = len(played)
     out["run"] = total
-    out["buyback"] = buyback(s, run, rounds, total["network"])
+    out["buyback"] = buyback(s, run, acts, rounds, total["network"])
+    out["market"] = market(s, run, rounds, per, total["network"])
+    out["changes"] = changes(s, run, rounds)
     if refused is None and s is not None:
         out["unsettled"] = [{"app": app, "node": node, "micro_usdc": v}
                             for (app, node), v in sorted(record.balance(acts, rounds).items()) if v > 0]
+    changed = s.deployment if s is not None else {}
     delay = (changed.get("reward_delay_rounds") or scenario.rulebook_parameters()["reward_delay_rounds"])
     last = per[-1]["chain_round"]
     closes = [r["chain_round"] + delay + record.CLAIM_WINDOW for r in per]
@@ -352,7 +362,7 @@ def check_mints(per: list[dict], rounds: list[dict], acts: list[dict]) -> list[s
     return found
 
 
-def buyback(s, run: dict, rounds: list[dict], network: int) -> dict:
+def buyback(s, run: dict, acts: list[dict], rounds: list[dict], network: int) -> dict:
     """The run's buy and burn after the drain as the chain showed it: each
     buy's Bought figures and the network's USDC the Broker held before and
     after, with the stand-in price; and what reconciliation against the
@@ -364,7 +374,7 @@ def buyback(s, run: dict, rounds: list[dict], network: int) -> dict:
     buys = [{"chain_round": x["chain_round"], "refused": (x["refused"] or {}).get("code"),
              **{k: (x["bought"] or {}).get(k) for k in record.BOUGHT}} for x in b["steps"] if x["action"] == "buy"]
     done = [x for x in buys if x["usdc_in_micro_usdc"] is not None]
-    found = record.buyback_differs(s, run, rounds)
+    found = record.buyback_differs(s, run, rounds, acts)
     return {"ran": True, "network_micro_usdc": network, "held_before_micro_usdc": b["held_before_micro_usdc"],
             "pool_usdc_micro_usdc": b["pool_usdc_micro_usdc"], "pool_lpt_wei": b["pool_lpt_wei"],
             "price": record.price(b["pool_usdc_micro_usdc"], int(b["pool_lpt_wei"]) // LPT),
@@ -374,6 +384,106 @@ def buyback(s, run: dict, rounds: list[dict], network: int) -> dict:
             "burned_wei": str(sum(int(x["burned_wei"]) for x in done)),
             "held_after_micro_usdc": b["held_after_micro_usdc"],
             "check": None if found is None else {"code": found[0], "detail": found[1]}}
+
+
+# A refused buy's reason in plain words, by R-16's code.
+REFUSAL_SAID = {
+    "SLIPPAGE": "no purchase could be made within the price bound; the USDC stays held for a later buy",
+    "NOTHING_HELD": "the network held no USDC to spend",
+    "TWAP_NOT_READY": "the pool's price average did not yet cover a full interval",
+    "ALREADY_BOUGHT": "a buy had already run in this round",
+    "NOT_DUE": "a buy was not yet due on the deployment's schedule",
+    "NO_LIQUIDITY": "the pool had no liquidity",
+}
+
+
+def market(s, run: dict, rounds: list[dict], per: list[dict], network: int) -> dict | None:
+    """With buys on schedule, each round's market as the record holds it,
+    beside the LPT its claims minted: the pool's spot after the step, the
+    TWAP the buy used, what it spent, bought and burned, or its refusal, and
+    what stayed held; the seed's price and the price after the trader's last
+    trade; the totals spent and burned against the network's share."""
+    if s is None or not s.on_schedule or not run.get("buyback") or not all("market" in x for x in rounds):
+        return None
+    b = run["buyback"]
+    rows = []
+    for line, row in zip(rounds, per):
+        m = line["market"]
+        buy = m["buy"] or {}
+        rows.append({"round": line["round"], "chain_round": line["chain_round"], "drain": row["drain"],
+                     "spot_micro_usdc": m["spot_micro_usdc"], "twap_x112": buy.get("twap_x112"),
+                     "usdc_in_micro_usdc": buy.get("usdc_in_micro_usdc", 0), "lpt_out_wei": buy.get("lpt_out_wei", "0"),
+                     "burned_wei": buy.get("burned_wei", "0"), "refused": m["refused"], "poke_refused": m["poke_refused"],
+                     "held_micro_usdc": m["held_micro_usdc"], "minted_wei": row["minted_wei"]})
+    extra = next(x for x in reversed(b["steps"]) if x["action"] == "buy")
+    traded = sorted({t.round for x in s.traders for t in x.trades})
+    seed = record.spot(b["pool_usdc_micro_usdc"], int(b["pool_lpt_wei"]))
+    moved_to = next((r["spot_micro_usdc"] for r in rows if traded and r["round"] == traded[-1]), None)
+    return {"rows": rows, "seed_spot_micro_usdc": seed, "trade_rounds": traded, "moved_to_micro_usdc": moved_to,
+            "after_last": {"chain_round": extra["chain_round"], "refused": extra["refused"],
+                           "usdc_in_micro_usdc": (extra["bought"] or {}).get("usdc_in_micro_usdc", 0),
+                           "burned_wei": (extra["bought"] or {}).get("burned_wei", "0")},
+            "network_micro_usdc": network,
+            "spent_micro_usdc": sum(r["usdc_in_micro_usdc"] for r in rows) + ((extra["bought"] or {}).get("usdc_in_micro_usdc", 0)),
+            "burned_wei": str(sum(int(r["burned_wei"]) for r in rows) + int((extra["bought"] or {}).get("burned_wei", 0))),
+            "minted_wei": str(sum(int(r["minted_wei"]) for r in rows)),
+            "held_after_micro_usdc": b["held_after_micro_usdc"]}
+
+
+def changes(s, run: dict, rounds: list[dict]) -> list[dict]:
+    """Each value [[announcements]] changed: the file round it was announced
+    in and the one it counts from, the value before and after, and for the
+    node cut the network's share of the run's most common ticket under each,
+    the calculator's (R-03)."""
+    if s is None or not s.announcements:
+        return []
+    rulebook = scenario.rulebook_parameters()
+    counts: dict[int, int] = {}
+    for line in rounds:
+        for o in line["orchestrators"].values():
+            for g, k in record.tickets_of(o).items():
+                counts[g] = counts.get(g, 0) + k
+    ticket = max(counts, key=lambda g: (counts[g], g)) if counts else None
+    out = []
+    for a in s.announcements:
+        before_values = {**rulebook, **s.in_force(a.round)}
+        for name, value in a.named:
+            x = {"name": name, "group": a.group, "announced_round": a.round, "counts_from_round": a.counts_from_round,
+                 "before": before_values[name], "after": value, "ticket_micro_usdc": None, "network_before": None,
+                 "network_after": None}
+            if name == "node_cut_millionths" and ticket:
+                for key, r in (("network_before", a.round), ("network_after", a.counts_from_round)):
+                    calc = figures.round_figures(1, {"n": ticket}, {"n": 0}, s.in_force(r), {"n": {ticket: 1}})
+                    x[key] = ticket - calc["nodes"]["n"]["kept"]
+                x["ticket_micro_usdc"] = ticket
+            out.append(x)
+    return out
+
+
+def change_said(x: dict) -> str:
+    """A change in a sentence, as the page gives it under the charts."""
+    head = f"announced in round {x['announced_round']}, in force from round {x['counts_from_round']}: "
+    if x["name"] == "node_cut_millionths":
+        verb = "rose" if x["after"] > x["before"] else "fell"
+        said = f"the node cut {verb} from {pct_whole(x['before'])} to {pct_whole(x['after'])}"
+        if x["network_before"] is not None:
+            moved = "fell" if x["network_after"] < x["network_before"] else "rose"
+            said += (f", so the network's share for the buyback {moved} from {x['network_before']:,} to"
+                     f" {x['network_after']:,} micro-USDC a ticket")
+        return head + said
+    return head + f"{x['name']} changed from {x['before']:,} to {x['after']:,}"
+
+
+def pct_whole(ppm: int) -> str:
+    """Millionths as a percent, with no decimals when it is whole."""
+    return f"{ppm // 10000}%" if ppm % 10000 == 0 else f"{ppm / 10000:.2f}%"
+
+
+def refusal_said(x: dict | None) -> str:
+    if x is None:
+        return ""
+    args = f"({', '.join(x['args'])})" if x.get("args") else ""
+    return f"{x['code']}{args}: {REFUSAL_SAID.get(x['code'], 'refused')}"
 
 
 def twap_price(twap_x112: str) -> str:
@@ -497,9 +607,57 @@ svg text{font:11px system-ui,sans-serif;fill:#52514e}
 STAKE, FEE, REWARD, MINTED, UNMINTED, CAPPED = "#2a78d6", "#eb6834", "#c9c7bf", "#1baf7a", "#a7dfc9", "#b9b8b2"
 DISPUTED = "#f2a7a6"  # a claimed entitlement whose mint the calculator does not agree with
 DISPUTED_LABEL = "disputed: not checked"
+SPOT, TWAP, BURNED, MARK = "#2a78d6", "#eb6834", "#e34948", "#7a5af5"
 
 
-def share_chart(node: str, per: list[dict]) -> str:
+def line_chart(rows: list[dict], series: list[tuple[str, str, str]], label: str, unit, said) -> str:
+    """Values by round as lines: each series (key, colour, name) of whole
+    numbers, None where a round has none; `unit` scales a value to the axis
+    and `said` writes it."""
+    w, h, left, top, bottom = 520, 220, 70, 10, 30
+    n = len(rows)
+    xs = [left + (w - left - 10) * (i + 0.5) / n for i in range(n)]
+    values = [unit(r[k]) for r in rows for k, _, _ in series if r[k] is not None]
+    lo, hi = (min(values), max(values)) if values else (0, 1)
+    lo, hi = (lo - 1, hi + 1) if lo == hi else (lo - (hi - lo) / 10, hi + (hi - lo) / 10)
+
+    def y(v: float) -> float:
+        return top + (h - top - bottom) * (1 - (v - lo) / (hi - lo))
+    parts = [f'<svg viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="{E(label)}">']
+    for k in range(5):
+        v = lo + (hi - lo) * k / 4
+        parts.append(f'<line x1="{left}" x2="{w - 10}" y1="{y(v):.1f}" y2="{y(v):.1f}" stroke="#e2e1dc"/>'
+                     f'<text x="{left - 4}" y="{y(v) + 4:.1f}" text-anchor="end">{v:,.3f}</text>')
+    step = max(1, n // 10)
+    for i, r in enumerate(rows):
+        if i % step == 0 or i == n - 1:
+            parts.append(f'<text x="{xs[i]:.1f}" y="{h - 12}" text-anchor="middle">{r["round"]}</text>')
+    parts.append(f'<text x="{(w + left) / 2:.0f}" y="{h - 1}" text-anchor="middle">round</text>')
+    for key, colour, name in series:
+        pts = [(i, r[key]) for i, r in enumerate(rows) if r[key] is not None]
+        if len(pts) > 1:
+            parts.append('<polyline points="' + " ".join(f"{xs[i]:.1f},{y(unit(v)):.1f}" for i, v in pts)
+                         + f'" fill="none" stroke="{colour}" stroke-width="2"/>')
+        for i, v in pts:
+            parts.append(f'<circle cx="{xs[i]:.1f}" cy="{y(unit(v)):.1f}" r="3" fill="{colour}" stroke="#fcfcfb">'
+                         f'<title>round {rows[i]["round"]}: {name} {said(v)}</title></circle>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def marks(per: list[dict], xs: list[float], top: float, bottom: float, changes: list[dict]) -> str:
+    """A dashed line at each round a change counts from, labelled."""
+    out = []
+    for r in sorted({x["counts_from_round"] for x in changes}):
+        i = next((i for i, row in enumerate(per) if row["round"] == r), None)
+        if i is not None:
+            out.append(f'<line x1="{xs[i]:.1f}" x2="{xs[i]:.1f}" y1="{top}" y2="{bottom:.1f}" stroke="{MARK}"'
+                       f' stroke-dasharray="4 3"><title>round {r}: a change counts from here</title></line>'
+                       f'<text x="{xs[i] + 3:.1f}" y="{top + 10}">change</text>')
+    return "".join(out)
+
+
+def share_chart(node: str, per: list[dict], changes: list[dict] | None = None) -> str:
     """A node's stake share and fee share by round on one 0 to 100% axis,
     the reward share, the smaller of the two, shaded beneath."""
     w, h, left, top, bottom = 520, 220, 40, 10, 30
@@ -546,11 +704,12 @@ def share_chart(node: str, per: list[dict]) -> str:
                 label = "stake share" if key == "stake_share" else "fee share"
                 parts.append(f'<circle cx="{xs[i]:.1f}" cy="{y(v):.1f}" r="3" fill="{colour}" stroke="#fcfcfb">'
                              f'<title>round {r["round"]}: {label} {pct(v)}</title></circle>')
+    parts.append(marks(per, xs, top, y(0), changes or []))
     parts.append("</svg>")
     return "".join(parts)
 
 
-def reward_chart(per: list[dict]) -> str:
+def reward_chart(per: list[dict], changes: list[dict] | None = None) -> str:
     """Each round's node emission as the calculator divides it: minted by
     claims, eligible and not minted, and capped by the stake rule."""
     w, h, left, top, bottom = 1040, 240, 70, 10, 30
@@ -589,6 +748,7 @@ def reward_chart(per: list[dict]) -> str:
                          " shown as minted</title></rect>")
         if i % step == 0 or i == n - 1:
             parts.append(f'<text x="{x0 + width / 2:.1f}" y="{h - 12}" text-anchor="middle">{r["round"]}</text>')
+    parts.append(marks(per, [left + i * bw + bw / 2 for i in range(n)], top, y(0), changes or []))
     parts.append(f'<text x="{(w + left) / 2:.0f}" y="{h - 1}" text-anchor="middle">round (earning)</text>')
     parts.append(f'<text x="12" y="{h / 2:.0f}" transform="rotate(-90 12 {h / 2:.0f})" text-anchor="middle">LPT</text>')
     parts.append("</svg>")
@@ -808,7 +968,7 @@ def render(f: dict) -> str:
     body.append(f'<p class="legend"><span><i class="sw" style="background:{STAKE}"></i>stake share</span>'
                 f'<span><i class="sw" style="background:{FEE}"></i>fee share</span>'
                 f'<span><i class="sw" style="background:{REWARD};height:10px"></i>reward share, the smaller</span></p>')
-    body.append('<div class="charts">' + "".join(f"<div><h3>{E(n)}</h3>{share_chart(n, per)}</div>" for n in nodes)
+    body.append('<div class="charts">' + "".join(f"<div><h3>{E(n)}</h3>{share_chart(n, per, f['changes'])}</div>" for n in nodes)
                 + "</div>")
     body.append("<h2>Reward: eligible, minted and capped</h2>")
     body.append('<p class="note">Each bar is one round\'s reward for the nodes, as the calculator divides it: minted by'
@@ -819,7 +979,7 @@ def render(f: dict) -> str:
                 + (f'<span><i class="sw" style="background:{DISPUTED};height:10px"></i>{DISPUTED_LABEL}: claimed, its mint'
                    " not the calculator's</span>" if f["mint_differs"] else "")
                 + f'<span><i class="sw" style="background:{CAPPED};height:10px"></i>capped</span></p>')
-    body.append(reward_chart(per))
+    body.append(reward_chart(per, f["changes"]))
     nm = f["never_minted"]
     if not nm["final_rounds"]:
         final = "so no round's amount is final yet"
@@ -836,10 +996,19 @@ def render(f: dict) -> str:
         body.append(f'<p><b>A mint differs from the calculator.</b> {E("; ".join(model(f, x) for x in f["mint_differs"]))}.'
                     f" Those mints ({lpt(t['minted_unchecked_wei'])} LPT) are left out of every minted total, and no"
                     " holder's LPT is given.</p>")
+    if f["changes"]:
+        body.append("<h2>Parameter changes</h2>")
+        body.append("<p>" + "</p><p>".join(E(change_said(x)[:1].upper() + change_said(x)[1:]) + "." for x in f["changes"]) + "</p>")
+        body.append('<p class="note">A change is a mark at the round it counts from on the share and reward charts above.'
+                    " The announcement waits R-25's seven rounds of notice; each round's figures are the calculator's under"
+                    " the values in force in that round.</p>")
+    if f["market"]:
+        body.append(market_section(f))
     body.append("<h2>Fees, the network's share and the buyback</h2>")
     body.append(f"<p>The apps' fees came to {usdc(t['fees'])} USDC: the nodes kept {usdc(t['kept'])} USDC and the"
                 f" network's share, {usdc(t['network'])} USDC, is allocated for the buyback."
-                + (buyback_section(f["buyback"], t, f) if f["buyback"]["ran"] else
+                + (" The buys during the run are shown above.</p>" if f["market"] else
+                   buyback_section(f["buyback"], t, f) if f["buyback"]["ran"] else
                    " <b>No buyback ran in this run</b>, so nothing was bought or burned.</p>"))
     body.append("<h2>Operators</h2>")
     body.append('<p class="note">Profit is fees kept less the file\'s assumed cost of the jobs, in USDC. LPT is not'
@@ -921,6 +1090,70 @@ def render(f: dict) -> str:
     return page(title, body, f)
 
 
+def market_section(f: dict) -> str:
+    """The buys on the deployment's schedule: price by round, burned against
+    minted, the trader's move, what was spent and burned, each refusal in
+    words, and a table by round."""
+    m, b, fast = f["market"], f["buyback"], f["way"] == "fast"
+    rows = m["rows"]
+    out = ["<h2>The market and the buyback by round</h2>"]
+    said = (f"The test pool was seeded at {usdc(m['seed_spot_micro_usdc'])} USDC per LPT, an invented price, and the"
+            " Buyback bought on the deployment's schedule, once a round, "
+            + ("in the calculator's buyback case at the fast model's times." if fast else "on the chain."))
+    if m["moved_to_micro_usdc"] is not None:
+        said += (f" The trader's named trades, in rounds {', '.join(map(str, m['trade_rounds']))}, moved the price from"
+                 f" {usdc(m['seed_spot_micro_usdc'])} to {usdc(m['moved_to_micro_usdc'])} USDC per LPT.")
+    said += (f" The buys spent <b>{usdc(m['spent_micro_usdc'])} USDC</b> of the network's share of"
+             f" {usdc(m['network_micro_usdc'])} USDC and burned <b>{lpt(m['burned_wei'])} LPT</b>, against"
+             f" {lpt(m['minted_wei'])} LPT minted by claims; {usdc(m['held_after_micro_usdc'])} USDC was still held at"
+             " the end.")
+    out.append(f"<p>{said}</p>")
+    refused = [r for r in rows if r["refused"]]
+    if refused:
+        out.append("<ul>" + "".join(f"<li>Round {r['round']}: the buy was refused {E(refusal_said(r['refused']))}."
+                                    + (f" The poke after it was refused {E(refusal_said(r['poke_refused']))}."
+                                       if r["poke_refused"] else "") + "</li>" for r in refused) + "</ul>")
+    last = m["after_last"]
+    if last["refused"]:
+        out.append(f'<p class="note">One more buy, in the round after the last, was refused'
+                   f" {E(refusal_said(last['refused']))}.</p>")
+    else:
+        out.append(f'<p class="note">One more buy, in the round after the last, spent {usdc(last["usdc_in_micro_usdc"])} USDC'
+                   f" and burned {lpt(last['burned_wei'])} LPT.</p>")
+    price = lambda v: f"{usdc(v)} USDC per LPT"  # noqa: E731
+    chart_rows = [{"round": r["round"], "spot": r["spot_micro_usdc"],
+                   "twap": None if r["twap_x112"] is None else int(twap_price(r["twap_x112"]).replace(",", "").replace(".", "")),
+                   "burned": int(r["burned_wei"]), "minted": int(r["minted_wei"])} for r in rows]
+    out.append(f'<p class="legend"><span><i class="sw" style="background:{SPOT}"></i>spot after the round\'s step</span>'
+               f'<span><i class="sw" style="background:{TWAP}"></i>TWAP the buy used</span>'
+               f'<span><i class="sw" style="background:{BURNED}"></i>LPT burned</span>'
+               f'<span><i class="sw" style="background:{MINTED}"></i>LPT minted</span></p>')
+    out.append('<div class="charts"><div><h3>Price, USDC per LPT</h3>'
+               + line_chart(chart_rows, [("spot", SPOT, "spot"), ("twap", TWAP, "TWAP")], "price by round",
+                            lambda v: v / MILLION, price)
+               + "</div><div><h3>LPT burned and minted</h3>"
+               + line_chart(chart_rows, [("burned", BURNED, "burned"), ("minted", MINTED, "minted")],
+                            "LPT burned and minted by round", lambda v: v / LPT, lambda v: f"{lpt(v)} LPT")
+               + "</div></div>")
+    out.append(table(["round", round_word(f), "spot USDC per LPT", "TWAP USDC per LPT", "USDC spent", "LPT bought",
+                      "LPT burned", "LPT minted", "USDC held after", "refused"],
+                     [[r["round"], r["chain_round"], usdc(r["spot_micro_usdc"]),
+                       "–" if r["twap_x112"] is None else twap_price(r["twap_x112"]), usdc(r["usdc_in_micro_usdc"]),
+                       lpt(r["lpt_out_wei"]), lpt(r["burned_wei"]), lpt(r["minted_wei"]), usdc(r["held_micro_usdc"]),
+                       (r["refused"] or {}).get("code", "")] for r in rows],
+                     ["drain" if r["drain"] else "" for r in rows]))
+    if b["check"]:
+        out.append(f'<p class="bad">These buys <b>do not reconcile</b> with the calculator\'s buyback case'
+                   f" ({E(b['check']['code'])}): {E(model(f, b['check']['detail']))}.</p>")
+    else:
+        out.append('<p class="note">' + ("These figures are the calculator's buyback case for the record's trades,"
+                                          " tickets and announcements." if fast else
+                                          "These figures are the chain's: the pool's reserves, the Bought events and"
+                                          " the Broker's balance, and they match the calculator's buyback case for the"
+                                          " same trades, tickets and announcements at the chain's places.") + "</p>")
+    return "".join(out)
+
+
 def buyback_section(b: dict, t: dict, f: dict) -> str:
     """The buy after the drain: what it bought and burned against what was minted, at what invented price.
     A fast run has no chain: its buy is the calculator's buyback case."""
@@ -997,12 +1230,12 @@ def verify(folder: Path, text: str) -> list[str]:
     except ValueError as error:
         return [f"the report has no readable data block: {error}"]
     s, run, acts, rounds, _ = load(folder)
-    changed = s.deployment if s is not None else {}
     for line, row in zip(rounds, f["per_round"]):
         o = line["orchestrators"]
         tickets = {n: record.tickets_of(o[n]) for n in o} if all("tickets_micro_usdc" in x for x in o.values()) else None
         calc = figures.round_figures(line["chain_round"], {n: x["fees"] for n, x in o.items()},
-                                     {n: int(x["stake_wei"]) for n, x in o.items()}, changed, tickets)
+                                     {n: int(x["stake_wei"]) for n, x in o.items()},
+                                     s.in_force(line["round"]) if s is not None else {}, tickets)
         if row["capped_wei"] != calc["capped_wei"]:
             found.append(f"round {row['round']}: the report's capped_wei {row['capped_wei']}, the calculator's"
                          f" {calc['capped_wei']}")
@@ -1014,7 +1247,7 @@ def verify(folder: Path, text: str) -> list[str]:
                 found.append(f"round {row['round']}: the report's kept for {n} {x['kept']}, the calculator's"
                              f" {calc['nodes'][n]['kept']}")
     if f["buyback"]["ran"] and s is not None:
-        found_buy = record.buyback_differs(s, run, rounds)
+        found_buy = record.buyback_differs(s, run, rounds, acts)
         if found_buy:
             found.append(f"the record's buy does not reconcile with the calculator: {found_buy[0]}: {found_buy[1]}")
     if len(f["per_round"]) != len(rounds):

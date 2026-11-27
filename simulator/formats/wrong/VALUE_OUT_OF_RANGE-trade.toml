@@ -1,0 +1,17 @@
+# A sell of 10^16 LPT: the amount passes the pool's 112-bit reserve.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[buyback]
+pool_usdc_micro_usdc = 1000000000
+pool_lpt = 200
+buys = "on_schedule"
+
+[[traders]]
+name = "trader"
+strategy = "path"
+trades = [{ round = 3, lpt_in = 10000000000000000 }]

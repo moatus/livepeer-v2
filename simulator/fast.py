@@ -28,7 +28,16 @@ as many of them as its capacity and refuses the rest `no_capacity`, booking
 nothing, while jobs sent one after another never overlap; no latency, no
 gas. An act on stake other than a transfer, a claim or a withdrawal of
 parts is refused: the fast world has no ledger step for it yet.
-[buyback] is one buy after the rounds, as a live run makes after its
+With [buyback] buys = "on_schedule", every round's market step is the
+calculator's buyback case (record.market_steps) at the fast way's times: the
+seed at 0 and the poke at 1 in the setup round, and each round's step at
+1 + n x 3,600 for its n-th round (one more after the last), the round's
+tickets as jobs just before its buy, then each trade as a `swap` or `seed`
+step, the buy, and a poke when the buy was refused. A trade receives what
+the pool's reserves after it say it took out. A change announced in
+[[announcements]] is the ledger's `announce` in the chain round of its file
+round, and a group-1 change is the case's too.
+Otherwise [buyback] is one buy after the rounds, as a live run makes after its
 drain: the calculator's `buyback` case for every ticket the record settled,
 then the file's seed of the pool, a poke and, one TWAP interval later, the
 buy, all in the round after the last. What the case bought or refused, and
@@ -49,7 +58,7 @@ from world import Job, NodeView, OfferView, RoundRead, StakeAct, View
 
 AUTHORITY = "G"  # the Parameters' authority, which announces [deployment]
 # R-25's group numbers, by the names scenario.ADJUSTABLE gives them.
-GROUPS = {"fee": 1, "emission": 2, "reward-delay": 4, "set-size": 5, "unbonding": 7}
+GROUPS = scenario.GROUP_NUMBERS
 STAND_INS = ("Every ticket wins",
              "A job settles in the round it was sent",
              "Jobs sent at once in a round all overlap: an offer serves as many as its capacity, the first in the"
@@ -77,7 +86,7 @@ class FastWorld:
         self.nodes = {o.name: o for o in s.orchestrators}
         calculate, parameters, _ = figures.calculator()
         from reference import Ledger
-        self.ledger = Ledger({"authority": AUTHORITY} if s.deployment else {}, parameters)
+        self.ledger = Ledger({"authority": AUTHORITY} if s.deployment or s.announcements else {}, parameters)
         self.steps = 0
         self.counts_from = self.announce(calculate, parameters)
         setup = self.counts_from or 1
@@ -93,6 +102,20 @@ class FastWorld:
         self.begun = 0
         self.lpt_minted = 0  # the ledger's LPT minted, as its result last gave it: only a claim mints
         self.round_jobs()
+        self.announced: list[dict] = []  # the authority's announce lines, for the buyback case
+        self.traded: list[dict] = []  # the trade lines
+        self.lines: list[dict] = []  # each ended chain round's tickets, as the case reads a round line
+        self.market_read: dict | None = None
+        self.bb: dict | None = None
+        if s.on_schedule:
+            self.bb = {"pool_usdc_micro_usdc": s.buyback.pool_usdc_micro_usdc,
+                       "pool_lpt_wei": str(s.buyback.pool_lpt * scenario.LPT_WEI),
+                       "split_millionths": figures.buyback_split(), "held_before_micro_usdc": 0,
+                       "steps": [self.where_step(a, None, setup, t) for a, t in (("seed", 0), ("poke", 1))],
+                       "held_after_micro_usdc": 0}
+            got = self.case()
+            if got["refused"]:
+                raise FastWorldError(f"the calculator refused the pool's seed or first poke: {got['refused']}")
 
     # --- the calculator -------------------------------------------------------
 
@@ -144,7 +167,8 @@ class FastWorld:
     def run_record(self) -> dict:
         """What run.json records of the fast world's start."""
         return {"first_chain_round": self.first, "stand_ins": list(STAND_INS) + record.stand_ins(self.s),
-                "changed_parameters": record.changed_parameters(self.s, self.counts_from) if self.counts_from else []}
+                "changed_parameters": (record.changed_parameters(self.s, self.counts_from) if self.counts_from else [])
+                + record.calendar_parameters(self.s, self.first)}
 
     def round_jobs(self) -> None:
         self.settled: dict[str, dict[str, int]] = {}
@@ -307,6 +331,99 @@ class FastWorld:
             return {"outcome": "refused", "code": got["code"], "results": {}}
         return {"outcome": "succeeded", "code": None, "results": results}
 
+    def announce_group(self, a: scenario.Announcement) -> dict:
+        """The authority's announcement of one group in this chain round, as
+        the ledger's `announce`: succeeded, or refused with its code."""
+        self.begin()
+        got = self.step(self.chain_round, "announce", caller=AUTHORITY, group=str(GROUPS[a.group]),
+                        values=[str(v) for v in a.values])
+        line = record.announce_line(a, "refused" if got else "succeeded", got and got.get("code"))
+        self.announced.append(line)
+        return {"outcome": line["outcome"], "code": line.get("code")}
+
+    # --- the market step, with buys on schedule ---------------------------------------
+
+    @staticmethod
+    def where_step(action: str, round_: int | None, chain_round: int, time: int) -> dict:
+        step = {"action": action, "round": round_, "chain_round": chain_round, "time": time, "block": None, "index": None,
+                "refused": None, "bought": None}
+        if action == "buy":
+            step["tickets_before"] = {}
+        return step
+
+    def case(self, current: dict | None = None) -> dict:
+        """The calculator's buyback case for the steps so far, with `current`,
+        this round's tickets, as the case reads a round line."""
+        run = {"buyback": self.bb, "first_chain_round": self.first}
+        lines = self.lines + ([current] if current else [])
+        self.steps_now = record.market_steps(self.s, run, self.announced + self.traded, lines)
+        try:
+            return record.case_figures(self.s, self.steps_now)
+        except ValueError as error:
+            raise FastWorldError(f"the calculator refused the market step: {error}") from None
+
+    def market(self, r: int | None, trades: list[tuple[str, scenario.Trade]]) -> list[dict]:
+        """Step 6: the trades, then one buy, and a poke when it was refused, at
+        1 + n x 3,600 for the run's n-th round. The trades' lines; the
+        round's `market` is kept for its read."""
+        self.begin()
+        c = self.chain_round
+        t = 1 + (c - self.first + 1) * int(figures.calculator()[2]["buyback_twap_seconds"])
+        current = {"chain_round": c, "orchestrators": {n: {"tickets_micro_usdc": {str(g): k for g, k in x.items()}}
+                                                       for n, x in self.tickets.items()}}
+        lines = []
+        for who, trade in trades:
+            line = record.trade_line(r, who, trade, {"chain_round": c, "time": t, "block": None, "index": None}, {})
+            self.traded.append(line)
+            lines.append(line)
+        buy = self.where_step("buy", r, c, t)
+        buy["tickets_before"] = {str(g): k for g, k in sorted(self.flat_tickets().items())}
+        self.bb["steps"].append(buy)
+        got = self.case(current)
+        at = len(self.bb["steps"])
+        self.receive(lines, got)
+        self.fill(buy, at, got)
+        if buy["refused"] is not None:
+            poke = self.where_step("poke", r, c, t)
+            self.bb["steps"].append(poke)
+            got = self.case(current)
+            self.fill(poke, at + 1, got)
+        self.market_read = record.market_of(self.s, self.steps_now, at)
+        self.bb["held_after_micro_usdc"] = self.market_read["held_micro_usdc"]
+        return lines
+
+    def flat_tickets(self) -> dict[int, int]:
+        out: dict[int, int] = {}
+        for x in self.tickets.values():
+            for g, k in x.items():
+                out[g] = out.get(g, 0) + k
+        return out
+
+    def receive(self, lines: list[dict], got: dict) -> None:
+        """What each trade received: the pool's reserve it took from, before
+        the trade less after, from the case's pool after each step."""
+        pools = {p["step"]: p for p in got["pool_states"]}
+        labels = [x["step"] for x in self.steps_now]
+        for line in lines:
+            label = f"trade-{self.traded.index(line) + 1}"
+            before = pools[labels[labels.index(label) - 1]]
+            after = pools[label]
+            if line["act"] == "swap" and "usdc_micro_usdc" in line:
+                line["lpt_out_wei"] = str(int(before["lpt_wei"]) - int(after["lpt_wei"]))
+            elif line["act"] == "swap":
+                line["usdc_out_micro_usdc"] = int(before["usdc_micro_usdc"]) - int(after["usdc_micro_usdc"])
+
+    @staticmethod
+    def fill(step: dict, at: int, got: dict) -> None:
+        label = f"{step['action']}-{at}"
+        refused = {x["step"]: x for x in got["refused"]}
+        bought = {x["step"]: x for x in got["bought"]}
+        if label in refused:
+            step["refused"] = record.refusal(refused[label])
+        elif label in bought:
+            step["bought"] = {k: int(bought[label][k]) if k.endswith("micro_usdc") else str(bought[label][k])
+                              for k in record.BOUGHT}
+
     def buy_back(self, rounds: list[dict]) -> dict | None:
         """[buyback]: the seed, a poke and one buy, in the round after the
         last, as the calculator's buyback case gives them for the record's
@@ -314,6 +431,8 @@ class FastWorld:
         b = self.s.buyback
         if b is None:
             return None
+        if self.bb is not None:
+            return self.bb
         twap = int(figures.calculator()[2]["buyback_twap_seconds"])
         steps = [{"action": a, "chain_round": self.chain_round, "time": t, "refused": None, "bought": None}
                  for a, t in (("seed", 0), ("poke", 1), ("buy", 1 + twap))]
@@ -347,7 +466,12 @@ class FastWorld:
         fees = {n: int(v) for n, v in out["fees_micro_usdc"].get(str(r), {}).items() if int(v)}
         if {n: sum(g * c for g, c in t.items()) for n, t in self.tickets.items() if t} != fees:
             raise FastWorldError(f"chain round {r}: the jobs' tickets do not add up to the round's fees")
-        read = RoundRead(r, fees, self.stake, self.settled, minted_wei=self.minted, tickets_micro_usdc=self.tickets)
+        read = RoundRead(r, fees, self.stake, self.settled, minted_wei=self.minted, tickets_micro_usdc=self.tickets,
+                         market=self.market_read)
+        if self.bb is not None:
+            self.lines.append({"chain_round": r, "orchestrators": {n: {"tickets_micro_usdc": {str(g): k for g, k in x.items()}}
+                                                                   for n, x in self.tickets.items()}})
+        self.market_read = None
         for o in self.s.orchestrators:
             self.fees_by_round[o.name].append(fees.get(o.name, 0))
             if fees.get(o.name) and self.stake[o.name]:

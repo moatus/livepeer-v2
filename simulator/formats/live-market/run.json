@@ -1,0 +1,530 @@
+{
+ "name": "market-calendar",
+ "way": "live",
+ "seed": 7,
+ "rounds": 9,
+ "first_chain_round": 2,
+ "started_utc": "2026-11-27T21:06:49Z",
+ "pins": {
+  "lp2_core": "767a5d1a5c818d7ba2a0781412c84e9641dff463",
+  "node": "f45d83fd68f73d195dffe8b45f6cac296d023c49",
+  "builder_core": "d67836bacd3b24ee7930a4aa1525220eb3070162",
+  "gateway_sdk": "2017a80c740af5fcb0fef4ee84659af9b07fb90c",
+  "runner_examples": "a526b4332ab6e89e9c60f95e20045130a7f301ba",
+  "discovery": "f45d83fd68f73d195dffe8b45f6cac296d023c49"
+ },
+ "rulebook": "october-main-text-v8",
+ "deployment": "full-local",
+ "orchestrators": {
+  "atlas": {
+   "face_micro_usdc": 250000,
+   "advertised_micro_usdc": {
+    "caption": 249999
+   }
+  }
+ },
+ "strategies": {
+  "atlas": "hold",
+  "studio": "lowest_price",
+  "clipper": "lowest_price"
+ },
+ "stand_ins": [
+  "Local chain",
+  "MockUSDC",
+  "Fixed rate --wei-per-usd 1000000",
+  "Every ticket wins",
+  "The signer's ticket limits in micro-USDC",
+  "50-block rounds",
+  "Tiny model",
+  "G, the governance stand-in",
+  "TestPool",
+  "The deployment's buyback values",
+  "A second Buyback and TestPool",
+  "Tickets signed and redeemed by the demo",
+  "Moved time",
+  "Test LPT",
+  "Genesis supply of 10,000,000 test LPT",
+  "Treasury address",
+  "Scripted validators",
+  "ValidatorSetSize 3",
+  "Keeper",
+  "U, the upgrade key",
+  "S, the pause key",
+  "Proxy, a short proxy of our own",
+  "An earmark of one ticket face for each node, beside the budget",
+  "The run's own account sends again a node's ticket redemption that ran out of gas; the unmodified node does not",
+  "The hello-world runner example serves every capability",
+  "cost_micro_usdc, the file's assumed cost of a job",
+  "Builder Core with no usage source: its cost record stays pending",
+  "The test pool seeded with 1,000,000,000 micro-USDC and 200 LPT, 5.000000 USDC per LPT, for a market's price and depth ([buyback]): the LPT the buy takes and burns follows from it"
+ ],
+ "changed_parameters": [
+  {
+   "name": "node_cut_millionths",
+   "value": 700000,
+   "rulebook": 500000,
+   "counts_from_chain_round": 9,
+   "announced_chain_round": 2
+  }
+ ],
+ "accounts": {
+  "atlas": "0x23CB64BF76Ba9D497E06aD318f0b82BD05e651A5",
+  "studio": "0x110dBe90C6cAA232BDb081de08105161654C39eF",
+  "clipper": "0x2Bd69e7152180682F9e1fa75a6eaCc46b73113CE",
+  "trader": "0xbccE80F4246e75DA1CBa1ed13B43457ae58892af"
+ },
+ "explorer": {
+  "block": 570,
+  "chain_block": 565,
+  "names": {
+   "atlas": "atlas",
+   "studio": "studio",
+   "clipper": "clipper"
+  },
+  "rounds": {
+   "2": {
+    "fees_micro_usdc": {
+     "atlas": 1000000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "939224655239579760830"
+    },
+    "capped_wei": "2",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "3": {
+    "fees_micro_usdc": {
+     "atlas": 0
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "0"
+    },
+    "capped_wei": "938449950010539852639",
+    "fee_share_ppm": {
+     "atlas": null
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "4": {
+    "fees_micro_usdc": {
+     "atlas": 1000000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "937675883785372504291"
+    },
+    "capped_wei": "1",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "5": {
+    "fees_micro_usdc": {
+     "atlas": 1500000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "936902456037005051450"
+    },
+    "capped_wei": "1",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "6": {
+    "fees_micro_usdc": {
+     "atlas": 500000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "936129666238799577682"
+    },
+    "capped_wei": "2",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "7": {
+    "fees_micro_usdc": {
+     "atlas": 1500000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "935357513864552555859"
+    },
+    "capped_wei": "1",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "8": {
+    "fees_micro_usdc": {
+     "atlas": 500000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "934585998388494489861"
+    },
+    "capped_wei": "1",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "9": {
+    "fees_micro_usdc": {
+     "atlas": 1000000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "933815119285289556574"
+    },
+    "capped_wei": "1",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "10": {
+    "fees_micro_usdc": {
+     "atlas": 1500000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "933044876030035248178"
+    },
+    "capped_wei": "0",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   },
+   "11": {
+    "fees_micro_usdc": {
+     "atlas": 500000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "932275268098262014736"
+    },
+    "capped_wei": "1",
+    "fee_share_ppm": {
+     "atlas": 1000000
+    },
+    "stake_share_ppm": {
+     "atlas": 1000000
+    }
+   }
+  }
+ },
+ "buyback": {
+  "pool_usdc_micro_usdc": 1000000000,
+  "pool_lpt_wei": "200000000000000000000",
+  "split_millionths": {
+   "burn": 1000000,
+   "treasury": 0,
+   "validator": 0
+  },
+  "held_before_micro_usdc": 0,
+  "steps": [
+   {
+    "action": "seed",
+    "round": null,
+    "chain_round": 1,
+    "time": 1795813682,
+    "block": 38,
+    "index": 0,
+    "refused": null,
+    "bought": null
+   },
+   {
+    "action": "poke",
+    "round": null,
+    "chain_round": 1,
+    "time": 1795813683,
+    "block": 39,
+    "index": 0,
+    "refused": null,
+    "bought": null
+   },
+   {
+    "action": "buy",
+    "round": 1,
+    "chain_round": 2,
+    "time": 1795817300,
+    "block": 57,
+    "index": 0,
+    "refused": {
+     "code": "NOTHING_HELD"
+    },
+    "bought": null,
+    "tickets_before": {}
+   },
+   {
+    "action": "poke",
+    "round": 1,
+    "chain_round": 2,
+    "time": 1795817301,
+    "block": 58,
+    "index": 0,
+    "refused": null,
+    "bought": null
+   },
+   {
+    "action": "buy",
+    "round": 2,
+    "chain_round": 3,
+    "time": 1795820966,
+    "block": 124,
+    "index": 0,
+    "refused": null,
+    "bought": {
+     "usdc_in_micro_usdc": 500000,
+     "lpt_out_wei": "99650324313329805",
+     "burned_wei": "99650324313329805",
+     "max_in_micro_usdc": 6990972,
+     "twap_x112": "25961484292674138142652"
+    },
+    "tickets_before": {}
+   },
+   {
+    "action": "buy",
+    "round": 3,
+    "chain_round": 4,
+    "time": 1795824611,
+    "block": 170,
+    "index": 2,
+    "refused": {
+     "code": "SLIPPAGE",
+     "args": [
+      "500000",
+      "0"
+     ]
+    },
+    "bought": null,
+    "tickets_before": {
+     "250000": 4
+    }
+   },
+   {
+    "action": "poke",
+    "round": 3,
+    "chain_round": 4,
+    "time": 1795824612,
+    "block": 171,
+    "index": 0,
+    "refused": null,
+    "bought": null
+   },
+   {
+    "action": "buy",
+    "round": 4,
+    "chain_round": 5,
+    "time": 1795828253,
+    "block": 213,
+    "index": 0,
+    "refused": null,
+    "bought": {
+     "usdc_in_micro_usdc": 750000,
+     "lpt_out_wei": "140738847295291893",
+     "burned_wei": "140738847295291893",
+     "max_in_micro_usdc": 7204197,
+     "twap_x112": "27566836377778061346219"
+    },
+    "tickets_before": {
+     "250000": 2
+    }
+   },
+   {
+    "action": "buy",
+    "round": 5,
+    "chain_round": 6,
+    "time": 1795831914,
+    "block": 275,
+    "index": 0,
+    "refused": null,
+    "bought": {
+     "usdc_in_micro_usdc": 750000,
+     "lpt_out_wei": "143476961462768660",
+     "burned_wei": "143476961462768660",
+     "max_in_micro_usdc": 42702967,
+     "twap_x112": "27606764249642672632716"
+    },
+    "tickets_before": {
+     "250000": 2
+    }
+   },
+   {
+    "action": "buy",
+    "round": 6,
+    "chain_round": 7,
+    "time": 1795835555,
+    "block": 317,
+    "index": 0,
+    "refused": null,
+    "bought": {
+     "usdc_in_micro_usdc": 250000,
+     "lpt_out_wei": "47794464518933959",
+     "burned_wei": "47794464518933959",
+     "max_in_micro_usdc": 10710170,
+     "twap_x112": "27073626236575498002818"
+    },
+    "tickets_before": {
+     "250000": 2
+    }
+   },
+   {
+    "action": "buy",
+    "round": 7,
+    "chain_round": 8,
+    "time": 1795839217,
+    "block": 380,
+    "index": 0,
+    "refused": null,
+    "bought": {
+     "usdc_in_micro_usdc": 750000,
+     "lpt_out_wei": "155214285500407184",
+     "burned_wei": "155214285500407184",
+     "max_in_micro_usdc": 134036050,
+     "twap_x112": "27081881449528619667265"
+    },
+    "tickets_before": {
+     "250000": 2
+    }
+   },
+   {
+    "action": "buy",
+    "round": 8,
+    "chain_round": 9,
+    "time": 1795842859,
+    "block": 423,
+    "index": 0,
+    "refused": null,
+    "bought": {
+     "usdc_in_micro_usdc": 150000,
+     "lpt_out_wei": "31023901888539155",
+     "burned_wei": "31023901888539155",
+     "max_in_micro_usdc": 10297976,
+     "twap_x112": "25026805821080964028451"
+    },
+    "tickets_before": {
+     "250000": 2
+    }
+   },
+   {
+    "action": "buy",
+    "round": 9,
+    "chain_round": 10,
+    "time": 1795846503,
+    "block": 468,
+    "index": 0,
+    "refused": null,
+    "bought": {
+     "usdc_in_micro_usdc": 300000,
+     "lpt_out_wei": "62028892414860803",
+     "burned_wei": "62028892414860803",
+     "max_in_micro_usdc": 10299024,
+     "twap_x112": "25031895408259478068110"
+    },
+    "tickets_before": {
+     "250000": 2
+    }
+   },
+   {
+    "action": "buy",
+    "round": 10,
+    "chain_round": 11,
+    "time": 1795850161,
+    "block": 527,
+    "index": 0,
+    "refused": null,
+    "bought": {
+     "usdc_in_micro_usdc": 450000,
+     "lpt_out_wei": "92996079573222125",
+     "burned_wei": "92996079573222125",
+     "max_in_micro_usdc": 10301122,
+     "twap_x112": "25042076133471573003536"
+    },
+    "tickets_before": {
+     "250000": 2
+    }
+   },
+   {
+    "action": "buy",
+    "round": null,
+    "chain_round": 12,
+    "time": 1795853805,
+    "block": 572,
+    "index": 0,
+    "refused": {
+     "code": "NOTHING_HELD"
+    },
+    "bought": null,
+    "tickets_before": {}
+   },
+   {
+    "action": "poke",
+    "round": null,
+    "chain_round": 12,
+    "time": 1795853806,
+    "block": 573,
+    "index": 0,
+    "refused": null,
+    "bought": null
+   }
+  ],
+  "held_after_micro_usdc": 0
+ },
+ "outcome": {
+  "code": "RECONCILED",
+  "round": null,
+  "detail": ""
+ }
+}

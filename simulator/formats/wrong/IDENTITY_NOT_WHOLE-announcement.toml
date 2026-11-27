@@ -1,0 +1,11 @@
+# An announcement of the node emission share alone, which with the shares in force does not sum to 10^6.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[announcements]]
+round = 1
+values = { node_emission_share_millionths = 900000 }

@@ -1,8 +1,21 @@
 """The round loop every way of running shares: the file's rounds, then the
-drain. In each round every app decides from what it sees and the world does
-its jobs; then every orchestrator and delegator decides from the round's
-view and the world does their acts on stake (strategies.py); the world's
-read of the round becomes its line of the record (record.py).
+drain. A round's steps, in both ways:
+
+1. (none yet)
+2. the views;
+3. every app decides from what it sees and the world does its jobs (the
+   apps that send at once first, together);
+4. every orchestrator and delegator decides from the round's view and the
+   world does their acts on stake (strategies.py);
+5. the authority's announcements of the round (the file's [[announcements]]);
+6. the market step, with [buyback] buys = "on_schedule": the chain's clock
+   moves one TWAP interval, each trader's trades of the round, then one buy,
+   and a poke when the buy was refused;
+7. the round ends: the world's read of it becomes its line of the record
+   (record.py).
+
+A drain round runs steps 1 and 6 only, and one more market step follows the
+last round played.
 """
 from __future__ import annotations
 
@@ -42,6 +55,12 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
             for who, acts in decided.items():
                 for act, came in zip(acts, done.get(who, [])):
                     rec.act(record.stake_line(r, act, came["outcome"], came["code"], came["results"]))
+        for a in s.announced(r):
+            done = world.announce_group(a)
+            rec.act(record.announce_line(a, done["outcome"], done["code"]))
+            if done["outcome"] != "succeeded":
+                raise record.RecordError(f"the {a.group} announcement of round {r} was refused {done['code']}")
+        market(s, world, rec, r)
         line = rec.round(r, world.end_round())
         if s.rounds <= QUIET_AFTER or r % (s.rounds // 10) == 0 or r == s.rounds:
             say(f"  round {r} (chain round {line['chain_round']}): {rec.jobs(r)} job(s),"
@@ -52,9 +71,11 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
     while rec.unsettled() and drained < record.DRAIN_ROUNDS:
         drained += 1
         r = s.rounds + drained
+        market(s, world, rec, r)
         line = rec.round(r, world.end_round())
         say(f"  drain, round {r} (chain round {line['chain_round']}): fees settled {line['fees_micro_usdc']:,},"
             f" carried {line['carried_micro_usdc']:,}")
+    market(s, world, rec, None)
     return r
 
 
@@ -64,6 +85,17 @@ def jobs_of(app: scenario.App, world, rec: record.Record, s: scenario.Scenario, 
     view = world.view(app.name)
     view = dataclasses.replace(view, me={**view.me, "last_paid": dict(rec.last_paid.get(app.name, {}))})
     return strategies.decide(app, view, lambda purpose: s.draw(app.name, r, purpose))
+
+
+def market(s: scenario.Scenario, world, rec: record.Record, r: int | None) -> None:
+    """Step 6, the market step, when the file buys on schedule: in the file's
+    round r (the trades of that round), a drain round past the file's last,
+    or None, the round after the last played (no trades)."""
+    if not s.on_schedule:
+        return
+    trades = [(t.name, x) for t in s.traders for x in s.trades(t, r)] if r is not None and r <= s.rounds else []
+    for line in world.market(r, trades):
+        rec.act(line)
 
 
 def share(millionths: int | None) -> str:

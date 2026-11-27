@@ -114,9 +114,59 @@ class Delegator:
 @dataclass(frozen=True)
 class Buyback:
     """[buyback]: the reserves the test pool is seeded with, a stand-in price
-    and depth: pool_usdc_micro_usdc / pool_lpt micro-USDC per LPT."""
+    and depth: pool_usdc_micro_usdc / pool_lpt micro-USDC per LPT. `buys`
+    is when the deployed Buyback buys: once after the drain, or on the
+    deployment's schedule during the run."""
     pool_usdc_micro_usdc: int
     pool_lpt: int
+    buys: str = "after_drain"
+
+
+@dataclass(frozen=True)
+class Trade:
+    """One of a trader's named trades, in the file's round: `swap` of USDC
+    for LPT (usdc_micro_usdc), of LPT for USDC (lpt_wei), or `mint`, adding
+    both to the pool's depth."""
+    round: int
+    act: str
+    usdc_micro_usdc: int = 0
+    lpt_wei: int = 0
+
+    def inputs(self) -> dict:
+        """What the trade sends, by the record's names: wei as a decimal string."""
+        out = {}
+        if self.usdc_micro_usdc:
+            out["usdc_micro_usdc"] = self.usdc_micro_usdc
+        if self.lpt_wei:
+            out["lpt_wei"] = str(self.lpt_wei)
+        return out
+
+
+@dataclass(frozen=True)
+class Trader:
+    """A trader that moves the test pool's price and depth: `path` sends its
+    named trades, each in its round, whatever it sees."""
+    name: str
+    strategy: str
+    trades: tuple[Trade, ...]
+
+
+@dataclass(frozen=True)
+class Announcement:
+    """One group announced by the Parameters' authority in the file's round:
+    the whole group's values in R-25's order, the names the entry gave, and
+    the file round the change counts from (R-25's notice)."""
+    round: int
+    group: str  # as lp2-params spells it
+    values: tuple[int, ...]
+    named: tuple[tuple[str, int], ...]
+    counts_from_round: int
+
+    @property
+    def whole(self) -> dict[str, int]:
+        """Every parameter of the group, by name, as the announcement sets it."""
+        names = [k for k, (g, _, _) in ADJUSTABLE.items() if g == self.group]
+        return dict(zip(names, self.values))
 
 
 @dataclass(frozen=True)
@@ -131,7 +181,24 @@ class Scenario:
     deployment: dict[str, int] = field(default_factory=dict)  # the changed parameters, by name
     buyback: Buyback | None = None  # the test pool's seed for one buy after the drain, or none
     hold_ms: dict[str, int] = field(default_factory=dict)  # capability: how long its runner holds a job, when named
+    traders: tuple[Trader, ...] = ()
+    announcements: tuple[Announcement, ...] = ()  # in the order they are sent
 
+    def in_force(self, round_: int) -> dict[str, int]:
+        """The values other than the rulebook's in force in the file's round:
+        [deployment], then each announcement counting by then."""
+        return in_force(self.deployment, self.announcements, round_)
+
+    def announced(self, round_: int) -> list[Announcement]:
+        return [a for a in self.announcements if a.round == round_]
+
+    def trades(self, trader: Trader, round_: int) -> list[Trade]:
+        """A path trader's trades in the file's round, in the file's order."""
+        return [t for t in trader.trades if t.round == round_]
+
+    @property
+    def on_schedule(self) -> bool:
+        return self.buyback is not None and self.buyback.buys == "on_schedule"
 
     def draw(self, name: str, round_: int, purpose: str) -> int:
         return draw(self.seed, name, round_, purpose)
@@ -161,7 +228,7 @@ def draw(seed: int, name: str, round_: int, purpose: str) -> int:
 
 TOP = {"name": str, "seed": int, "rounds": int, "capabilities": dict,
        "orchestrators": list, "apps": list, "delegators": list, "deployment": dict,
-       "buyback": dict}
+       "buyback": dict, "traders": list, "announcements": list}
 TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
 CAPABILITY = {"runner": str, "hold_ms": int}
 ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int, "strategy": str}
@@ -169,14 +236,25 @@ OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micr
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
        "demand_from": list, "send": str, "first_route": str}
 STEP = {"round": int, "demand": dict}
-BUYBACK = {"pool_usdc_micro_usdc": int, "pool_lpt": int}
+BUYBACK = {"pool_usdc_micro_usdc": int, "pool_lpt": int, "buys": str}
+BUYS = ("after_drain", "on_schedule")
+TRADER = {"name": str, "count": int, "strategy": str, "trades": list}
+TRADER_STRATEGIES = ("path",)
+# A trade is exactly one of these, each key of it required.
+TRADES = {("usdc_in_micro_usdc",): "swap", ("lpt_in",): "swap", ("add_usdc_micro_usdc", "add_lpt"): "mint"}
+TRADE = {"round": int, "usdc_in_micro_usdc": int, "lpt_in": int, "add_usdc_micro_usdc": int, "add_lpt": int}
+ANNOUNCEMENT = {"round": int, "values": dict}
+NOTICE_ROUNDS = 7  # a change announced in round r counts from r + 7 (R-25)
+# R-25's group numbers, by the names lp2-params spells them.
+GROUP_NUMBERS = {"fee": 1, "emission": 2, "reward-delay": 4, "set-size": 5, "unbonding": 7}
 UINT112 = 2**112 - 1  # the pool's reserves are v2's 112-bit numbers
 DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str, "chance_millionths": int,
              "fee_rounds": int}
 OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from", "strategy", "chance_millionths",
-            "fee_rounds", "hold_ms", "send", "first_route"}
+            "fee_rounds", "hold_ms", "send", "first_route", "buys"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
-POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds", "pool_usdc_micro_usdc", "pool_lpt"}
+POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds", "pool_usdc_micro_usdc", "pool_lpt",
+            "usdc_in_micro_usdc", "lpt_in", "add_usdc_micro_usdc", "add_lpt"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -287,19 +365,136 @@ def parse(text: str) -> Scenario:
             delegators.append(Delegator(claim(name), raw["lpt"], raw["strategy"], raw["start_on"],
                                         raw.get("chance_millionths", 0), raw.get("fee_rounds", 0)))
 
+    pool = buyback(top["buyback"]) if "buyback" in top else None
+    traders = []
+    for raw in table_list(top, "traders"):
+        entry(raw, TRADER, raw.get("name"), required=("name", "strategy"))
+        known(raw["strategy"], TRADER_STRATEGIES, raw["name"], "trader strategy")
+        if "trades" not in raw:
+            raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{raw['strategy']} needs trades")
+        trades = path(raw["trades"], raw["name"], top["rounds"])
+        valid(raw["name"])
+        count = raw.get("count")
+        width = max(2, len(str(count or 0)))
+        for name in [raw["name"]] if count is None else [f"{raw['name']}-{i:0{width}d}" for i in range(1, count + 1)]:
+            traders.append(Trader(claim(name), raw["strategy"], trades))
+    if traders and not (pool and pool.buys == "on_schedule"):
+        raise ScenarioError(SCENARIO_UNREADABLE, traders[0].name, 'a trader needs [buyback] with buys = "on_schedule"')
+    changed = deployment(top.get("deployment", {}))
     return Scenario(top["name"], top["seed"], top["rounds"], capabilities,
-                    tuple(orchestrators), tuple(apps), tuple(delegators), deployment(top.get("deployment", {})),
-                    buyback(top["buyback"]) if "buyback" in top else None, hold_ms)
+                    tuple(orchestrators), tuple(apps), tuple(delegators), changed, pool, hold_ms, tuple(traders),
+                    calendar(table_list(top, "announcements"), changed, top["rounds"]))
+
+
+def path(raw: list, name: str, rounds: int) -> tuple[Trade, ...]:
+    """A path trader's trades: each in a round from 1 to `rounds`, the rounds
+    ascending, each exactly one of a buy, a sell and an addition of depth."""
+    out: list[Trade] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ScenarioError(SCENARIO_UNREADABLE, name, "each of trades is a table")
+        entry(item, TRADE, name, required=("round",))
+        r = item["round"]
+        if not (out[-1].round if out else 1) <= r <= rounds:
+            raise ScenarioError(SCENARIO_UNREADABLE, name, f"trades' rounds ascend, from 1 to {rounds}; round {r} does not")
+        given = tuple(sorted(k for k in item if k != "round"))
+        kind = next((act for keys, act in TRADES.items() if tuple(sorted(keys)) == given), None)
+        if kind is None:
+            raise ScenarioError(SCENARIO_UNREADABLE, name, f"the trade of round {r} is not exactly one of"
+                                " usdc_in_micro_usdc, lpt_in, or add_usdc_micro_usdc with add_lpt")
+        usdc = item.get("usdc_in_micro_usdc", item.get("add_usdc_micro_usdc", 0))
+        lpt = item.get("lpt_in", item.get("add_lpt", 0)) * LPT_WEI
+        if usdc > UINT112 or lpt > UINT112:
+            raise ScenarioError(VALUE_OUT_OF_RANGE, name, f"the trade of round {r} passes the pool's 112-bit reserve")
+        out.append(Trade(r, kind, usdc, lpt))
+    return tuple(out)
+
+
+def checked_value(where: str, key: str, value, in_force: dict[str, int], rulebook: dict[str, int]) -> None:
+    """One named parameter, as R-25 checks an announcement of it: a name of
+    the shared examples, a whole number, one the simulator changes, of a
+    group, in its group's range (set-size from the size in force)."""
+    if key not in rulebook:
+        raise ScenarioError(UNKNOWN_FIELD, where, f"{key} is not a parameter of the shared examples")
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ScenarioError(SCENARIO_UNREADABLE, where, f"{key} is a whole number")
+    if key in NOT_TAKEN:
+        raise ScenarioError(UNKNOWN_NAME, where, f"the simulator does not change {key}")
+    if key not in ADJUSTABLE:
+        raise ScenarioError(NOT_ADJUSTABLE, where, f"{key} has no group of R-25: it is fixed at deployment")
+    _, least, most = ADJUSTABLE[key]
+    least = in_force[key] if least is None else least
+    if not least <= value <= most:
+        raise ScenarioError(VALUE_OUT_OF_RANGE, where, f"{key} is {least} to {most}")
+
+
+def group_values(group: str, values: dict[str, int]) -> list[int]:
+    """A group's values in R-25's order, from every parameter's value."""
+    if group == "fee":
+        return [values["node_cut_millionths"], MILLION - values["node_cut_millionths"]]
+    return [values[k] for k, (g, _, _) in ADJUSTABLE.items() if g == group]
+
+
+def in_force(changed: dict[str, int], calendar: tuple[Announcement, ...], round_: int) -> dict[str, int]:
+    """The values other than the rulebook's in force in the file's round."""
+    if not calendar:
+        return changed
+    values = {**changed}
+    for a in calendar:
+        if a.counts_from_round <= round_:
+            values.update(a.whole)
+    rulebook = rulebook_parameters()
+    return {k: v for k, v in values.items() if v != rulebook[k]}
+
+
+def calendar(raw: list[dict], changed: dict[str, int], rounds: int) -> tuple[Announcement, ...]:
+    """[[announcements]]: each entry's groups, checked as [deployment] is
+    under the values in force at its round, one Announcement per group in
+    ascending group number, the entries in round order (of one round, the
+    file's). A group is announced whole: what the entry leaves out takes
+    the value in force. A change counts from round r + 7, which the run must
+    reach; a group still pending may not be announced again."""
+    if not raw:
+        return ()
+    rulebook = rulebook_parameters()
+    out: list[Announcement] = []
+    for item in sorted(raw, key=lambda x: x.get("round", 0) if isinstance(x.get("round"), int) else 0):
+        where = f"the announcement of round {item.get('round')}"
+        entry(item, ANNOUNCEMENT, where)
+        r = item["round"]
+        if not 1 <= r <= rounds or not item["values"]:
+            raise ScenarioError(SCENARIO_UNREADABLE, where, f"an announcement names some values, in a round from 1 to {rounds}")
+        if r + NOTICE_ROUNDS > rounds:
+            raise ScenarioError(SCENARIO_UNREADABLE, where, f"it counts from round {r + NOTICE_ROUNDS}, after the file's"
+                                                            f" last, {rounds}")
+        now = {**rulebook, **in_force(changed, tuple(out), r)}
+        for key, value in item["values"].items():
+            checked_value(where, key, value, now, rulebook)
+        values = {**now, **item["values"]}
+        shares = [k for k, (group, _, _) in ADJUSTABLE.items() if group == "emission"]
+        if sum(values[k] for k in shares) != MILLION:
+            raise ScenarioError(IDENTITY_NOT_WHOLE, where, f"{', '.join(shares)} sum to {sum(values[k] for k in shares)},"
+                                                           f" not {MILLION}")
+        groups = sorted({ADJUSTABLE[k][0] for k in item["values"]}, key=GROUP_NUMBERS.get)
+        for group in groups:
+            if any(a.group == group and a.counts_from_round > r for a in out):
+                raise ScenarioError(SCENARIO_UNREADABLE, where, f"the {group} group is still pending from an earlier"
+                                                                " announcement")
+            named = tuple((k, v) for k, v in item["values"].items() if ADJUSTABLE[k][0] == group)
+            out.append(Announcement(r, group, tuple(group_values(group, values)), named, r + NOTICE_ROUNDS))
+    return tuple(out)
 
 
 def buyback(raw: dict) -> Buyback:
     """[buyback]: both reserves, each a whole number of at least one that fits
     the pool's 112 bits."""
     entry(raw, BUYBACK, "[buyback]")
+    buys = raw.get("buys", "after_drain")
+    known(buys, BUYS, "[buyback]", "way of buying")
     for key, unit in (("pool_usdc_micro_usdc", 1), ("pool_lpt", LPT_WEI)):
         if raw[key] * unit > UINT112:
             raise ScenarioError(VALUE_OUT_OF_RANGE, "[buyback]", f"{key} passes the pool's 112-bit reserve")
-    return Buyback(raw["pool_usdc_micro_usdc"], raw["pool_lpt"])
+    return Buyback(raw["pool_usdc_micro_usdc"], raw["pool_lpt"], buys)
 
 
 def options(raw: dict, strategy: str) -> None:

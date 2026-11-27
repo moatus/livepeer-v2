@@ -96,6 +96,8 @@ class RoundRead:
     # Per node, the tickets settled in this round, as {gross: count}: what
     # the round's fees are summed from, and what R-03 splits one by one.
     tickets_micro_usdc: dict[str, dict[int, int]] = field(default_factory=dict)
+    # With buys on schedule, the round's market step: the round line's `market`.
+    market: dict | None = None
 
 
 def offers_of(scenario) -> dict[str, NodeView]:

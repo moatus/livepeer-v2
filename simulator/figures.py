@@ -70,15 +70,24 @@ def round_figures(chain_round: int, fees: dict[str, int], stake_wei: dict[str, i
     return {"capped_wei": str(ceiling - rewards["minted_wei"]), "nodes": out}
 
 
-def buyback(steps: list[dict], changed: dict[str, int] | None = None) -> dict:
+def buyback(steps: list[dict], changed: dict[str, int] | None = None, authority: str | None = None,
+            observe_pool: bool = False) -> dict:
     """The calculator's buys for these steps (its `buyback` case: jobs, the
-    pool's seed, pokes and buys, each at a round and a time), under the
-    rulebook's parameters with `changed`: {"bought": [...], "refused": [...],
-    "held_micro_usdc": int}, each amount an int. The supply is not compared,
-    so the case starts from none."""
+    pool's seed, swaps, pokes, buys and group-1 announcements by `authority`,
+    each at a round and a time), under the rulebook's parameters with
+    `changed`: {"bought": [...], "refused": [...], "held_micro_usdc": int},
+    with `observe_pool` the pool after every step too ("pool_states"). The
+    supply is not compared, so the case starts from none. A step the case
+    cannot take (a trade that would receive nothing) raises ValueError."""
     calculate, parameters, _ = changed_calculator(tuple(sorted((changed or {}).items())))
-    out = calculate("buyback", {"lpt_supply_wei": "0", "steps": steps}, parameters, {})
-    return {"bought": out["bought"], "refused": out["refused"], "held_micro_usdc": out["held_micro_usdc"]}
+    inputs = {"lpt_supply_wei": "0", "steps": steps}
+    if authority:
+        inputs["authority"] = authority
+    if observe_pool:
+        inputs["observe_pool"] = True
+    out = calculate("buyback", inputs, parameters, {})
+    return {"bought": out["bought"], "refused": out["refused"], "held_micro_usdc": out["held_micro_usdc"],
+            **({"pool_states": out["pool_states"]} if observe_pool else {})}
 
 
 def buyback_split() -> dict[str, int]:

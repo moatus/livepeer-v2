@@ -177,6 +177,10 @@ def live(path: Path, s: scenario.Scenario) -> int:
         for (payer, node), (n, v) in sorted(totals["by_payer_node"].items()):
             say(f"    {payer} to {node}: {n} FeeSettled, {v:,} micro-USDC")
         say(f"  settlement gas: {totals['gas']:,} in {totals['transactions']} transaction(s)")
+        if s.announcements:
+            say("  FeeSettled by chain round, gross and the network's amount: " + "; ".join(
+                f"{r}: " + ", ".join(f"{n} of {g:,} with {a:,}" for (g, a), n in sorted(x.items()))
+                for r, x in sorted(totals["network_by_round"].items())))
         run["explorer"].update(world.finish())
         named = {n: run["explorer"]["names"].get(n) for n in run["accounts"]}
         say("  the explorer names " + ", ".join(f"{n} as {v!r}" for n, v in named.items()))

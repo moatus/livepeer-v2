@@ -1,0 +1,17 @@
+# A trade in round 5 after one in round 6: the trades' rounds ascend.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[buyback]
+pool_usdc_micro_usdc = 1000000000
+pool_lpt = 200
+buys = "on_schedule"
+
+[[traders]]
+name = "trader"
+strategy = "path"
+trades = [{ round = 6, lpt_in = 1 }, { round = 5, lpt_in = 1 }]

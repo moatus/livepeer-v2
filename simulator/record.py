@@ -39,11 +39,28 @@ RUN_WITH_BUYBACK = RUN[:-1] + ("buyback", "outcome")
 BUYBACK = ("pool_usdc_micro_usdc", "pool_lpt_wei", "split_millionths", "held_before_micro_usdc", "steps",
            "held_after_micro_usdc")
 BUYBACK_STEP = ("action", "chain_round", "time", "refused", "bought")
+# With buys on schedule: each step's file round (null at setup and in the round
+# after the last), its block and transaction index (null in a world without
+# blocks), and for a buy the tickets settled before it in its chain round.
+SCHEDULED_STEP = ("action", "round", "chain_round", "time", "block", "index", "refused", "bought")
+SCHEDULED_BUY = SCHEDULED_STEP + ("tickets_before",)
+# A round line's `market`, with buys on schedule: the pool's reserves and spot
+# price after the round's market step, the buy (or its refusal), the poke's
+# refusal, and the network's USDC held after the buy.
+ROUND_WITH_MARKET = ROUND + ("market",)
+MARKET = ("usdc_micro_usdc", "lpt_wei", "spot_micro_usdc", "buy", "refused", "poke_refused", "held_micro_usdc")
+MARKET_BUY = ("twap_x112", "usdc_in_micro_usdc", "lpt_out_wei", "burned_wei")
+# A trader's act: what it sends, where it was mined, and what it received.
+TRADE_ACTS = {"swap": (("usdc_micro_usdc",), ("lpt_wei",)), "mint": (("usdc_micro_usdc", "lpt_wei"),)}
+WHERE = ("chain_round", "time", "block", "index")
+RECEIVED = {"usdc_micro_usdc": "lpt_out_wei", "lpt_wei": "usdc_out_micro_usdc"}
+ANNOUNCE = ("round", "who", "act", "group", "values", "counts_from_round", "outcome")
 BUYBACK_ACTIONS = ("seed", "poke", "buy")  # what a live run's buyback holds, in order
 BOUGHT = ("usdc_in_micro_usdc", "lpt_out_wei", "burned_wei", "max_in_micro_usdc", "twap_x112")
 EXPLORER = ("block", "chain_block", "names", "rounds")
 EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei", "fee_share_ppm", "stake_share_ppm")
 CHANGED = ("name", "value", "rulebook", "counts_from_chain_round")
+ANNOUNCED = CHANGED + ("announced_chain_round",)  # a change in time, by [[announcements]]
 # What a stake act that succeeded carries beyond its arguments, read from its transaction.
 RESULTS = {"claim": ("minted_wei",), "withdraw-parts": ("received_wei",)}
 OUTCOME = ("code", "round", "detail")
@@ -86,6 +103,26 @@ def stake_line(round_: int, act: StakeAct, outcome: str, code: str | None, resul
     return line
 
 
+def announce_line(a: scenario.Announcement, outcome: str, code: str | None) -> dict:
+    """The authority's announcement of one group: its values in R-25's order
+    and the file round it counts from."""
+    line = {"round": a.round, "who": "G", "act": "announce", "group": a.group, "values": list(a.values),
+            "counts_from_round": a.counts_from_round, "outcome": outcome}
+    if outcome != "succeeded":
+        line["code"] = code
+    return line
+
+
+def trade_line(round_: int, who: str, trade: scenario.Trade, where: dict, received: dict) -> dict:
+    """A trader's act: `swap` or `mint` with what it sends, where it was mined
+    (chain round, block time, block, transaction index; block and index null
+    without a chain), and for a swap what it received."""
+    line = {"round": round_, "who": who, "act": trade.act, **trade.inputs(), **{k: where[k] for k in WHERE},
+            "outcome": "succeeded"}
+    line.update(received)
+    return line
+
+
 def share(part: int, total: int) -> int | None:
     """A share in millionths, floored, as the explorer computes it; null when the total is 0."""
     return part * scenario.MILLION // total if total else None
@@ -97,6 +134,15 @@ def changed_parameters(s: scenario.Scenario, counts_from: int) -> list[dict]:
     rulebook = scenario.rulebook_parameters() if s.deployment else {}
     return [{"name": k, "value": v, "rulebook": rulebook[k], "counts_from_chain_round": counts_from}
             for k, v in s.deployment.items()]
+
+
+def calendar_parameters(s: scenario.Scenario, first_chain_round: int) -> list[dict]:
+    """run.json's changed parameters of [[announcements]]: each name an entry
+    gives, the rulebook's value beside it, the chain round it was announced
+    in and the one it counts from."""
+    rulebook = scenario.rulebook_parameters() if s.announcements else {}
+    return [{"name": k, "value": v, "rulebook": rulebook[k], "counts_from_chain_round": first_chain_round + a.counts_from_round - 1,
+             "announced_chain_round": first_chain_round + a.round - 1} for a in s.announcements for k, v in a.named]
 
 
 def stand_ins(s: scenario.Scenario) -> list[str]:
@@ -124,7 +170,7 @@ def jobs_of(acts: list[dict]) -> list[dict]:
 def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[dict], carried: int) -> dict:
     """A round's line of rounds.jsonl: what was read of its chain round, the
     calculator's figures for those fees and stakes, and the round's acts."""
-    calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei, s.deployment,
+    calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei, s.in_force(round_),
                                  read.tickets_micro_usdc)
     mine = [a for a in jobs_of(acts) if a["round"] == round_]
     total_fees, total_stake = sum(read.fees_micro_usdc.values()), sum(read.stake_wei.values())
@@ -150,10 +196,13 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
         settled = {n: v for n, v in read.settled_micro_usdc.get(app.name, {}).items() if v}
         apps[app.name] = {"booked": booked, "settled": settled,
                           "unserved": sum(1 for a in mine if a["who"] == app.name and a["outcome"] != "succeeded")}
-    return {"round": round_, "chain_round": read.chain_round,
+    line = {"round": round_, "chain_round": read.chain_round,
             "fees_micro_usdc": sum(o["fees"] for o in orchestrators.values()),
             "stake_wei": str(sum(read.stake_wei.values())), "capped_wei": calc["capped_wei"],
             "orchestrators": orchestrators, "apps": apps, "carried_micro_usdc": carried}
+    if read.market is not None:
+        line["market"] = read.market
+    return line
 
 
 def check_act(line: dict) -> None:
@@ -165,6 +214,19 @@ def check_act(line: dict) -> None:
         if line.get("code") in NOT_TAKEN and line["booked_micro_usdc"]:
             raise RecordError(f"a job refused {line['code']} books {line['booked_micro_usdc']}: the node took no payment")
         return
+    if act == "announce":
+        keys("an announce line", line, ANNOUNCE + (("code",) if line["outcome"] != "succeeded" else ()))
+        if line["group"] not in scenario.GROUP_NUMBERS or not all(isinstance(v, int) for v in line["values"]):
+            raise RecordError(f"an announce line's group or values: {line!r}")
+        return
+    if act in TRADE_ACTS:
+        for sends in TRADE_ACTS[act]:
+            got = tuple(k for k in line if k in ("usdc_micro_usdc", "lpt_wei"))
+            if got == sends:
+                received = (RECEIVED[sends[0]],) if act == "swap" else ()
+                keys(f"a {act} line", line, ("round", "who", "act", *sends, *WHERE, "outcome", *received))
+                return
+        raise RecordError(f"a {act} line sends {line!r}")
     if act not in STAKE_ACTS:
         raise RecordError(f"an act line's act: {act!r}")
     tail = ("code",) if line["outcome"] != "succeeded" else RESULTS.get(act, ())
@@ -185,7 +247,11 @@ def check_act(line: dict) -> None:
 
 
 def check_round(line: dict) -> None:
-    keys("a round line", line, ROUND)
+    keys("a round line", line, ROUND_WITH_MARKET if "market" in line else ROUND)
+    if "market" in line:
+        keys(f"round {line['round']} market", line["market"], MARKET)
+        if line["market"]["buy"] is not None:
+            keys(f"round {line['round']} market buy", line["market"]["buy"], MARKET_BUY)
     for name, node in line["orchestrators"].items():
         keys(f"round {line['round']} node {name}", node, NODE)
         tickets = node["tickets_micro_usdc"]
@@ -204,14 +270,15 @@ def check_run(run: dict) -> None:
     if run.get("buyback") is not None:
         keys("run.json buyback", run["buyback"], BUYBACK)
         for step in run["buyback"]["steps"]:
-            keys("run.json buyback step", step, BUYBACK_STEP)
+            keys("run.json buyback step", step, BUYBACK_STEP if "round" not in step else
+                 SCHEDULED_BUY if step["action"] == "buy" else SCHEDULED_STEP)
             if step["bought"] is not None:
                 keys("run.json buyback bought", step["bought"], BOUGHT)
     keys("run.json explorer", run["explorer"], EXPLORER)
     for r, figs in run["explorer"]["rounds"].items():
         keys(f"run.json explorer round {r}", figs, EXPLORER_ROUND)
     for changed in run["changed_parameters"]:
-        keys("run.json changed parameter", changed, CHANGED)
+        keys("run.json changed parameter", changed, ANNOUNCED if "announced_chain_round" in changed else CHANGED)
     keys("run.json outcome", run["outcome"], OUTCOME)
 
 
@@ -266,7 +333,7 @@ def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bo
                          {o.name: int(nodes.get(o.name, {}).get("stake_wei", 0)) for o in s.orchestrators},
                          {a: dict(app["settled"]) for a, app in line["apps"].items()},
                          minted_wei={n: int(o.get("minted_wei", 0)) for n, o in nodes.items()},
-                         tickets_micro_usdc={n: tickets_of(o) for n, o in nodes.items()})
+                         tickets_micro_usdc={n: tickets_of(o) for n, o in nodes.items()}, market=line.get("market"))
         want = round_line(s, r, read, by_round.get(r, []), booked - settled)
         want["capped_wei"] = line["capped_wei"]
         for n, o in want["orchestrators"].items():
@@ -408,17 +475,22 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
     round plus the reward delay in force, to 21 rounds after), and a value
     the file's [deployment] changes that run.json does not list in
     changed_parameters and stand_ins."""
-    delay = s.deployment.get("reward_delay_rounds") or (scenario.rulebook_parameters()["reward_delay_rounds"]
-                                                         if any(a["act"] == "claim" for a in acts) else 0)
+    claims = any(a["act"] == "claim" for a in acts)
     executed = {line["round"]: line["chain_round"] for line in rounds}
     for a in acts:
         if a["act"] != "claim" or a["outcome"] != "succeeded" or a["round"] not in executed:
             continue
         at, earned = executed[a["round"]], a["earned_round"]
+        # the reward delay in force for the earning round (R-25)
+        changed = s.in_force(earned - (run["first_chain_round"] or 1) + 1)
+        delay = changed.get("reward_delay_rounds") or (scenario.rulebook_parameters()["reward_delay_rounds"] if claims else 0)
         if not earned + delay <= at <= earned + delay + CLAIM_WINDOW:
             return (f"{a['who']}'s claim of chain round {earned} succeeded in chain round {at}, outside its claim"
                     f" window, rounds {earned + delay} to {earned + delay + CLAIM_WINDOW}")
-    listed = run["changed_parameters"]
+    timed = [c for c in run["changed_parameters"] if "announced_chain_round" in c]
+    if timed != calendar_parameters(s, run["first_chain_round"] or 0):
+        return f"run.json's announced changes {timed} are not the file's [[announcements]] from its round 1"
+    listed = [c for c in run["changed_parameters"] if "announced_chain_round" not in c]
     counts_from = {c["counts_from_chain_round"] for c in listed}
     want = changed_parameters(s, min(counts_from)) if len(counts_from) == 1 else changed_parameters(s, 0)
     if listed != want or (want and want[0]["counts_from_chain_round"] > (run["first_chain_round"] or 0)):
@@ -451,7 +523,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                 return outcome(SETTLED_OVER_BOOKED, r, f"{app} settled {-v} micro-USDC more on {node} than it booked")
         fees = {n: o["fees"] for n, o in line["orchestrators"].items()}
         stake = {n: int(o["stake_wei"]) for n, o in line["orchestrators"].items()}
-        calc = figures.round_figures(line["chain_round"], fees, stake, s.deployment,
+        calc = figures.round_figures(line["chain_round"], fees, stake, s.in_force(r),
                                      {n: tickets_of(o) for n, o in line["orchestrators"].items()})
         for n, o in line["orchestrators"].items():
             for figure in ("kept", "eligible_wei"):
@@ -489,7 +561,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
             return outcome(INCOMPLETE, len(rounds) + 1, "the run stopped in the drain, with booked not yet settled")
         return outcome(BOOKED_UNSETTLED, len(rounds), "; ".join(f"{app} booked {v} micro-USDC more on {node} than"
                                                                 f" settled" for (app, node), v in sorted(left.items())))
-    found = buyback_differs(s, run, rounds)
+    found = buyback_differs(s, run, rounds, acts)
     if found:
         return outcome(found[0], len(rounds), found[1])
     # The explorer lists nodes, payers, and each node's holders on its page.
@@ -522,7 +594,8 @@ def buyback_steps(rounds: list[dict], buyback: dict) -> list[dict]:
     return steps
 
 
-def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict]) -> tuple[str, str] | None:
+def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict], acts: list[dict] | None = None
+                    ) -> tuple[str, str] | None:
     """A run's buy against the file, the deployment and the calculator:
     the outcome code and what differs, or None. The file's [buyback] must have
     run with its seed, as a seed, a poke and a buy that was bought or refused
@@ -536,6 +609,8 @@ def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict]) -> tupl
     if s.buyback is None or (b["pool_usdc_micro_usdc"], b["pool_lpt_wei"]) != (
             s.buyback.pool_usdc_micro_usdc, str(s.buyback.pool_lpt * scenario.LPT_WEI)):
         return INCOMPLETE, f"run.json's buyback pool is not the file's [buyback], {s.buyback}"
+    if s.on_schedule:
+        return scheduled_differs(s, run, acts, rounds)
     actions = [x["action"] for x in b["steps"]]
     if actions != list(BUYBACK_ACTIONS):
         return INCOMPLETE, f"run.json's buyback holds {actions}, not the seed, the poke and the buy"
@@ -565,4 +640,169 @@ def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict]) -> tupl
     if b["held_before_micro_usdc"] - spent != b["held_after_micro_usdc"]:
         return CALCULATOR_DIFFERS, (f"the network held {b['held_before_micro_usdc']} before the buy and"
                                     f" {b['held_after_micro_usdc']} after, but the buys spent {spent}")
+    return None
+
+
+# --- buys on schedule -------------------------------------------------------------
+
+def trades_of(acts: list[dict]) -> list[dict]:
+    return [a for a in acts if a["act"] in TRADE_ACTS]
+
+
+def market_steps(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[dict]) -> list[dict]:
+    """The calculator's buyback case for a run that buys on schedule, in the
+    chain's order: the seed and the poke at setup; in each chain round, the
+    authority's group-1 announcements, then the trades, the tickets settled
+    before the buy (its `tickets_before`), the buy and its poke, and the
+    round's other tickets after them, each ticket a `job` at the chain round
+    it settled in, so it takes the cut in force there. A step's time is the
+    chain's (a job or an announcement takes the time before it). Labelled
+    by place: `<action>-<i>` for run.json's i-th step, `trade-<i>` for the
+    i-th trade, `job-<n>` and `announce-<n>` in order."""
+    b = run["buyback"]
+    first = run["first_chain_round"] or 1
+    trades = trades_of(acts)
+    tickets: dict[int, dict[int, int]] = {}
+    for line in rounds:
+        mine = tickets.setdefault(line["chain_round"], {})
+        for o in line["orchestrators"].values():
+            for g, k in tickets_of(o).items():
+                mine[g] = mine.get(g, 0) + k
+    fee = [a for a in acts if a["act"] == "announce" and a["group"] == "fee" and a["outcome"] == "succeeded"]
+    out: list[dict] = []
+    now = {"time": 0}
+    counts = {"job": 0, "announce": 0}
+
+    def add(step: dict) -> None:
+        now["time"] = int(step["time"])
+        out.append(step)
+
+    def jobs(chain_round: int, by_gross: dict[int, int]) -> None:
+        for gross, count in sorted(by_gross.items()):
+            for _ in range(count):
+                counts["job"] += 1
+                add({"step": f"job-{counts['job']}", "round": str(chain_round), "time": str(now["time"]),
+                     "action": "job", "face_micro_usdc": str(gross)})
+
+    def announce(chain_round: int) -> None:
+        for a in fee:
+            if first + a["round"] - 1 == chain_round:
+                counts["announce"] += 1
+                add({"step": f"announce-{counts['announce']}", "round": str(chain_round), "time": str(now["time"]),
+                     "action": "announce", "caller": "G", "group": "1", "values": [str(v) for v in a["values"]]})
+
+    steps = b["steps"]
+    rounds_seen = sorted({x["chain_round"] for x in steps} | set(tickets) |
+                         {first + a["round"] - 1 for a in fee})
+    for c in rounds_seen:
+        announce(c)
+        mine = [(i, x) for i, x in enumerate(steps, 1) if x["chain_round"] == c]
+        left = dict(tickets.get(c, {}))
+        for i, x in mine:
+            if x["action"] == "buy":
+                for j, a in enumerate(trades, 1):
+                    if a["chain_round"] == c:
+                        step = {"step": f"trade-{j}", "round": str(c), "time": str(a["time"]),
+                                "action": "seed" if a["act"] == "mint" else "swap"}
+                        step.update({k: str(a[k]) for k in ("usdc_micro_usdc", "lpt_wei") if k in a})
+                        add(step)
+                before = {int(g): k for g, k in x["tickets_before"].items()}
+                for g, k in before.items():
+                    left[g] = left.get(g, 0) - k
+                jobs(c, before)
+            step = {"step": f"{x['action']}-{i}", "round": str(c), "time": str(x["time"]), "action": x["action"]}
+            if x["action"] == "seed":
+                step.update(usdc_micro_usdc=str(b["pool_usdc_micro_usdc"]), lpt_wei=b["pool_lpt_wei"])
+            add(step)
+        if any(k < 0 for k in left.values()):
+            raise RecordError(f"chain round {c}: a buy's tickets_before holds tickets its round line does not")
+        jobs(c, left)
+    return out
+
+
+def market_of(s: scenario.Scenario, case: list[dict], at: int) -> dict:
+    """A round line's `market`, from the calculator's case up to the market
+    step whose buy is run.json's step `at` (and its poke, when there is one):
+    the pool after the step, the buy or its refusal, the poke's refusal, and
+    what the network still held."""
+    buy, poke = f"buy-{at}", f"poke-{at + 1}"
+    labels = [x["step"] for x in case]
+    last = labels.index(poke) if poke in labels else labels.index(buy)
+    calc = case_figures(s, case[:last + 1])
+    bought = {x["step"]: x for x in calc["bought"]}
+    refused = {x["step"]: x for x in calc["refused"]}
+    pool = calc["pool_states"][-1]
+    return {"usdc_micro_usdc": int(pool["usdc_micro_usdc"]), "lpt_wei": str(pool["lpt_wei"]),
+            "spot_micro_usdc": spot(int(pool["usdc_micro_usdc"]), int(pool["lpt_wei"])),
+            "buy": {k: int(bought[buy][k]) if k.endswith("micro_usdc") else str(bought[buy][k]) for k in MARKET_BUY}
+            if buy in bought else None,
+            "refused": refusal(refused.get(buy)), "poke_refused": refusal(refused.get(poke)),
+            "held_micro_usdc": int(calc["held_micro_usdc"])}
+
+
+def case_figures(s: scenario.Scenario, case: list[dict]) -> dict:
+    """The calculator's buyback case for these steps, with the pool after each."""
+    announces = any(x["action"] == "announce" for x in case)
+    return figures.buyback(case, s.deployment, authority="G" if announces else None, observe_pool=True)
+
+
+def refusal(x: dict | None) -> dict | None:
+    return None if x is None else {"code": x["code"], **({"args": [str(a) for a in x["args"]]} if x.get("args") else {})}
+
+
+def spot(usdc_micro_usdc: int, lpt_wei: int) -> int:
+    """The pool's spot price: micro-USDC per whole LPT, floored."""
+    return usdc_micro_usdc * scenario.LPT_WEI // lpt_wei if lpt_wei else 0
+
+
+def scheduled_differs(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[dict]) -> tuple[str, str] | None:
+    """Buys on schedule against the file, the deployment and the calculator.
+    The steps must be the seed and the poke at setup, then for every round
+    the record holds and one after, a buy, and a poke exactly when that buy
+    was refused (else INCOMPLETE). Each buy's purchase or refusal, each
+    poke's refusal, each round line's market and what the network held at
+    the end must be the calculator's case for the record's trades, tickets
+    and announcements at the chain's places (else CALCULATOR_DIFFERS)."""
+    b = run["buyback"]
+    steps = b["steps"]
+    if [x["action"] for x in steps[:2]] != ["seed", "poke"] or any(x["round"] is not None for x in steps[:2]):
+        return INCOMPLETE, "run.json's buyback does not start with the seed and the poke at setup"
+    buys = [(i, x) for i, x in enumerate(steps, 1) if x["action"] == "buy"]
+    want = [(line["round"], line["chain_round"]) for line in rounds] + [(None, rounds[-1]["chain_round"] + 1 if rounds else None)]
+    if [(x["round"], x["chain_round"]) for _, x in buys] != want:
+        return INCOMPLETE, (f"run.json's buys are at (round, chain round) {[(x['round'], x['chain_round']) for _, x in buys]}:"
+                            " not one in each round the record holds and one in the chain round after")
+    for i, x in buys:
+        if x["refused"] is None and x["bought"] is None:
+            return INCOMPLETE, f"the buy in chain round {x['chain_round']} is neither refused nor bought"
+        poked = i < len(steps) and steps[i]["action"] == "poke" and steps[i]["chain_round"] == x["chain_round"]
+        if poked != (x["refused"] is not None):
+            return INCOMPLETE, f"the buy in chain round {x['chain_round']} is {'' if poked else 'not '}followed by a poke"
+    if len(steps) != 2 + len(buys) + sum(1 for _, x in buys if x["refused"] is not None):
+        return INCOMPLETE, "run.json's buyback holds steps other than the seed, the poke, the buys and their pokes"
+    if b["split_millionths"] != figures.buyback_split():
+        return CALCULATOR_DIFFERS, (f"run.json's buyback split is {b['split_millionths']}, the deployment's"
+                                    f" {figures.buyback_split()}")
+    case = market_steps(s, run, acts, rounds)
+    try:
+        calc = case_figures(s, case)
+    except ValueError as error:
+        return CALCULATOR_DIFFERS, f"the calculator refused the run's market steps: {error}"
+    bought = {x["step"]: {k: str(x[k]) for k in BOUGHT} for x in calc["bought"]}
+    refused = {x["step"]: refusal(x) for x in calc["refused"]}
+    for i, x in enumerate(steps, 1):
+        label = f"{x['action']}-{i}"
+        got = None if x["bought"] is None else {k: str(v) for k, v in x["bought"].items()}
+        for what, chain, want in (("bought", got, bought.get(label)), ("refused", x["refused"], refused.get(label))):
+            if chain != want:
+                return CALCULATOR_DIFFERS, (f"the {x['action']} in chain round {x['chain_round']}: the chain's {what}"
+                                            f" {chain}, the calculator's {want}")
+    by_chain = {x["chain_round"]: i for i, x in buys}
+    for line in rounds:
+        want = market_of(s, case, by_chain[line["chain_round"]])
+        if line.get("market") != want:
+            return CALCULATOR_DIFFERS, (f"round {line['round']}'s market is {line.get('market')}, the calculator's {want}")
+    if b["held_after_micro_usdc"] != calc["held_micro_usdc"]:
+        return CALCULATOR_DIFFERS, (f"the network's USDC held at the end is {b['held_after_micro_usdc']} on the chain,"
+                                    f" the calculator's {calc['held_micro_usdc']}")
     return None

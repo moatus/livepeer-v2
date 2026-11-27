@@ -1,0 +1,11 @@
+# A change announced in round 3 counts from round 10, after the file's last round, 9.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[announcements]]
+round = 3
+values = { node_cut_millionths = 700000 }

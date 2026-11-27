@@ -1,0 +1,11 @@
+# An announcement of a name the shared examples do not have.
+name = "market"
+seed = 7
+rounds = 9
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[announcements]]
+round = 1
+values = { node_cut = 700000 }
