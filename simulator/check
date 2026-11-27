@@ -610,6 +610,8 @@ def check_fast_stake(_: scenario.Scenario) -> None:
             expect("its page says the buy is the calculator's, not the chain's",
                    ("LPT burned in the calculator" in page, "In the calculator, one buy" in page, "on the chain, one buy" in page.lower(),
                     "burned on the chain" in page), (True, True, False, False))
+            shown = re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)\b.*?</\1>", "", page, flags=re.S))
+            expect("its page never speaks of a chain", re.findall(r"[^.]*chain[^.]*", shown, flags=re.I), [])
             check_compare_window(path.read_text(), folder)
             check_expired_claims(path.read_text())
         finally:
@@ -1156,7 +1158,7 @@ def check_buyback(_: scenario.Scenario) -> None:
         text = report.write(folder, tmp / "report.html").read_text()
         expect("the report checks against its record", report.verify(folder, text), [])
         expect("the report shows the burn against the mint at the stand-in price",
-               (f["buyback"]["burned_wei"], f"{report.lpt(wei)} LPT was burned" in text, "a stand-in price" in text),
+               (f["buyback"]["burned_wei"], f"{report.lpt(wei)} LPT was burned" in text, "an invented price" in text),
                (wei, True, True))
         data = text.index('id="figures">')
         found = report.verify(folder, text[:data] + text[data:].replace(f'"{wei}"', f'"{one}"', 1))

@@ -1,7 +1,10 @@
 """The run report: one HTML page beside a run record that a person opens in
 a browser, with no network and no script, to see what the run showed.
 
-It leads with the outcome and the figures a person would quote, then for
+It leads with the outcome and, in plain sentences, the fees, each node's
+stake against its fees, the reward minted and left unpaid, and the
+stand-ins that matter for reading it; then the figures a person would
+quote, then for
 each node its stake share and fee share by round, with its reward share,
 the smaller of the two (R-08), then eligible reward against what was
 minted and what the stake cap left, then the tables by round and for the
@@ -24,6 +27,9 @@ event's and the Broker's balance, beside what reconciliation against the
 calculator's buyback case found, and `verify` fails a page of a buy that
 does not reconcile.
 
+A fast run's page speaks of the fast model and its rounds, never of a
+chain; text the record carries for a live run is put in those words.
+
 A record in an older format, which today's reader refuses, still gets a
 page: it shows what the record holds and says in words what it lacks.
 
@@ -36,6 +42,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from pathlib import Path
 
 import figures
@@ -52,13 +59,16 @@ LEDGER_ACTS = {
     "withdraw-fees": "withdraw_fees", "claim": "claim",
 }
 SAYS = {
-    record.RECONCILED: "Every micro-USDC the apps booked settled on the chain, and every figure a rule defines"
-                       " is the calculator's.",
-    record.BOOKED_UNSETTLED: "When the run ended, an app had booked more on a node than ever settled.",
-    record.SETTLED_OVER_BOOKED: "An app paid a node more than its jobs explain.",
-    record.CALCULATOR_DIFFERS: "A figure the run read differs from the calculator's for the same fees and stake.",
-    record.INCOMPLETE: "The run stopped early, or its record does not hold together.",
+    record.RECONCILED: "every amount the apps paid is accounted for, and the rule figures match the independent calculator",
+    record.BOOKED_UNSETTLED: "when the run ended, an app had booked jobs on a node that were never paid for",
+    record.SETTLED_OVER_BOOKED: "an app paid a node more than its jobs explain",
+    record.CALCULATOR_DIFFERS: "a figure the run read differs from the independent calculator's for the same fees and stake",
+    record.INCOMPLETE: "the run stopped early, or its record does not hold together",
 }
+NEAR = 50000  # a stake share within 5 points of the fee share is "near" it, in the page's first lines
+# A changed parameter as record.stand_ins lists it, and the wait it shortens in words.
+CHANGED = re.compile(r"^([a-z_]+) (\d+), not the rulebook's (\d+) \(\[deployment\]\)$")
+WAITS = {"reward_delay_rounds": "the reward delay", "unbonding_period_rounds": "the unbonding period"}
 
 
 # --- reading ----------------------------------------------------------------------
@@ -467,7 +477,7 @@ STYLE = """
 body{font:15px/1.5 system-ui,sans-serif;color:#0b0b0b;background:#fcfcfb;max-width:1100px;margin:2em auto;padding:0 1em}
 h1{font-size:1.6em;margin-bottom:.2em}h2{margin-top:2em;border-bottom:1px solid #ddd}h3{margin-bottom:.3em}
 .sub{color:#52514e}.outcome{padding:.8em 1em;border-radius:6px;margin:1em 0;border-left:6px solid}
-.ok{background:#eef7f0;border-color:#008300}.bad{background:#fdf0ee;border-color:#e34948}
+.ok{background:#eef7f0;border-color:#008300}.outcome ul{margin:.5em 0 0;padding-left:1.2em}.bad{background:#fdf0ee;border-color:#e34948}
 .tiles{display:flex;flex-wrap:wrap;gap:12px;margin:1em 0}.tile{flex:1 1 200px;border:1px solid #e2e1dc;border-radius:6px;padding:.6em .8em}
 .tile b{display:block;font-size:1.4em}.tile span{color:#52514e;font-size:.9em}
 table{border-collapse:collapse;margin:.5em 0 1.5em;font-size:13px}th,td{padding:3px 8px;border-bottom:1px solid #eee;text-align:right}
@@ -586,121 +596,188 @@ def table(head: list[str], rows: list[list], classes: list[str] | None = None) -
     return "".join(out) + "</table>"
 
 
+def model(f: dict, text: str) -> str:
+    """Text the record or the reader wrote for a live run, in a fast run's words: a fast run has no chain."""
+    if f["way"] != "fast":
+        return text
+    for chain, fast in (("chain round", "model round"), ("the chain's", "the fast model's"), ("on the chain", "in the fast model"),
+                        ("the chain", "the fast model"), ("chain", "fast model")):
+        text = text.replace(chain, fast)
+    return text
+
+
+def round_word(f: dict) -> str:
+    """What the page calls the count of rounds the run's world keeps beside the file's own."""
+    return "model round" if f["way"] == "fast" else "chain round"
+
+
+def nodes_said(k: int) -> str:
+    return f"{k} node" + ("" if k == 1 else "s")
+
+
+def last_half(f: dict) -> list[dict]:
+    """The last half of the file's rounds the record holds, the drain left out: the rounds the page's shares are read over."""
+    played = [r for r in f["per_round"] if not r["drain"]] or f["per_round"]
+    return played[len(played) // 2:]
+
+
+def mean_share(rows: list[dict], n: str, key: str):
+    """A node's mean share over these rounds, in millionths, floored; rounds where it has none left out."""
+    got = [r["nodes"][n][key] for r in rows if r["nodes"][n][key] is not None]
+    return sum(got) // len(got) if got else None
+
+
+def summary(f: dict) -> list[str]:
+    """What the run showed, in plain sentences: fees, stake against fees, reward, and the stand-ins that matter."""
+    t, per, nodes = f["run"], f["per_round"], f["nodes"]
+    out = [f"The apps paid {usdc(t['fees'])} USDC in fees: the nodes kept {usdc(t['kept'])} USDC and the network's half"
+           f" is {usdc(t['network'])} USDC."]
+    half = last_half(f)
+    said = []
+    for n in nodes:
+        s, fs = mean_share(half, n, "stake_share"), mean_share(half, n, "fee_share")
+        if s is None or fs is None:
+            said.append(f"{n} has no share to compare")
+            continue
+        where = "near" if abs(s - fs) <= NEAR else ("above" if s > fs else "below")
+        said.append(f"{n} held {pct(s)} of the stake against {pct(fs)} of the fees, {where} its fee share")
+    out.append(f"Over the last {len(half)} rounds before the drain, " + "; ".join(said) + ".")
+    unchecked = int(t["minted_unchecked_wei"])
+    if int(t["minted_wei"]) or unchecked:
+        minted = f"Claims minted {lpt(t['minted_wei'])} LPT of reward"
+        if unchecked:
+            minted += f", and claims that differ from the calculator minted {lpt(unchecked)} LPT more, not counted"
+    else:
+        minted = "No node claimed, so no LPT was minted"
+    out.append(f"{minted}. The reward rule left {lpt(t['capped_wei'])} LPT unpaid through the stake cap (capped_wei), and"
+               f" {lpt(t['unclaimed_wei'])} LPT was eligible but not claimed by the run's end.")
+    stand = []
+    for x in f["stand_ins"]:
+        m = CHANGED.match(x)
+        if m:
+            what = WAITS.get(m[1], m[1])
+            unit = " round" + ("" if m[2] == "1" else "s") if m[1] in WAITS else ""
+            stand.append(f"{what} is {m[2]}{unit}, not the rulebook's {m[3]}")
+    if f["buyback"]["ran"]:
+        stand.append(f"the buyback's price, {f['buyback']['price']} USDC per LPT, is invented by the file, not a market's")
+    emitted = sum(int(r["eligible_wei"]) + int(r["capped_wei"]) for r in per) // len(per)
+    stake = sum(int(x["stake_wei"]) for x in per[0]["nodes"].values())
+    stand.append(f"the stake is test-scale, each round giving the nodes about {lpt(emitted).split('.')[0]} LPT of emission"
+                 f" while they hold {lpt(stake).split('.')[0]} LPT, so LPT amounts and yields are large and no forecast")
+    out.append("Read it knowing these stand-ins: " + "; ".join(stand) + ".")
+    return out
+
+
 def outcome_block(f: dict) -> str:
     o = f["outcome"] or {"code": record.INCOMPLETE, "round": None, "detail": "run.json holds no outcome"}
     code = o["code"]
     where = f" at round {o['round']}" if o.get("round") is not None else ""
-    lines = [f"<b>{E(code)}{E(where)}.</b> {E(SAYS.get(code, ''))}"]
+    if code == record.RECONCILED:
+        said = "The run reported that it reconciled" if f["refused"] else "The run reconciled"
+        lead = f"<b>{said}</b> ({E(code)}): {E(SAYS[code])}."
+    else:
+        lead = f"<b>The run did not reconcile</b> ({E(code)}{E(where)}): {E(SAYS.get(code, code))}."
+    lines = [lead]
     if o.get("detail") and not (code == record.BOOKED_UNSETTLED and f["unsettled"]):
-        lines.append(f"The run found: {E(o['detail'])}.")
+        lines.append(f"The run found: {E(model(f, o['detail']))}.")
     if code == record.BOOKED_UNSETTLED and f["unsettled"]:
         for u in f["unsettled"]:
             lines.append(f"{E(u['app'])} booked {usdc(u['micro_usdc'])} USDC ({u['micro_usdc']:,} micro-USDC) of jobs on"
-                         f" {E(u['node'])} that never settled. A node's fees are what settled on the chain, so that amount"
-                         " is in no round's fees and no reward figure.")
-        lines.append("The rule figures of every round, the ones before included, are still the calculator's for the"
-                     " fees and stake the run read: the outcome is about money that never moved, not about the reward rule.")
+                         f" {E(u['node'])} that never settled, so that amount is in no round's fees and no reward figure.")
+        lines.append("The rule figures of every round are still the calculator's: the outcome is about money that never"
+                     " moved, not about the reward rule.")
     elif code == record.SETTLED_OVER_BOOKED:
-        lines.append(f"The figures of the rounds before{E(where)} are the calculator's; from that round an app's own"
-                     " account of what it paid no longer explains the chain.")
+        lines.append(f"The rounds before{E(where)} match the calculator; from that round an app's own account no longer"
+                     " explains what it paid.")
     elif code == record.CALCULATOR_DIFFERS:
-        lines.append("This page shows the calculator's figures in every round, and marks each round where the record's"
-                     " own figure differs.")
+        lines.append("The page shows the calculator's figures and marks each round where the record's own differs.")
     elif code == record.INCOMPLETE:
         lines.append(f"The page shows the {len(f['per_round'])} round(s) the record holds.")
     again = f["reconciled_again"]
     if again is not None and again["code"] != code:
-        lines.append(f"Reconciled again today, the record gives {E(again['code'])}: {E(again['detail'])}.")
+        lines.append(f"Checked again today, the record gives {E(again['code'])}: {E(model(f, again['detail']))}.")
     cls = "ok" if code == record.RECONCILED else "bad"
-    older = ""
     if f["refused"]:
-        predates = (" It does not hold: " + "; ".join(E(x) for x in f["lacks"]) + ".") if f["lacks"] else ""
-        older = (f'<p class="note">This record is in an older format, which today\'s record reader does not take, so'
-                 f" its outcome is the one the run wrote, not reconciled again.{predates}"
-                 f" The reader's reason: {E(f['refused'])}.</p>")
-    return f'<div class="outcome {cls}">' + "<br>".join(lines) + "</div>" + older
+        predates = (" It does not hold " + "; ".join(E(model(f, x)) for x in f["lacks"]) + ".") if f["lacks"] else ""
+        lines.append(f'<span class="note">This record is in an older format that today\'s reader does not take, so its'
+                     f" outcome is the one the run wrote, not checked again.{predates} The reader's reason:"
+                     f" {E(model(f, f['refused']))}.</span>")
+    items = "".join(f"<li>{E(x)}</li>" for x in summary(f)) if f["per_round"] else ""
+    return f'<div class="outcome {cls}">' + "<br>".join(lines) + (f"<ul>{items}</ul>" if items else "") + "</div>"
 
 
 def headline(f: dict) -> str:
     t, per, nodes = f["run"], f["per_round"], f["nodes"]
-    played = [r for r in per if not r["drain"]] or per
-    half = played[len(played) // 2:]
+    half = last_half(f)
 
     def balance(rows):
         e = sum(int(r["eligible_wei"]) for r in rows)
         return record.share(e, e + sum(int(r["capped_wei"]) for r in rows))
-    end = played[-1]  # the file's last round the record holds: the drain settles what is left, so it is no measure
-
-    def mean(rows, n, key):
-        """A node's mean share over these rounds, in millionths, floored; rounds where it has none left out."""
-        got = [r["nodes"][n][key] for r in rows if r["nodes"][n][key] is not None]
-        return sum(got) // len(got) if got else None
+    end = ([r for r in per if not r["drain"]] or per)[-1]  # the file's last round the record holds: the drain is no measure
     unchecked = int(t["minted_unchecked_wei"])
     if unchecked:
         minted = (f"{lpt(t['minted_wei'])} LPT", f"minted by claims the calculator agrees with, of {lpt(t['eligible_wei'])}"
-                  f" LPT eligible; claims that differ from it minted {lpt(unchecked)} LPT more, not counted (see the"
-                  " red rounds)")
+                  f" LPT eligible; {lpt(unchecked)} LPT more from claims that differ, not counted")
     elif int(t["minted_wei"]):
         minted = (f"{lpt(t['minted_wei'])} LPT", f"minted by claims, of {lpt(t['eligible_wei'])} LPT eligible")
     else:
         minted = ("no LPT minted", f"no node claimed; {lpt(t['eligible_wei'])} LPT was eligible")
     tiles = [
-        (f"{usdc(t['fees'])} USDC", f"fees settled; the network's half {usdc(t['network'])} USDC"),
-        (pct(balance(per)), f"of the nodes' emission earned over all {len(per)} recorded rounds, the drain included"
-                            f" ({pct(balance(half))} over the last {len(half)} of the file's rounds the record holds, the drain left out);"
-                            " the rest is capped_wei: the stake cap, rounding, and rounds with no fees or no stake"),
+        (f"{usdc(t['fees'])} USDC", f"fees paid; the network's half {usdc(t['network'])} USDC"),
+        (pct(balance(per)), f"of the nodes' emission earned over all {len(per)} rounds ({pct(balance(half))} over the last"
+                            f" {len(half)} before the drain); the stake cap left the rest unpaid"),
         minted,
-        (", ".join(f"{n} {pct(mean(half, n, 'stake_share'))} against {pct(mean(half, n, 'fee_share'))}" for n in nodes),
-         f"mean stake share against mean fee share over the last {len(half)} of the file's rounds the record holds, the"
-         f" drain left out; in round {end['round']}, the file's last it holds: "
-         + ", ".join(f"{n} {pct(end['nodes'][n]['stake_share'])} against {pct(end['nodes'][n]['fee_share'])}"
-                     for n in nodes)),
+        (", ".join(f"{n} {pct(mean_share(half, n, 'stake_share'))} against {pct(mean_share(half, n, 'fee_share'))}"
+                   for n in nodes),
+         f"stake share against fee share, mean over the last {len(half)} rounds before the drain; in round {end['round']},"
+         " the file's last it holds: " + ", ".join(f"{n} {pct(end['nodes'][n]['stake_share'])} against"
+                                                    f" {pct(end['nodes'][n]['fee_share'])}" for n in nodes)),
     ]
     b = f["buyback"]
     if b["ran"] and int(b["burned_wei"]):
         tiles.append((f"{lpt(b['burned_wei'])} LPT burned " + ("in the calculator" if f["way"] == "fast" else "on the chain"),
-                      f"against {lpt(t['minted_wei'])} LPT minted: one buy with {usdc(b['usdc_in_micro_usdc'])} of the"
-                      f" network's USDC, the test pool seeded at a stand-in price of {b['price']} USDC per LPT"
+                      f"against {lpt(t['minted_wei'])} LPT minted, bought with {usdc(b['usdc_in_micro_usdc'])} USDC at the"
+                      f" invented price of {b['price']} USDC per LPT"
                       + ("; it does not reconcile with the calculator" if b["check"] else "")))
     if f["delegators"]:
         tiles.append((", ".join(f"{x['strategy']} {pct(x['yield_mean_ppm'])}" for x in f["delegators"]["by_strategy"]),
-                      "delegators' mean yield by strategy: LPT reward over the run on simulated bonded LPT,"
-                      " not a yearly rate"))
+                      "delegators' mean yield by strategy over the run, not a yearly rate"))
     tiles.append((", ".join(f"{n} {usdc(t['nodes'][n]['profit'])}" for n in nodes),
-                  "operators' USDC profit: fees kept less the file's assumed cost (LPT not priced)"))
+                  "operators' profit in USDC: fees kept less the file's assumed cost"))
     return '<div class="tiles">' + "".join(f'<div class="tile"><b>{E(a)}</b><span>{E(b)}</span></div>'
                                            for a, b in tiles) + "</div>"
 
 
 def render(f: dict) -> str:
     title = f"{f['name']}: {f['way']} run"
-    body = [f"<h1>{E(title)}</h1>",
-            f'<p class="sub">{f["rounds"]} rounds from chain round {f["first_chain_round"]};'
-            f" {len(f['nodes'])} node(s). Every figure is the run record's; every figure a rule defines is the"
-            " calculator's.</p>", outcome_block(f)]
+    fast = f["way"] == "fast"
+    cr = round_word(f)
+    if fast:
+        sub = (f"{f['rounds']} rounds in the fast model; {nodes_said(len(f['nodes']))}. The fast model settles every job in"
+               " the round it was sent, with no latency or gas. It counts its own rounds beside the file's, from"
+               f" {f['first_chain_round']} (model round).")
+    else:
+        sub = f"{f['rounds']} rounds from chain round {f['first_chain_round']}; {nodes_said(len(f['nodes']))}."
+    body = [f"<h1>{E(title)}</h1>", f'<p class="sub">{E(sub)}</p>', outcome_block(f)]
     if not f["per_round"]:
         body.append("<p>The record has no round lines, so there are no figures to show.</p>")
         return page(title, body, f)
     t, per, nodes = f["run"], f["per_round"], f["nodes"]
     body.append(headline(f))
-    if f["way"] == "fast":
-        body.append('<p class="note">A fast run has no chain: it assumes every job settles in the round it was sent,'
-                    " with no latency or gas; run.json lists its stand-ins.</p>")
     body.append("<h2>Stake share against fee share</h2>")
-    body.append('<p class="note">A node\'s reward share is the smaller of its fee share and its stake share (R-08):'
-                " where the stake line is above the fee line, its fees cap it; below, its stake does. The rounds after"
-                " the file's last are the drain, with no jobs sent. Hover a point for its value.</p>")
+    body.append('<p class="note">A node\'s reward share is the smaller of its fee share and its stake share (R-08): where'
+                " its stake line is above its fee line, its fees limit its reward. Rounds after the file's last are the"
+                " drain, with no jobs sent.</p>")
     body.append(f'<p class="legend"><span><i class="sw" style="background:{STAKE}"></i>stake share</span>'
                 f'<span><i class="sw" style="background:{FEE}"></i>fee share</span>'
                 f'<span><i class="sw" style="background:{REWARD};height:10px"></i>reward share, the smaller</span></p>')
     body.append('<div class="charts">' + "".join(f"<div><h3>{E(n)}</h3>{share_chart(n, per)}</div>" for n in nodes)
                 + "</div>")
     body.append("<h2>Reward: eligible, minted and capped</h2>")
-    body.append('<p class="note">Each bar is a round\'s nodes\' part of the emission, as the calculator divides it:'
-                " what claims minted for that earning round, what was eligible and not minted by the run's end, and"
-                " capped_wei: what the stake cap and rounding leave, and the whole part in a round with no fees or no stake."
-                " A red outline marks a round one of whose claims minted other than the calculator's eligible reward:"
-                " that mint is not shown as minted.</p>")
+    body.append('<p class="note">Each bar is one round\'s reward for the nodes, as the calculator divides it: minted by'
+                " claims for that round, eligible and not yet minted, and capped: what the stake cap and rounding leave,"
+                " and all of it in a round with no fees or no stake. A red outline marks a round whose claim minted other"
+                " than the calculator's figure; that mint is not counted.</p>")
     body.append(f'<p class="legend"><span><i class="sw" style="background:{MINTED};height:10px"></i>minted for the round</span>'
                 f'<span><i class="sw" style="background:{UNMINTED};height:10px"></i>eligible, not minted</span>'
                 + (f'<span><i class="sw" style="background:{DISPUTED};height:10px"></i>{DISPUTED_LABEL}: claimed, its mint'
@@ -709,36 +786,33 @@ def render(f: dict) -> str:
     body.append(reward_chart(per))
     nm = f["never_minted"]
     if not nm["final_rounds"]:
-        final = "so no round's never-minted amount is final at the run's end"
+        final = "so no round's amount is final yet"
     elif nm["final_rounds"] < len(per):
-        final = f"so the never-minted amounts of {nm['final_rounds']} of its {len(per)} rounds are final at the run's end"
+        final = f"so the amounts of {nm['final_rounds']} of its {len(per)} rounds are final"
     else:
-        final = "so every round's never-minted amount is final at the run's end"
-    body.append(f'<p>The record\'s <b>capped</b> amount, {lpt(t["capped_wei"])} LPT over the run, is what the stake cap'
-                " and rounding leave of the nodes' part, all of it in a round with no fees or no stake: it is final, and is never minted. It is not R-09's never-minted"
-                f" amount, which also holds what nobody claimed: {lpt(t['unclaimed_wei'])} LPT was eligible and not"
-                f" claimed by the run's end. A round's never-minted amount is final when its claim window closes, at"
-                f" the end of its chain round plus the reward delay ({nm['delay']}) plus {nm['window']}; the first"
-                f" round's closes at chain round {nm['first_closes']}, and the run's last chain round is"
+        final = "so every round's amount is final"
+    body.append(f"<p>Over the run the stake cap left <b>{lpt(t['capped_wei'])} LPT</b> capped, which is never minted."
+                f" With what nobody claimed, {lpt(t['unclaimed_wei'])} LPT, it makes the never-minted amount (R-09). A"
+                f" round's never-minted amount is final once its claim window closes, {nm['delay']} + {nm['window']} rounds"
+                f" after it: the first round's closes at {cr} {nm['first_closes']}, and the run ended at {cr}"
                 f" {nm['last_chain_round']}, {final}.</p>")
     if f["mint_differs"]:
-        body.append(f'<p><b>A mint differs from the calculator.</b> {E("; ".join(f["mint_differs"]))}. Those mints'
-                    f" ({lpt(t['minted_unchecked_wei'])} LPT) are observations: they are left out of every minted total,"
-                    " and no holder's LPT is given.</p>")
+        body.append(f'<p><b>A mint differs from the calculator.</b> {E("; ".join(model(f, x) for x in f["mint_differs"]))}.'
+                    f" Those mints ({lpt(t['minted_unchecked_wei'])} LPT) are left out of every minted total, and no"
+                    " holder's LPT is given.</p>")
     body.append("<h2>Fees, the network's half and the buyback</h2>")
-    body.append(f"<p>The apps' fees settled to the nodes came to {usdc(t['fees'])} USDC. Of them the nodes kept"
-                f" {usdc(t['kept'])} USDC and the network's half, held for buyback, is {usdc(t['network'])} USDC."
-                + (buyback_section(f["buyback"], t, f["way"]) if f["buyback"]["ran"] else
-                   f" <b>No buyback ran in this run</b>: nothing was bought or burned, so against the"
-                   f" {lpt(t['minted_wei'])} LPT minted by claims there is no burn to set.</p>"))
+    body.append(f"<p>The apps' fees came to {usdc(t['fees'])} USDC: the nodes kept {usdc(t['kept'])} USDC and the"
+                f" network's half, {usdc(t['network'])} USDC, is held for the buyback."
+                + (buyback_section(f["buyback"], t, f) if f["buyback"]["ran"] else
+                   " <b>No buyback ran in this run</b>, so nothing was bought or burned.</p>"))
     body.append("<h2>Operators</h2>")
-    body.append('<p class="note">Profit is fees kept less the file\'s assumed cost of the jobs served, in USDC. The LPT'
-                " beside it is not priced: minted for the node's claims (shared among its holders), and the operator's"
-                " own, its cut and its own bond's parts, the calculator's.</p>")
+    body.append('<p class="note">Profit is fees kept less the file\'s assumed cost of the jobs, in USDC. LPT is not'
+                " priced: minted is what the node's claims minted, shared with its holders; the operator's own is its cut"
+                " and its own bond's part, the calculator's.</p>")
     rows = []
     for n in nodes:
         x = t["nodes"][n]
-        own = "not given: " + f["delegators_why"] if x["own_lpt_wei"] is None and f["delegators_why"] else \
+        own = "not given: " + model(f, f["delegators_why"]) if x["own_lpt_wei"] is None and f["delegators_why"] else \
             ("–" if x["own_lpt_wei"] is None else lpt(x["own_lpt_wei"]))
         rows.append([n, usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]), lpt(x["eligible_wei"]),
                      lpt(x["minted_wei"]), own])
@@ -746,14 +820,12 @@ def render(f: dict) -> str:
                        "minted LPT", "operator's own LPT"], rows))
     body.append("<h2>Delegators</h2>")
     body.append('<p class="note">A delegator\'s yield is its LPT reward over the run divided by its average bonded'
-                " stake: a return in simulated LPT on simulated LPT over the run, not a yearly rate. Its LPT reward is its parts"
-                " of the rounds its nodes claimed in the run, withdrawn or not, the calculator's ledger replaying the"
-                " record's acts. Its bonded stake is sampled at the start of each of the file's rounds the record holds,"
-                " the drain left out: its starting bond with its bonds and unbonds before that round (a transfer moves"
-                " it, and it stays bonded).</p>")
+                " stake: simulated LPT on simulated LPT, not a yearly rate. The reward is its part of every round its node"
+                " claimed, withdrawn or not, from the calculator replaying the record. Bonded stake is taken at the start"
+                " of each of the file's rounds, the drain left out.</p>")
     d = f["delegators"]
     if d is None:
-        body.append(f"<p>No delegator figures: {E(f['delegators_why'])}.</p>")
+        body.append(f"<p>No delegator figures: {E(model(f, f['delegators_why']))}.</p>")
     else:
         body.append(table(["strategy", "delegators", "mean yield", "min yield", "max yield", "mean LPT", "min LPT",
                            "max LPT"],
@@ -767,19 +839,19 @@ def render(f: dict) -> str:
     if f["delegators_usdc"]:
         body.append(f"<p>{E(f['delegators_usdc'])}</p>")
     body.append("<h2>By round</h2>")
-    body.append('<p class="note">Fees are those settled in the round\'s chain round. Minted is what claims minted for'
-                " that round as the earning round. Grey rows are the drain; a red row is one where the record's own"
-                " figure differs from the calculator's, which is the one shown.</p>")
+    body.append('<p class="note">' + ("" if fast else "Fees are those settled in the round's chain round. ")
+                + "Minted is what claims minted for that round. Grey rows are the drain; a red row is one where the"
+                " record's own figure differs from the calculator's, which is the one shown.</p>")
     rows, classes = [], []
     for r in per:
         rows.append([r["round"], r["chain_round"], usdc(r["fees"]), usdc(r["kept"]), usdc(r["network"]),
                      lpt(r["eligible_wei"]), lpt(r["minted_wei"]), lpt(r["capped_wei"]),
-                     "; ".join(r["differs"]) or ("drain" if r["drain"] else "")])
+                     model(f, "; ".join(r["differs"])) or ("drain" if r["drain"] else "")])
         classes.append("differs" if r["differs"] else ("drain" if r["drain"] else ""))
     rows.append(["run", "", usdc(t["fees"]), usdc(t["kept"]), usdc(t["network"]), lpt(t["eligible_wei"]),
                  lpt(t["minted_wei"]), lpt(t["capped_wei"]), ""])
     classes.append("")
-    body.append(table(["round", "chain round", "fees USDC", "kept USDC", "network's half USDC", "eligible LPT",
+    body.append(table(["round", cr, "fees USDC", "kept USDC", "network's half USDC", "eligible LPT",
                        "minted LPT", "capped LPT", ""], rows, classes))
     for n in nodes:
         body.append(f"<h3>{E(n)}</h3>")
@@ -801,11 +873,10 @@ def render(f: dict) -> str:
         classes.append("")
         body.append(table(["round", "stake LPT", "stake share", "fee share", "reward share", "fees USDC", "kept USDC",
                            "assumed cost USDC", "profit USDC", "eligible LPT", "minted LPT"], rows, classes))
-    body.append('<p class="note">In a run row, a node\'s fee share is its fees over all fees settled in the recorded'
-                " rounds, and its stake share its round-start stake summed over the rounds, over all nodes' summed;"
-                " its reward share is R-08's for a round, so it is given by round only. A share is \"no fees\" or"
-                " \"no stake\" where its round's total is zero. Minted counts only mints the calculator agrees"
-                " with.</p>")
+    body.append('<p class="note">In a run row, a node\'s fee share is its fees over all fees, and its stake share its'
+                " stake summed over the rounds over all nodes' stake summed; its reward share is given by round only. A"
+                " share is \"no fees\" or \"no stake\" where its round's total is zero. Minted counts only mints the"
+                " calculator agrees with.</p>")
     body.append('<p class="note">USDC to the micro-USDC; LPT to three decimals, rounded down, with every figure exact'
                 " in wei in the data block of this page; shares in percent to one decimal, rounded down.</p>")
     if f["stand_ins"]:
@@ -814,45 +885,48 @@ def render(f: dict) -> str:
     return page(title, body, f)
 
 
-def buyback_section(b: dict, t: dict, way: str = "live") -> str:
-    """The buy after the drain: what it bought and burned against what was minted, at what stand-in price.
+def buyback_section(b: dict, t: dict, f: dict) -> str:
+    """The buy after the drain: what it bought and burned against what was minted, at what invented price.
     A fast run has no chain: its buy is the calculator's buyback case."""
-    fast = way == "fast"
+    fast = f["way"] == "fast"
     split = b["split_millionths"]
     out = (f" After the drain the run seeded the test pool with {usdc(b['pool_usdc_micro_usdc'])} USDC and"
-           f" {lpt(b['pool_lpt_wei'])} LPT, <b>{E(b['price'])} USDC per LPT: a stand-in price</b>, named by the file"
-           " and not a market's, so the LPT bought and burned below measure that price as much as the run. The"
-           f" Broker held {usdc(b['held_before_micro_usdc'])} USDC of the network's for the buyback.")
+           f" {lpt(b['pool_lpt_wei'])} LPT: <b>{E(b['price'])} USDC per LPT, an invented price</b>, not a market's, so"
+           " the LPT bought and burned depend on it.")
+    out += (f" The buyback had {usdc(b['held_before_micro_usdc'])} USDC of the network's." if fast else
+            f" The Broker held {usdc(b['held_before_micro_usdc'])} USDC of the network's for the buyback.")
     if b["held_before_micro_usdc"] != b["network_micro_usdc"]:
         out += " That is not the network's half of the record's fees."
     if int(b["burned_wei"]):
-        out += (f" {'In the calculator' if fast else 'On the chain'}, one buy, one TWAP interval later, spent {usdc(b['usdc_in_micro_usdc'])} USDC and bought"
-                f" {lpt(b['lpt_out_wei'])} LPT, of which <b>{lpt(b['burned_wei'])} LPT was burned</b>"
-                f" (the burn share is {pct(split['burn'])}, the treasury's {pct(split['treasury'])}, the validators'"
-                f" {pct(split['validator'])}), against <b>{lpt(t['minted_wei'])} LPT minted</b> by claims"
-                f" ({lpt(t['eligible_wei'])} LPT eligible).")
+        out += (f" {'In the calculator' if fast else 'On the chain'}, one buy spent {usdc(b['usdc_in_micro_usdc'])} USDC"
+                f" and bought {lpt(b['lpt_out_wei'])} LPT, of which <b>{lpt(b['burned_wei'])} LPT was burned</b> (burn"
+                f" share {pct(split['burn'])}, treasury {pct(split['treasury'])}, validators {pct(split['validator'])}),"
+                f" against <b>{lpt(t['minted_wei'])} LPT minted</b>.")
     else:
-        out += " The buy bought nothing: " + ", ".join(E(x["refused"] or "") for x in b["buys"]) + "."
+        codes = ", ".join(E(x["refused"] or "") for x in b["buys"])
+        out += (f" In the calculator's buyback case the buy bought nothing: refused with {codes}." if fast else
+                f" The buy bought nothing: refused with {codes}.")
     left = b["held_after_micro_usdc"]
-    out += (f" {usdc(left)} USDC of the network's was not spent" + (": a buy takes at most what the slippage bound"
-            " allows, one buy a round, and the run makes one." if left else ".") + "</p>")
+    out += ((f" {usdc(left)} USDC of the network's was not spent: a buy takes at most what the slippage bound allows,"
+             " and the run makes one.") if left else " All of the network's USDC was spent.") + "</p>"
     rows = [[x["chain_round"], x["refused"] or "bought", "–" if x["usdc_in_micro_usdc"] is None else usdc(x["usdc_in_micro_usdc"]),
              "–" if x["lpt_out_wei"] is None else lpt(x["lpt_out_wei"]), "–" if x["burned_wei"] is None else lpt(x["burned_wei"]),
              "–" if x["max_in_micro_usdc"] is None else usdc(x["max_in_micro_usdc"]),
              "–" if x["twap_x112"] is None else twap_price(x["twap_x112"])] for x in b["buys"]]
-    out += table(["chain round", "buy", "USDC in", "LPT bought", "LPT burned", "most USDC the bound allowed",
+    out += table([round_word(f), "buy", "USDC in", "LPT bought", "LPT burned", "most USDC the bound allowed",
                   "TWAP, USDC per LPT"], rows)
     if b["check"]:
-        out += (f'<p class="bad">The buy above is what the chain showed, and it <b>does not reconcile</b> with the'
-                f" calculator's buyback case for the record's tickets and the chain's steps ({E(b['check']['code'])}):"
+        out += ('<p class="bad">The buy above <b>does not reconcile</b> with the calculator\'s buyback case for the'
+                f" record's tickets ({E(b['check']['code'])}): {E(model(f, b['check']['detail']))}.</p>" if fast else
+                '<p class="bad">The buy above is what the chain showed, and it <b>does not reconcile</b> with the'
+                f" calculator's buyback case for the same tickets and steps ({E(b['check']['code'])}):"
                 f" {E(b['check']['detail'])}.</p>")
     elif fast:
-        out += ('<p class="note">The figures above are the calculator\'s buyback case for every ticket the record'
-                " settled, then the seed, a poke and the buy in the round after the last: a fast run has no chain.</p>")
+        out += ('<p class="note">These figures are the calculator\'s buyback case for every ticket the record settled,'
+                " then the seed, a poke and the buy in the round after the last.</p>")
     else:
-        out += ('<p class="note">The figures above are the chain\'s: the Bought event and the Broker\'s balance. They'
-                " are the calculator's buyback case for every ticket the record settled and the chain's steps at"
-                " their rounds and times.</p>")
+        out += ('<p class="note">These figures are the chain\'s, the Bought event and the Broker\'s balance, and they match'
+                " the calculator's buyback case for the same tickets and steps.</p>")
     return out
 
 

@@ -94,7 +94,7 @@ round 1 is the chain round after they count, so every round the record
 holds has them. The calculator takes the same values. `run.json` lists each one in
 `changed_parameters` (`name`, `value`, `rulebook`,
 `counts_from_chain_round`) and in `stand_ins`, as `live-start/run.json` shows,
-and a run prints them with its figures.
+and a live run prints them as it starts.
 
 **`[buyback]`.** Optional: `pool_usdc_micro_usdc` and `pool_lpt`, the
 reserves the test pool is seeded with, both whole numbers of at least one
