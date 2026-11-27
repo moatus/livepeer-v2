@@ -4,7 +4,9 @@ It deploys the full local system as the demo does (deployments/full-local.json,
 demo/common.py), funds each app's budget as its Broker deposit, starts one
 unmodified orchestrator per node with its own runner file and face, one
 signer per app, the node's discovery service given the run's list, the
-keeper, and the explorer with a labels file naming every account. Each app
+keeper, and the explorer with a labels file naming every account. Each
+delegator gets a key and its LPT and bonds to the node it starts on, with
+lp2-stake, before the file's round 1. Each app
 is Builder Core embedded, with no usage source and a selection policy that
 offers only the node its act names. Rounds are the chain's: the keeper
 starts each one once its blocks have passed.
@@ -102,15 +104,12 @@ class OnlyNode:
 class LiveWorld:
     def __init__(self, s: scenario.Scenario, say=print):
         self.s, self.say = s, say
-        for name in [o.name for o in s.orchestrators] + [a.name for a in s.apps] + [d.name for d in s.delegators]:
+        for name in self.names():
             if name in RESERVED:
                 raise scenario.ScenarioError(scenario.DUPLICATE_NAME, name, "the run's own account has this name")
         for capability, runner in s.capabilities.items():
             if runner not in RUNNERS:
                 raise scenario.ScenarioError(scenario.UNKNOWN_NAME, capability, f"no runner is named {runner}")
-        if s.delegators:
-            raise scenario.ScenarioError(scenario.UNKNOWN_NAME, s.delegators[0].name,
-                                         "the live world runs no delegators yet")
         self.at_price = test_fault(s)
         self.loop = asyncio.new_event_loop()
         self.stack = contextlib.AsyncExitStack()
@@ -147,7 +146,7 @@ class LiveWorld:
         pw.write_text(os.urandom(16).hex())
         pw.chmod(0o600)
         self.keys = {}
-        for who in ("deployer", "Treasury", "Keeper", *[o.name for o in s.orchestrators], *[a.name for a in s.apps]):
+        for who in ("deployer", "Treasury", "Keeper", *self.names()):
             c.new_key(who)
             if who not in ("deployer", "Treasury"):
                 self.keys[who] = c.keystore(who, pw)
@@ -160,12 +159,17 @@ class LiveWorld:
             if wei:
                 c.send(c.KEY["deployer"], c.C["TestLPT"], "transfer(address,uint256)", c.ADDR[o.name], wei)
                 self.stake(o.name, "bond", c.ADDR[o.name], str(wei))
+        for d in s.delegators:
+            wei = d.lpt * scenario.LPT_WEI
+            c.send(c.KEY["deployer"], c.C["TestLPT"], "transfer(address,uint256)", c.ADDR[d.name], wei)
+            self.stake(d.name, "bond", c.ADDR[d.start_on], str(wei))
         for a in s.apps:
             for i, o in enumerate(s.orchestrators):
                 c.fund(a.name, a.budget_micro_usdc if i == 0 else 0, o.face_micro_usdc, o.name)
         setup_round = c.current_round()
+        held = f"; {len(s.delegators)} delegator(s) bonded" if s.delegators else ""
         self.say(f"  in chain round {setup_round}: {', '.join(o.name for o in s.orchestrators)} registered and bonded;"
-                 f" {', '.join(a.name for a in s.apps)} funded")
+                 f" {', '.join(a.name for a in s.apps)} funded{held}")
 
         c.start("runner", [sys.executable, str(upstream.HERE / "hello.py"), str(runners / RUNNERS["hello-world"][0]),
                            str(c.PORT["sim-runner"])])
@@ -183,7 +187,7 @@ class LiveWorld:
         c.start("discovery", [str(discovery), "--config", str(config)])
         self.discovery_url = f"http://127.0.0.1:{c.PORT['sim-discovery']}/discovery"
         wait("the discovery service to list every offer", lambda: self.listed() == self.offered(), 60)
-        accounts = {n: c.ADDR[n] for n in [o.name for o in s.orchestrators] + [a.name for a in s.apps]}
+        accounts = {n: c.ADDR[n] for n in self.names()}
         labels = c.RUN / "labels.json"
         labels.write_text(json.dumps({"scenario": s.name, "accounts": {addr: {"name": n, "simulated": True}
                                                                         for n, addr in accounts.items()}}))
@@ -197,7 +201,8 @@ class LiveWorld:
         c.start("keeper", [str(c.RUN / "bin" / "lp2-keeper"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys["Keeper"]),
                            "--keystore-password-file", str(pw), "--controller-address", c.C["Controller"],
                            "--claims-address", c.C["Claims"], "--poll", "1s"])
-        # A bond counts from the round after the one it was made in.
+        # A bond counts from the round after the one it was made in: the file's
+        # round 1 is the first in which every starting bond counts.
         first = setup_round + 1
         wait(f"chain round {first}", lambda: c.current_round() >= first, ROUND_WAIT)
         if c.current_round() != first:
@@ -211,6 +216,11 @@ class LiveWorld:
                                   for o in s.orchestrators},
                 "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS) + fault,
                 "node": c.MANIFEST["node"]["commit"]}
+
+    def names(self) -> list[str]:
+        """Every participant of the file, in its order: nodes, apps, delegators."""
+        s = self.s
+        return [o.name for o in s.orchestrators] + [a.name for a in s.apps] + [d.name for d in s.delegators]
 
     def stake(self, who: str, *argv: str) -> None:
         out = c.sh([str(c.RUN / "bin" / "lp2-stake"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys[who]),
@@ -416,7 +426,7 @@ Unit = "fixed"
         names = {}
         for path, key in (("/orchestrators.json", "orchestrators"), ("/apps.json", "apps")):
             for row in (get_json(f"http://127.0.0.1:{port}{path}") or {}).get(key) or []:
-                for n in [o.name for o in self.s.orchestrators] + [a.name for a in self.s.apps]:
+                for n in self.names():
                     if row.get("address", "").lower() == c.ADDR[n].lower():
                         names[n] = row.get("label")
         return {"block": network.get("block") or 0, "chain_block": target, "names": names}

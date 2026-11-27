@@ -1,0 +1,54 @@
+# The format example's file (formats/first-loop.toml) for three rounds: two
+# nodes, three apps and ten holders bonded to borealis, 15 named accounts.
+# simulator/run simulator/fifteen-accounts.toml runs it on a fresh local testnet.
+name = "fifteen-accounts"
+seed = 7
+rounds = 3
+
+[capabilities]
+caption = { runner = "hello-world" }
+upscale = { runner = "hello-world" }
+dub     = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 250000,  capacity = 4, cost_micro_usdc = 60000 },
+  { capability = "upscale", price_micro_usdc = 1000000, capacity = 2, cost_micro_usdc = 400000 },
+]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 500
+offers = [
+  { capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 },
+  { capability = "dub",     price_micro_usdc = 600000, capacity = 4, cost_micro_usdc = 200000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 3, upscale = 1 }     # jobs a round
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 2, dub = 2 }
+vary_millionths = 500000
+
+[[apps]]                                  # adding an app: this entry, nothing else
+name = "newsroom"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { dub = 2 }
+vary_millionths = 500000
+
+[[delegators]]
+name = "holder"
+count = 10                                # holder-01 to holder-10
+lpt = 200
+strategy = "hold"
+start_on = "borealis"

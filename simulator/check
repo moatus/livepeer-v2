@@ -170,7 +170,7 @@ def check_record(s: scenario.Scenario) -> None:
                 expect(f"round-2.jsonl line {number} {key}", got.get(key), want.get(key))
 
 
-def check_formats(_: scenario.Scenario) -> None:
+def check_formats(s: scenario.Scenario) -> None:
     """Each record example is read by the record's own reader."""
     for name, reader in (("round-2.jsonl", None), ("refused.jsonl", record.check_act)):
         for number, line in enumerate(record.read_lines(FORMATS / name), 1):
@@ -183,6 +183,10 @@ def check_formats(_: scenario.Scenario) -> None:
     except record.RecordError as error:
         FAILURES.append(f"run.json: {error}")
     expect("the reader's routes are the strategies' routes", set(scenario.ROUTES), set(strategies.ROUTES))
+    expect("the reader's strategies are the strategies module's", set(scenario.STRATEGIES), set(strategies.STRATEGIES))
+    view = world.View(2, world.offers_of(s))
+    expect("a holder holding acts", [strategies.delegate(d, view, lambda purpose, n=d.name: s.draw(n, 2, purpose))
+                                     for d in s.delegators], [[]] * 10)
 
 
 def check_reconcile(s: scenario.Scenario) -> None:

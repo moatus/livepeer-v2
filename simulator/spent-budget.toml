@@ -1,0 +1,40 @@
+# two-nodes.toml for four rounds, with studio's budget two rounds of its jobs
+# (2 x 1,750,000 micro-USDC): a run shows what studio records once its
+# deposit is spent. simulator/run simulator/spent-budget.toml runs it.
+name = "spent-budget"
+seed = 7
+rounds = 4
+
+[capabilities]
+caption = { runner = "hello-world" }
+upscale = { runner = "hello-world" }
+dub     = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 250000,  capacity = 4, cost_micro_usdc = 60000 },
+  { capability = "upscale", price_micro_usdc = 1000000, capacity = 2, cost_micro_usdc = 400000 },
+]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 500
+offers = [
+  { capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 },
+  { capability = "dub",     price_micro_usdc = 600000, capacity = 4, cost_micro_usdc = 200000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 3500000          # studio: two rounds of its jobs
+route = "lowest_price"
+demand = { caption = 3, upscale = 1 }
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 2, dub = 2 }
+vary_millionths = 500000

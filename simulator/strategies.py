@@ -1,6 +1,6 @@
 """What each participant decides: one function, decide(view, draw) -> acts,
 the same code in every way of running. A route or strategy is a name the
-scenario gives; ROUTES holds each one this simulator has.
+scenario gives; ROUTES and STRATEGIES hold each one this simulator has.
 
 Standard library only; it reads nothing but the view and the draw.
 """
@@ -35,3 +35,16 @@ def decide(app: scenario.App, view: View, draw) -> list[Job]:
         to, price = chosen if chosen else (None, 0)
         acts += [Job(app.name, capability, to, price)] * scenario.jobs(app, capability, draw)
     return acts
+
+
+def hold(delegator: scenario.Delegator, view: View, draw) -> list:
+    """A delegator that keeps its starting bond: it does nothing."""
+    return []
+
+
+STRATEGIES = {"hold": hold}
+
+
+def delegate(delegator: scenario.Delegator, view: View, draw) -> list:
+    """A delegator's acts for the round, by the strategy the file names."""
+    return STRATEGIES[delegator.strategy](delegator, view, draw)
