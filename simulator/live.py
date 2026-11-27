@@ -874,7 +874,9 @@ Unit = "fixed"
         refused = bb.refusal_of(bought)
         got = None if refused else {k: (int(v) if k.endswith("micro_usdc") else v) for k, v in bb.bought_of(bought).items()}
         buy = self.scheduled("buy", r, bought, refused, got)
-        settled = [x for x in c.settlements() if x["round"] == here and (x["block"], x["index"]) < (buy["block"], buy["index"])]
+        at = (buy["block"], buy["index"])
+        every = c.settlements()
+        settled = [x for x in every if x["round"] == here and (x["block"], x["index"]) < at]
         for x in settled:
             buy["tickets_before"][str(x["gross"])] = buy["tickets_before"].get(str(x["gross"]), 0) + 1
         buy["tickets_before"] = dict(sorted(buy["tickets_before"].items(), key=lambda kv: int(kv[0])))
@@ -888,7 +890,11 @@ Unit = "fixed"
             if step["chain_round"] != here:
                 raise c.Failed(f"the market step of chain round {here} spilled into chain round {step['chain_round']}")
         usdc, lpt = bb.reserves()
-        held = burn.held()
+        # What is held just after the buy: the Broker's figure at the buy's
+        # block, less any ticket settled later in that block, so a ticket
+        # redeemed after the buy is not counted before it (`tickets_before`).
+        held = c.call(c.C["Broker"], "networkHeld()", block=buy["block"]) - sum(
+            x["network_amount"] for x in every if x["block"] == buy["block"] and x["index"] > buy["index"])
         self.market_read = {"usdc_micro_usdc": usdc, "lpt_wei": str(lpt), "spot_micro_usdc": record.spot(usdc, lpt),
                             "buy": {k: got[k] for k in record.MARKET_BUY} if got else None, "refused": refused,
                             "poke_refused": poke["refused"] if poke else None, "held_micro_usdc": held}

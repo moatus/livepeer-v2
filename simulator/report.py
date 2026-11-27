@@ -303,7 +303,7 @@ def figures_of(folder: Path) -> dict:
     total["played_rounds"] = len(played)
     out["run"] = total
     out["buyback"] = buyback(s, run, acts, rounds, total["network"])
-    out["market"] = market(s, run, rounds, per, total["network"])
+    out["market"] = market(s, run, acts, rounds, per, total["network"])
     out["changes"] = changes(s, run, rounds)
     if refused is None and s is not None:
         out["unsettled"] = [{"app": app, "node": node, "micro_usdc": v}
@@ -397,12 +397,32 @@ REFUSAL_SAID = {
 }
 
 
-def market(s, run: dict, rounds: list[dict], per: list[dict], network: int) -> dict | None:
+def trade_moves(b: dict, acts: list[dict], rounds: list[dict]) -> list[dict]:
+    """For each file round with trades, the spot price just before its first
+    trade and just after its last, before that round's buy: the pool as the
+    previous round's step left it (the seed's, in round 1), moved by what
+    each trade sent and received."""
+    after = {line["round"]: line["market"] for line in rounds}
+    out = []
+    for r in sorted({a["round"] for a in record.trades_of(acts) if a["outcome"] == "succeeded"}):
+        m = after.get(r - 1)
+        usdc_, lpt_ = (m["usdc_micro_usdc"], int(m["lpt_wei"])) if m else (b["pool_usdc_micro_usdc"], int(b["pool_lpt_wei"]))
+        start = record.spot(usdc_, lpt_)
+        for a in record.trades_of(acts):
+            if a["round"] == r and a["outcome"] == "succeeded":
+                usdc_ += a.get("usdc_micro_usdc", 0) - a.get("usdc_out_micro_usdc", 0)
+                lpt_ += int(a.get("lpt_wei", 0)) - int(a.get("lpt_out_wei", 0))
+        out.append({"round": r, "from_micro_usdc": start, "to_micro_usdc": record.spot(usdc_, lpt_)})
+    return out
+
+
+def market(s, run: dict, acts: list[dict], rounds: list[dict], per: list[dict], network: int) -> dict | None:
     """With buys on schedule, each round's market as the record holds it,
     beside the LPT its claims minted: the pool's spot after the step, the
     TWAP the buy used, what it spent, bought and burned, or its refusal, and
-    what stayed held; the seed's price and the price after the trader's last
-    trade; the totals spent and burned against the network's share."""
+    what stayed held; the seed's price, and the price each round's trades
+    moved from and to before its buy; the totals spent and burned against
+    the network's share."""
     if s is None or not s.on_schedule or not run.get("buyback") or not all("market" in x for x in rounds):
         return None
     b = run["buyback"]
@@ -416,10 +436,8 @@ def market(s, run: dict, rounds: list[dict], per: list[dict], network: int) -> d
                      "burned_wei": buy.get("burned_wei", "0"), "refused": m["refused"], "poke_refused": m["poke_refused"],
                      "held_micro_usdc": m["held_micro_usdc"], "minted_wei": row["minted_wei"]})
     extra = next(x for x in reversed(b["steps"]) if x["action"] == "buy")
-    traded = sorted({t.round for x in s.traders for t in x.trades})
     seed = record.spot(b["pool_usdc_micro_usdc"], int(b["pool_lpt_wei"]))
-    moved_to = next((r["spot_micro_usdc"] for r in rows if traded and r["round"] == traded[-1]), None)
-    return {"rows": rows, "seed_spot_micro_usdc": seed, "trade_rounds": traded, "moved_to_micro_usdc": moved_to,
+    return {"rows": rows, "seed_spot_micro_usdc": seed, "trade_moves": trade_moves(b, acts, rounds),
             "after_last": {"chain_round": extra["chain_round"], "refused": extra["refused"],
                            "usdc_in_micro_usdc": (extra["bought"] or {}).get("usdc_in_micro_usdc", 0),
                            "burned_wei": (extra["bought"] or {}).get("burned_wei", "0")},
@@ -433,8 +451,9 @@ def market(s, run: dict, rounds: list[dict], per: list[dict], network: int) -> d
 def changes(s, run: dict, rounds: list[dict]) -> list[dict]:
     """Each value [[announcements]] changed: the file round it was announced
     in and the one it counts from, the value before and after, and for the
-    node cut the network's share of the run's most common ticket under each,
-    the calculator's (R-03)."""
+    node cut the network's share of the run's most common ticket face under
+    each (the larger face on a tie), the calculator's (R-03), and how many
+    faces the run's tickets had."""
     if s is None or not s.announcements:
         return []
     rulebook = scenario.rulebook_parameters()
@@ -456,6 +475,7 @@ def changes(s, run: dict, rounds: list[dict]) -> list[dict]:
                     calc = figures.round_figures(1, {"n": ticket}, {"n": 0}, s.in_force(r), {"n": {ticket: 1}})
                     x[key] = ticket - calc["nodes"]["n"]["kept"]
                 x["ticket_micro_usdc"] = ticket
+                x["ticket_faces"] = len(counts)
             out.append(x)
     return out
 
@@ -468,8 +488,11 @@ def change_said(x: dict) -> str:
         said = f"the node cut {verb} from {pct_whole(x['before'])} to {pct_whole(x['after'])}"
         if x["network_before"] is not None:
             moved = "fell" if x["network_after"] < x["network_before"] else "rose"
+            each = ("a ticket" if x.get("ticket_faces", 1) == 1 else
+                    f"for a {x['ticket_micro_usdc']:,} micro-USDC ticket, the most common of the run's"
+                    f" {x['ticket_faces']} ticket faces")
             said += (f", so the network's share for the buyback {moved} from {x['network_before']:,} to"
-                     f" {x['network_after']:,} micro-USDC a ticket")
+                     f" {x['network_after']:,} micro-USDC {each}")
         return head + said
     return head + f"{x['name']} changed from {x['before']:,} to {x['after']:,}"
 
@@ -1100,9 +1123,13 @@ def market_section(f: dict) -> str:
     said = (f"The test pool was seeded at {usdc(m['seed_spot_micro_usdc'])} USDC per LPT, an invented price, and the"
             " Buyback bought on the deployment's schedule, once a round, "
             + ("in the calculator's buyback case at the fast model's times." if fast else "on the chain."))
-    if m["moved_to_micro_usdc"] is not None:
-        said += (f" The trader's named trades, in rounds {', '.join(map(str, m['trade_rounds']))}, moved the price from"
-                 f" {usdc(m['seed_spot_micro_usdc'])} to {usdc(m['moved_to_micro_usdc'])} USDC per LPT.")
+    if m["trade_moves"]:
+        moves = [f"in round {x['round']} from {usdc(x['from_micro_usdc'])} to {usdc(x['to_micro_usdc'])}"
+                 for x in m["trade_moves"]]
+        said += (" The trader's named trades moved the price "
+                 + (", ".join(moves[:-1]) + " and " if len(moves) > 1 else "") + moves[-1]
+                 + " USDC per LPT, each before that round's buy; the buys moved it too, and the chart gives the price"
+                   " after each round's buy.")
     said += (f" The buys spent <b>{usdc(m['spent_micro_usdc'])} USDC</b> of the network's share of"
              f" {usdc(m['network_micro_usdc'])} USDC and burned <b>{lpt(m['burned_wei'])} LPT</b>, against"
              f" {lpt(m['minted_wei'])} LPT minted by claims; {usdc(m['held_after_micro_usdc'])} USDC was still held at"

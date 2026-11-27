@@ -1465,6 +1465,27 @@ def check_worked(_: scenario.Scenario) -> None:
                record.CALCULATOR_DIFFERS)
 
 
+def trades_moved(folder: Path, page: str) -> None:
+    """The page's price before and after each round's trades, against the
+    calculator's pool just before that round's first trade step and just
+    after its last, in the record's replay; each said on the page."""
+    s, run, acts, rounds = record.read(folder)
+    case = record.market_steps(s, run, acts, rounds)
+    pools = {p["step"]: p for p in record.case_figures(s, case)["pool_states"]}
+    labels = [x["step"] for x in case]
+    by_round: dict[int, list[int]] = {}
+    for j, a in enumerate(record.trades_of(acts), 1):
+        by_round.setdefault(a["round"], []).append(labels.index(f"trade-{j}"))
+    price = lambda label: record.spot(int(pools[label]["usdc_micro_usdc"]), int(pools[label]["lpt_wei"]))  # noqa: E731
+    want = [{"round": r, "from_micro_usdc": price(labels[at[0] - 1]), "to_micro_usdc": price(labels[at[-1]])}
+            for r, at in sorted(by_round.items())]
+    got = report.embedded(page)["market"]["trade_moves"]
+    expect(f"{folder.name}: the price each round's trades moved from and to, the calculator's", got, want)
+    expect(f"{folder.name}: each said on the page", [f"in round {x['round']} from {report.usdc(x['from_micro_usdc'])} to"
+                                                     f" {report.usdc(x['to_micro_usdc'])}" in page for x in want],
+           [True] * len(want))
+
+
 def check_market(_: scenario.Scenario) -> None:
     """formats/market-calendar.toml reads: buys on schedule, a trader that
     buys, adds depth and sells, and one announcement of the node cut in
@@ -1496,11 +1517,19 @@ def check_market(_: scenario.Scenario) -> None:
                   "announced_chain_round": run["first_chain_round"]}], False))
         page = report.write(a, Path(tmp) / "report.html").read_text()
         expect("its report checks", report.verify(a, page), [])
+        trades_moved(a, page)
         expect("its report says the change and the refused buy",
                (report.E("Announced in round 1, in force from round 8: the node cut rose from 50% to 70%, so the network's"
                          " share for the buyback fell from 125,000 to 75,000 micro-USDC a ticket.") in page,
                 report.E("no purchase could be made within the price bound; the USDC stays held for a later buy") in page),
                (True, True))
+        # Mixed faces: the sentence names the face its amounts are for.
+        mixed = [{"orchestrators": {"atlas": {"tickets_micro_usdc": {"250000": 3, "500000": 1}}}}]
+        expect("with mixed ticket faces, the change's sentence names the face",
+               report.change_said(report.changes(s, run, mixed)[0]),
+               "announced in round 1, in force from round 8: the node cut rose from 50% to 70%, so the network's share"
+               " for the buyback fell from 125,000 to 75,000 micro-USDC for a 250,000 micro-USDC ticket, the most"
+               " common of the run's 2 ticket faces")
         out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
         expect("compare of two of its runs", (out.returncode, "exact projection: equal" in out.stdout,
                                               "no reconciliation error" in out.stdout), (0, True, True))
@@ -1517,7 +1546,9 @@ def check_market(_: scenario.Scenario) -> None:
 
 def check_after_drain(_: scenario.Scenario) -> None:
     """two-apps.toml with [buyback] and no `buys` records its one buy after
-    the drain, as before: a seed, a poke and a buy, no market line."""
+    the drain, as before: a seed, a poke and a buy, no market line. With a
+    node cut announced, that buy starts from what the tickets gave the
+    network at the cut of the round each settled in."""
     text = (HERE / "two-apps.toml").read_text() + "\n[buyback]\npool_usdc_micro_usdc = 1000000000\npool_lpt = 200\n"
     with tempfile.TemporaryDirectory() as tmp:
         folder = market_folder(text, Path(tmp))
@@ -1526,6 +1557,69 @@ def check_after_drain(_: scenario.Scenario) -> None:
                ([x["action"] for x in run["buyback"]["steps"]], {x["chain_round"] for x in run["buyback"]["steps"]},
                 any("market" in x for x in rounds), run["outcome"]["code"]),
                (["seed", "poke", "buy"], {rounds[-1]["chain_round"] + 1}, False, record.RECONCILED))
+    # market-calendar.toml without its trader and its `buys`: the node cut
+    # still changes in round 8, so the one buy after the drain starts from
+    # the network's share of each ticket at the cut of the round it settled
+    # in, 125,000 to round 7 and 75,000 from round 8.
+    text = (FORMATS / "market-calendar.toml").read_text()
+    text = text.replace('buys = "on_schedule"\n', "")
+    text = text[:text.index("[[traders]]")] + text[text.index("[[announcements]]"):]
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = market_folder(text, Path(tmp))
+        _, run, _, rounds = record.read(folder)
+        network = sum(o["fees"] - o["kept"] for x in rounds for o in x["orchestrators"].values())
+        expect("market-calendar with one buy after the drain: what it starts from is the settled network share",
+               ([x["action"] for x in run["buyback"]["steps"]], run["buyback"]["held_before_micro_usdc"], network,
+                run["outcome"]["code"]), (["seed", "poke", "buy"], 4_100_000, 4_100_000, record.RECONCILED))
+
+
+def check_held_at_buy(_: scenario.Scenario) -> None:
+    """The live world's market step against a stand-in chain, in chain round
+    7: one ticket settled at block 9, the buy at block 10 index 0 spending
+    the 125,000 held, a second ticket in block 10 at index 1 and a third at
+    block 11, both before the step reads the chain. The buy records one
+    ticket before it, and what is held just after it is 0, the replay's:
+    neither the Broker's figure at the end of block 10 (125,000) nor at the
+    latest block (250,000)."""
+    import burn
+    import live
+    lc, bb = live.c, burn.bb
+    share, gross = 125_000, 250_000
+    tickets = [{"round": 7, "block": b, "index": i, "gross": gross, "network_amount": share} for b, i in ((9, 0), (10, 1), (11, 0))]
+    held_at = {9: share, 10: share, 11: 2 * share}  # the Broker's networkHeld() at the end of each block
+
+    def call(to, signature, *args, block="latest"):
+        assert signature == "networkHeld()", signature
+        return held_at[11 if block == "latest" else block]
+
+    def rpc(method, params):
+        return {"timestamp": hex(1000)} if method == "eth_getBlockByNumber" else None
+    saved = {k: getattr(lc, k) for k in ("call", "rpc", "send", "settlements", "current_round")}
+    saved_bb = {k: getattr(bb, k) for k in ("refusal_of", "bought_of", "block_time", "reserves")}
+    saved_c, saved_key = dict(lc.C), dict(lc.KEY)
+    lc.KEY["deployer"] = "0x01"
+    lc.call, lc.rpc, lc.settlements = call, rpc, lambda: tickets
+    lc.send = lambda *a, **k: {"blockNumber": hex(10), "transactionIndex": hex(0)}
+    lc.current_round = lambda block="latest": 7
+    lc.C.update(Broker="0x" + "cc" * 20, Buyback="0x" + "dd" * 20)
+    bb.refusal_of, bb.block_time = (lambda r: None), (lambda r: 1000)
+    bb.bought_of = lambda r: {"twap_x112": "1", "usdc_in_micro_usdc": share, "lpt_out_wei": "1", "burned_wei": "1"}
+    bb.reserves = lambda: (1_000_000_000, 200 * scenario.LPT_WEI)
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.chain_round, w.bb, w.say = 7, {"steps": []}, (lambda line: None)
+    try:
+        w.market(1, [])
+    finally:
+        for k, v in saved.items():
+            setattr(lc, k, v)
+        for k, v in saved_bb.items():
+            setattr(bb, k, v)
+        for kept, was in ((lc.C, saved_c), (lc.KEY, saved_key)):
+            kept.clear()
+            kept.update(was)
+    buy = w.bb["steps"][0]
+    expect("the buy's tickets before it, and what is held just after it",
+           (buy["tickets_before"], w.market_read["held_micro_usdc"]), ({str(gross): 1}, 0))
 
 
 def check_live_market(_: scenario.Scenario) -> None:
@@ -1573,6 +1667,7 @@ def check_live_market(_: scenario.Scenario) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         page = report.write(folder, Path(tmp) / "report.html").read_text()
         expect("live-market's report checks", report.verify(folder, page), [])
+        trades_moved(folder, page)
 
 
 def main() -> int:
@@ -1601,7 +1696,8 @@ def main() -> int:
                        ("the buy after the drain", check_buyback), ("the report's headline", check_headline),
                        ("the market's worked number", check_worked), ("market-calendar.toml", check_market),
                        ("two-apps.toml buys once after the drain", check_after_drain),
-                       ("the market on a chain", check_live_market)):
+                       ("the market on a chain", check_live_market),
+                       ("what is held just after a buy", check_held_at_buy)):
         before = len(FAILURES)
         print(f"{name}")
         try:

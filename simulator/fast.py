@@ -439,9 +439,10 @@ class FastWorld:
         out = {"pool_usdc_micro_usdc": b.pool_usdc_micro_usdc, "pool_lpt_wei": str(b.pool_lpt * scenario.LPT_WEI),
                "split_millionths": figures.buyback_split(), "held_before_micro_usdc": 0, "steps": [],
                "held_after_micro_usdc": 0}
-        out["held_before_micro_usdc"] = figures.buyback(record.buyback_steps(rounds, out), self.s.deployment)["held_micro_usdc"]
+        case = lambda: record.after_drain_figures(self.s, record.buyback_steps(rounds, out, self.announced, self.first))  # noqa: E731
+        out["held_before_micro_usdc"] = case()["held_micro_usdc"]
         out["steps"] = steps
-        calc = figures.buyback(record.buyback_steps(rounds, out), self.s.deployment)
+        calc = case()
         bought = {x["step"]: x for x in calc["bought"]}
         refused = {x["step"]: x for x in calc["refused"]}
         for i, x in enumerate(steps, 1):

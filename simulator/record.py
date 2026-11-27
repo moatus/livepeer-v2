@@ -575,23 +575,43 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
     return outcome(RECONCILED)
 
 
-def buyback_steps(rounds: list[dict], buyback: dict) -> list[dict]:
-    """The calculator's buyback case for a run: every ticket the record
-    settled, as a job before the pool is seeded, then each step the chain
-    showed, at its chain round and time, labelled by its place in run.json."""
+def buyback_steps(rounds: list[dict], buyback: dict, acts: list[dict] | tuple = (), first: int = 1) -> list[dict]:
+    """The calculator's buyback case for a run's one buy after the drain:
+    in each chain round, the authority's group-1 announcements among `acts`
+    (file round r is chain round first + r - 1), then every ticket the
+    record settled there, as a job, so each takes the cut in force in the
+    round it settled in; then each step the chain showed, at its chain round
+    and time, labelled by its place in run.json."""
     steps = []
+    tickets: dict[int, list[int]] = {}
     for line in rounds:
         for node in sorted(line["orchestrators"]):
             for gross, count in sorted(tickets_of(line["orchestrators"][node]).items()):
-                for _ in range(count):
-                    steps.append({"step": f"job-{len(steps) + 1}", "round": "1", "time": "0", "action": "job",
-                                  "face_micro_usdc": str(gross)})
+                tickets.setdefault(line["chain_round"], []).extend([gross] * count)
+    fee = [a for a in acts if a["act"] == "announce" and a["group"] == "fee" and a["outcome"] == "succeeded"]
+    announced = 0
+    for c in sorted(set(tickets) | {first + a["round"] - 1 for a in fee}):
+        for a in fee:
+            if first + a["round"] - 1 == c:
+                announced += 1
+                steps.append({"step": f"announce-{announced}", "round": str(c), "time": "0", "action": "announce",
+                              "caller": "G", "group": "1", "values": [str(v) for v in a["values"]]})
+        for gross in tickets.get(c, []):
+            steps.append({"step": f"job-{sum(1 for x in steps if x['action'] == 'job') + 1}", "round": str(c),
+                          "time": "0", "action": "job", "face_micro_usdc": str(gross)})
     for i, x in enumerate(buyback["steps"], 1):
         step = {"step": f"{x['action']}-{i}", "round": str(x["chain_round"]), "time": str(x["time"]), "action": x["action"]}
         if x["action"] == "seed":
             step.update(usdc_micro_usdc=str(buyback["pool_usdc_micro_usdc"]), lpt_wei=buyback["pool_lpt_wei"])
         steps.append(step)
     return steps
+
+
+def after_drain_figures(s: scenario.Scenario, steps: list[dict]) -> dict:
+    """The calculator's buyback case for buyback_steps, with the authority
+    named when the steps announce."""
+    announces = any(x["action"] == "announce" for x in steps)
+    return figures.buyback(steps, s.deployment, authority="G" if announces else None)
 
 
 def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict], acts: list[dict] | None = None
@@ -622,7 +642,7 @@ def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict], acts: l
     if b["split_millionths"] != figures.buyback_split():
         return CALCULATOR_DIFFERS, (f"run.json's buyback split is {b['split_millionths']}, the deployment's"
                                     f" {figures.buyback_split()}")
-    calc = figures.buyback(buyback_steps(rounds, b), s.deployment)
+    calc = after_drain_figures(s, buyback_steps(rounds, b, acts or (), run.get("first_chain_round") or 1))
     bought = {x["step"]: {k: str(x[k]) for k in BOUGHT} for x in calc["bought"]}
     refused = {x["step"]: {"code": x["code"], **({"args": [str(a) for a in x["args"]]} if x.get("args") else {})}
                for x in calc["refused"]}
