@@ -2,8 +2,10 @@
 
 What a scenario file may say and what a run record holds. This folder is a
 freeze seam (`SEAMS.md`): a new key, kind of participant, route, strategy or
-record field is added here, with an example and a wrong file, as a change of
-its own before the code that uses it. A key is added, never renamed.
+record field is added here, with an example and a wrong file, together with
+the reader and the code that acts on it, in one change before anything that
+builds on it, so that no commit reads a key it then ignores. A key is added,
+never renamed.
 `../check` reads every file here on every change.
 
 | File | Is |
