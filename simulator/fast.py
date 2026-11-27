@@ -25,9 +25,12 @@ counts from. Every figure is the calculator's:
 What it assumes, against a run on a chain: a job settles in the round it
 was sent; no jobs run at once, so capacity never binds; no latency, no
 gas. An act on stake other than a transfer, a claim or a withdrawal of
-parts is refused: the fast world has no ledger step for it yet. A file
-with [buyback] is refused UNKNOWN_NAME before anything starts: the fast
-world has no pool or Buyback.
+parts is refused: the fast world has no ledger step for it yet.
+[buyback] is one buy after the rounds, as a live run makes after its
+drain: the calculator's `buyback` case for every ticket the record settled,
+then the file's seed of the pool, a poke and, one TWAP interval later, the
+buy, all in the round after the last. What the case bought or refused, and
+what the network held before and after, is run.json's `buyback`.
 A job its app's funds pay only in part books its whole price and keeps
 what the calculator paid of it; the rest stays carried. A live signer
 refuses such a job instead.
@@ -65,9 +68,6 @@ class FastWorld:
     def __init__(self, s: scenario.Scenario):
         if os.environ.get(TEST_FAULT):
             raise FastWorldError(f"{TEST_FAULT} is a fault of a live node's advertised price; the fast world has none")
-        if s.buyback:
-            raise scenario.ScenarioError(scenario.UNKNOWN_NAME, "[buyback]", "the fast world has no pool or Buyback:"
-                                         " run it live")
         if s.apps and not s.orchestrators:
             raise FastWorldError("the file has apps and no orchestrator: the calculator funds a payer only toward a node")
         self.s = s
@@ -186,14 +186,15 @@ class FastWorld:
         if moving or claiming:
             probe = copy.deepcopy(self.ledger)
             for o in s.orchestrators if claiming else ():
-                took = []
+                took, expired = [], set()
                 for earned in self.unclaimed[o.name]:
                     got = probe.apply({"step": "probe", "round": str(r), "action": "claim", "caller": o.name,
                                        "node": o.name, "earned_round": str(earned), "score": str(figures.SCORE)})
                     if got is None:
                         took.append(earned)
                     elif got["code"] == "CLAIM_EXPIRED":
-                        self.unclaimed[o.name].remove(earned)
+                        expired.add(earned)
+                self.unclaimed[o.name] = [e for e in self.unclaimed[o.name] if e not in expired]
                 claimable[o.name] = tuple(took)
             if moving:
                 later = r + scenario.MOST_ROUNDS + 1
@@ -285,6 +286,35 @@ class FastWorld:
         if got is not None:
             return {"outcome": "refused", "code": got["code"], "results": {}}
         return {"outcome": "succeeded", "code": None, "results": results}
+
+    def buy_back(self, rounds: list[dict]) -> dict | None:
+        """[buyback]: the seed, a poke and one buy, in the round after the
+        last, as the calculator's buyback case gives them for the record's
+        tickets (record.buyback_steps): run.json's `buyback`, or None."""
+        b = self.s.buyback
+        if b is None:
+            return None
+        twap = int(figures.calculator()[2]["buyback_twap_seconds"])
+        steps = [{"action": a, "chain_round": self.chain_round, "time": t, "refused": None, "bought": None}
+                 for a, t in (("seed", 0), ("poke", 1), ("buy", 1 + twap))]
+        out = {"pool_usdc_micro_usdc": b.pool_usdc_micro_usdc, "pool_lpt_wei": str(b.pool_lpt * scenario.LPT_WEI),
+               "split_millionths": figures.buyback_split(), "held_before_micro_usdc": 0, "steps": [],
+               "held_after_micro_usdc": 0}
+        out["held_before_micro_usdc"] = figures.buyback(record.buyback_steps(rounds, out), self.s.deployment)["held_micro_usdc"]
+        out["steps"] = steps
+        calc = figures.buyback(record.buyback_steps(rounds, out), self.s.deployment)
+        bought = {x["step"]: x for x in calc["bought"]}
+        refused = {x["step"]: x for x in calc["refused"]}
+        for i, x in enumerate(steps, 1):
+            label = f"{x['action']}-{i}"
+            if label in refused:
+                x["refused"] = {"code": refused[label]["code"],
+                                **({"args": [str(a) for a in refused[label]["args"]]} if refused[label].get("args") else {})}
+            elif label in bought:
+                got = bought[label]
+                x["bought"] = {k: int(got[k]) if k.endswith("micro_usdc") else str(got[k]) for k in record.BOUGHT}
+        out["held_after_micro_usdc"] = calc["held_micro_usdc"]
+        return out
 
     def end_round(self) -> RoundRead:
         """The round as the calculator's ledger holds it: its fees by node,

@@ -662,7 +662,7 @@ def headline(f: dict) -> str:
     ]
     b = f["buyback"]
     if b["ran"] and int(b["burned_wei"]):
-        tiles.append((f"{lpt(b['burned_wei'])} LPT burned on the chain",
+        tiles.append((f"{lpt(b['burned_wei'])} LPT burned " + ("in the calculator" if f["way"] == "fast" else "on the chain"),
                       f"against {lpt(t['minted_wei'])} LPT minted: one buy with {usdc(b['usdc_in_micro_usdc'])} of the"
                       f" network's USDC, the test pool seeded at a stand-in price of {b['price']} USDC per LPT"
                       + ("; it does not reconcile with the calculator" if b["check"] else "")))
@@ -732,7 +732,7 @@ def render(f: dict) -> str:
     body.append("<h2>Fees, the network's half and the buyback</h2>")
     body.append(f"<p>The apps' fees settled to the nodes came to {usdc(t['fees'])} USDC. Of them the nodes kept"
                 f" {usdc(t['kept'])} USDC and the network's half, held for buyback, is {usdc(t['network'])} USDC."
-                + (buyback_section(f["buyback"], t) if f["buyback"]["ran"] else
+                + (buyback_section(f["buyback"], t, f["way"]) if f["buyback"]["ran"] else
                    f" <b>No buyback ran in this run</b>: nothing was bought or burned, so against the"
                    f" {lpt(t['minted_wei'])} LPT minted by claims there is no burn to set.</p>"))
     body.append("<h2>Operators</h2>")
@@ -818,8 +818,10 @@ def render(f: dict) -> str:
     return page(title, body, f)
 
 
-def buyback_section(b: dict, t: dict) -> str:
-    """The buy after the drain: what it bought and burned against what was minted, at what stand-in price."""
+def buyback_section(b: dict, t: dict, way: str = "live") -> str:
+    """The buy after the drain: what it bought and burned against what was minted, at what stand-in price.
+    A fast run has no chain: its buy is the calculator's buyback case."""
+    fast = way == "fast"
     split = b["split_millionths"]
     out = (f" After the drain the run seeded the test pool with {usdc(b['pool_usdc_micro_usdc'])} USDC and"
            f" {lpt(b['pool_lpt_wei'])} LPT, <b>{E(b['price'])} USDC per LPT: a stand-in price</b>, named by the file"
@@ -828,7 +830,7 @@ def buyback_section(b: dict, t: dict) -> str:
     if b["held_before_micro_usdc"] != b["network_micro_usdc"]:
         out += " That is not the network's half of the record's fees."
     if int(b["burned_wei"]):
-        out += (f" On the chain, one buy, one TWAP interval later, spent {usdc(b['usdc_in_micro_usdc'])} USDC and bought"
+        out += (f" {'In the calculator' if fast else 'On the chain'}, one buy, one TWAP interval later, spent {usdc(b['usdc_in_micro_usdc'])} USDC and bought"
                 f" {lpt(b['lpt_out_wei'])} LPT, of which <b>{lpt(b['burned_wei'])} LPT was burned</b>"
                 f" (the burn share is {pct(split['burn'])}, the treasury's {pct(split['treasury'])}, the validators'"
                 f" {pct(split['validator'])}), against <b>{lpt(t['minted_wei'])} LPT minted</b> by claims"
@@ -848,6 +850,9 @@ def buyback_section(b: dict, t: dict) -> str:
         out += (f'<p class="bad">The buy above is what the chain showed, and it <b>does not reconcile</b> with the'
                 f" calculator's buyback case for the record's tickets and the chain's steps ({E(b['check']['code'])}):"
                 f" {E(b['check']['detail'])}.</p>")
+    elif fast:
+        out += ('<p class="note">The figures above are the calculator\'s buyback case for every ticket the record'
+                " settled, then the seed, a poke and the buy in the round after the last: a fast run has no chain.</p>")
     else:
         out += ('<p class="note">The figures above are the chain\'s: the Bought event and the Broker\'s balance. They'
                 " are the calculator's buyback case for every ticket the record settled and the chain's steps at"

@@ -513,7 +513,7 @@ def buyback_steps(rounds: list[dict], buyback: dict) -> list[dict]:
 
 
 def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict]) -> tuple[str, str] | None:
-    """A live run's buy against the file, the deployment and the calculator:
+    """A run's buy against the file, the deployment and the calculator:
     the outcome code and what differs, or None. The file's [buyback] must have
     run with its seed, as a seed, a poke and a buy that was bought or refused
     (else INCOMPLETE); the split recorded must be the deployment's, and each
@@ -522,7 +522,7 @@ def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict]) -> tupl
     CALCULATOR_DIFFERS)."""
     b = run.get("buyback")
     if b is None:
-        return (INCOMPLETE, "the file has [buyback] and no buy ran") if s.buyback and run["way"] == "live" else None
+        return (INCOMPLETE, "the file has [buyback] and no buy ran") if s.buyback else None
     if s.buyback is None or (b["pool_usdc_micro_usdc"], b["pool_lpt_wei"]) != (
             s.buyback.pool_usdc_micro_usdc, str(s.buyback.pool_lpt * scenario.LPT_WEI)):
         return INCOMPLETE, f"run.json's buyback pool is not the file's [buyback], {s.buyback}"

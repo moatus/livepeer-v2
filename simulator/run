@@ -106,6 +106,7 @@ def fast(path: Path, s: scenario.Scenario) -> int:
         r = 1  # from here an early stop names the round it stopped in
         play.play(s, world, rec, say)
         r = 2
+        run["buyback"] = world.buy_back(rec.rounds)
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
     except KeyboardInterrupt:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), "the run was stopped")
