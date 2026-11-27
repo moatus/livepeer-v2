@@ -482,11 +482,10 @@ whose body says `"fail": true` with HTTP 500 and `{"error": "failed by the
 simulator after the node received the payment"}`. The pinned node calls
 the runner only after it has received and charged the payment
 (`proxyPaidSingleShot`), and passes that answer through. Its ticket settles
-as any other's. Booking does not yet take that answer as evidence of
-receipt: it is not one of "Booking"'s answers from after receipt, so the
-job is recorded `payment_unresolved` and books 0, and a live run with such
-a node ends `SETTLED_OVER_BOOKED`. Without a chain, its tickets are
-redeemed, it books its price and it is refused `runner_error`. `run.json`
+as any other's. Booking takes that answer, exactly, as evidence of
+receipt ("Booking"), so the job is refused `runner_error` and books its
+price. Without a chain, its tickets are redeemed, it books its price and
+it is refused `runner_error`. `run.json`
 lists each such node among the stand-ins.
 
 **Acts on stake and rewards.** A line of `acts.jsonl` for a delegator's or
@@ -601,7 +600,12 @@ failed after the node took its payment, books its price. Live, a job books
 its price only on evidence that the node received the payment: it
 succeeded with a payment signed (`payment_sent`), or it failed with the
 node's own answer from after it received the payment, the 404 `{"error":
-"session ended during payment"}`. The pinned node (its
+"session ended during payment"}`, or the simulator's own launcher's
+failure of a job (`../hello.py`, "A node that serves badly"), HTTP 500 with
+`{"error": "failed by the simulator after the node received the payment"}`,
+which only that launcher gives and which the node relays only after it
+charged the payment, since it calls the runner only then
+(`proxyPaidSingleShot`). The pinned node (its
 `orchestrator/payment.go`, `proxyPaidSingleShot` and `paidReceipt`, and
 `http.go`) gives its answers as `{"error": <text>}`, and these, with a
 payment signed, book 0, because it gives them before it receives the

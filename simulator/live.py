@@ -268,7 +268,10 @@ BEFORE_RECEIPT = frozenset({(503, e) for e in CAPACITY_REFUSALS} | {
     (404, "payment challenge not found"), (403, "invalid payment")})
 # After payment.Receive took it: the session's start. (Its 402s, before and
 # after, Builder Core reads as a new challenge, so they do not reach here.)
-AFTER_RECEIPT = frozenset({(404, "session ended during payment")})
+# And the simulator's own launcher's failure of a job (hello.py): the node
+# calls the runner only after payment.Charge, and only that launcher gives it.
+LAUNCHER_FAILED = (500, "failed by the simulator after the node received the payment")
+AFTER_RECEIPT = frozenset({(404, "session ended during payment"), LAUNCHER_FAILED})
 # A signed attempt whose failure settles neither way: it books 0 (formats/README.md, "Booking").
 UNRESOLVED = "payment_unresolved"
 

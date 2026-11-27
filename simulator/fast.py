@@ -83,8 +83,8 @@ CARRIED = ("transfer", "claim", "withdraw-parts", *VALIDATOR_ACTS)
 # A node's acts on its terms and offers the fast world carries: the first two as ledger steps.
 OPERATED = ("set-cut", "set-fee-share", "offer", "withdraw-offer")
 # Builder Core's failure kind for a job the node took payment for and whose
-# runner then failed. A live run records it payment_unresolved, booking 0, until
-# booking takes the launcher's answer as evidence (formats/README.md, "A node that serves badly").
+# runner then failed, as a live run records it from the launcher's answer
+# (formats/README.md, "A node that serves badly").
 RUNNER_FAILED = "runner_error"
 
 

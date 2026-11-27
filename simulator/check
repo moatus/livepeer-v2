@@ -397,10 +397,19 @@ def check_at_once(_: scenario.Scenario) -> None:
               True, ("refused", 250000)),
              ("a runner error, the node's receipt not shown", failed("runner_error", 500, "boom"), True,
               (live.UNRESOLVED, 0)),
+             ("the launcher's own failure, after the node charged the payment",
+              failed("runner_error", 500, json.dumps({"error": live.LAUNCHER_FAILED[1]})), True, ("runner_error", 250000)),
+             ("another runner error in the node's form", failed("runner_error", 500, '{"error":"internal"}'), True,
+              (live.UNRESOLVED, 0)),
+             ("the launcher's text with another status", failed("runner_error", 502, json.dumps({"error": live.LAUNCHER_FAILED[1]})),
+              True, (live.UNRESOLVED, 0)),
              ("no answer after a payment was signed", failed("timeout", None, None), True, (live.UNRESOLVED, 0)),
              ("the node's lost challenge, nothing signed",
               failed("runner_rejected", 403, '{"error":"payment challenge not found"}'), False, ("runner_rejected", 0)),
              ("Builder Core's own no_capacity, nothing signed", failed("no_capacity", None, None), False, ("no_capacity", 0)))
+    hello = (HERE / "hello.py").read_text()
+    expect("the launcher answers its failure as booking reads it",
+           (f'FAILED = "{live.LAUNCHER_FAILED[1]}"' in hello, f"status={live.LAUNCHER_FAILED[0]}" in hello), (True, True))
     for what, job, paid, want in cases:
         got = live.outcome_of(dataclasses.make_dataclass("J", ["state", "failure", "attempts"])(
             job["state"], job["failure"], attempt(paid)), 250000)
