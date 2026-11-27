@@ -1,0 +1,108 @@
+{
+ "name": "first-loop",
+ "way": "live",
+ "seed": 7,
+ "rounds": 10,
+ "first_chain_round": 2,
+ "started_utc": "2026-11-27T06:00:00Z",
+ "pins": {
+  "lp2_core": "fc7c20ecdfb374afb2e3e83dffdc7f108642368b",
+  "node": "f45d83fd68f73d195dffe8b45f6cac296d023c49",
+  "discovery": "f45d83fd68f73d195dffe8b45f6cac296d023c49",
+  "builder_core": "d67836bacd3b24ee7930a4aa1525220eb3070162",
+  "gateway_sdk": "2017a80c740af5fcb0fef4ee84659af9b07fb90c",
+  "runner_examples": "a526b4332ab6e89e9c60f95e20045130a7f301ba"
+ },
+ "rulebook": "october-main-text-v8",
+ "deployment": "full-local",
+ "orchestrators": {
+  "atlas": {
+   "face_micro_usdc": 250000,
+   "advertised_micro_usdc": {
+    "caption": 249999,
+    "upscale": 999999
+   }
+  },
+  "borealis": {
+   "face_micro_usdc": 300000,
+   "advertised_micro_usdc": {
+    "caption": 299999,
+    "dub": 599999
+   }
+  }
+ },
+ "strategies": {
+  "studio": "lowest_price",
+  "clipper": "lowest_price",
+  "newsroom": "lowest_price",
+  "holder-01": "hold",
+  "holder-02": "hold",
+  "holder-03": "hold",
+  "holder-04": "hold",
+  "holder-05": "hold",
+  "holder-06": "hold",
+  "holder-07": "hold",
+  "holder-08": "hold",
+  "holder-09": "hold",
+  "holder-10": "hold"
+ },
+ "stand_ins": [
+  "Local chain",
+  "MockUSDC",
+  "Every ticket wins",
+  "An earmark of one ticket face for each node, beside the budget",
+  "The hello-world runner example serves every capability",
+  "cost_micro_usdc, the file's assumed cost of a job"
+ ],
+ "changed_parameters": [],
+ "accounts": {
+  "atlas": "0x0000000000000000000000000000000000000001",
+  "borealis": "0x0000000000000000000000000000000000000002",
+  "studio": "0x0000000000000000000000000000000000000003",
+  "clipper": "0x0000000000000000000000000000000000000004",
+  "newsroom": "0x0000000000000000000000000000000000000005",
+  "holder-01": "0x0000000000000000000000000000000000000006",
+  "holder-02": "0x0000000000000000000000000000000000000007",
+  "holder-03": "0x0000000000000000000000000000000000000008",
+  "holder-04": "0x0000000000000000000000000000000000000009",
+  "holder-05": "0x000000000000000000000000000000000000000a",
+  "holder-06": "0x000000000000000000000000000000000000000b",
+  "holder-07": "0x000000000000000000000000000000000000000c",
+  "holder-08": "0x000000000000000000000000000000000000000d",
+  "holder-09": "0x000000000000000000000000000000000000000e",
+  "holder-10": "0x000000000000000000000000000000000000000f"
+ },
+ "explorer": {
+  "block": 1312,
+  "chain_block": 1312,
+  "names": {
+   "atlas": "atlas",
+   "borealis": "borealis",
+   "studio": "studio",
+   "clipper": "clipper",
+   "newsroom": "newsroom"
+  },
+  "rounds": {
+   "3": {
+    "fees_micro_usdc": {
+     "atlas": 2500000,
+     "borealis": 1200000
+    },
+    "stake_wei": {
+     "atlas": "1000000000000000000000",
+     "borealis": "2500000000000000000000"
+    },
+    "eligible_wei": {
+     "atlas": "268128557145868529325",
+     "borealis": "304362145949364276531"
+    },
+    "capped_wei": "365959246915307046783"
+   }
+  }
+ },
+ "outcome": {
+  "code": "RECONCILED",
+  "round": null,
+  "detail": ""
+ }
+}
