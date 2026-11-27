@@ -13,7 +13,7 @@ from pathlib import Path
 
 import figures
 import scenario
-from world import STAKE_ACTS, RoundRead, StakeAct
+from world import ACTS, RoundRead, StakeAct
 
 RECONCILED = "RECONCILED"
 SETTLED_OVER_BOOKED = "SETTLED_OVER_BOOKED"
@@ -36,6 +36,8 @@ ROUND = ("round", "chain_round", "fees_micro_usdc", "stake_wei", "capped_wei", "
          "carried_micro_usdc")
 NODE = ("fees", "kept", "stake_wei", "eligible_wei", "cost", "fee_share_millionths", "stake_share_millionths",
         "minted_wei", "tickets_micro_usdc")
+# A node's offers in force at the round's end and its switches in the round; a record from before them has neither.
+NODE_WITH_OFFERS = NODE + ("offers", "switches")
 APP = ("booked", "settled", "unserved")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
@@ -94,11 +96,11 @@ def job_line(round_: int, act, outcome: str, code: str | None, booked: int) -> d
 
 
 def stake_line(round_: int, act: StakeAct, outcome: str, code: str | None, results: dict | None = None) -> dict:
-    """An act on stake or rewards: its arguments by STAKE_ACTS' names (wei as
-    decimal strings), its outcome, the door's code when refused, and what
-    RESULTS names when it succeeded."""
+    """An act on stake, rewards, a node's terms or its offers: its arguments
+    by ACTS' names (wei as decimal strings), its outcome, the door's code when
+    refused, and what RESULTS names when it succeeded."""
     line = {"round": round_, "who": act.who, "act": act.act}
-    for key in STAKE_ACTS[act.act]:
+    for key in ACTS[act.act]:
         value = act.args[key]
         line[key] = str(value) if key.endswith("_wei") else value
     line["outcome"] = outcome
@@ -156,6 +158,8 @@ def stand_ins(s: scenario.Scenario) -> list[str]:
     """Each changed parameter, and the test pool's seed, as run.json lists them among the stand-ins."""
     rulebook = scenario.rulebook_parameters() if s.deployment else {}
     out = [f"{k} {v}, not the rulebook's {rulebook[k]} ([deployment])" for k, v in s.deployment.items()]
+    if any(o.switch_cost_micro_usdc for o in s.orchestrators):
+        out.append("switch_cost_micro_usdc, the file's assumed cost of serving another capability")
     if s.buyback:
         b = s.buyback
         out.append(f"The test pool seeded with {b.pool_usdc_micro_usdc:,} micro-USDC and {b.pool_lpt:,} LPT,"
@@ -213,9 +217,41 @@ def jobs_of(acts: list[dict]) -> list[dict]:
     return [a for a in acts if a["act"] == "job"]
 
 
+def switches(acts: list[dict], node: str) -> list[dict]:
+    """A node's switches among a round's acts: each capability it withdrew
+    and did not offer again in the round, paired in the record's order with
+    each capability it offered that it did not withdraw in the round. An
+    offer and a withdrawal of the same capability is a change of price; an
+    offer alone adds a capability, and a withdrawal alone drops one."""
+    done = [a for a in acts if a["who"] == node and a["outcome"] == "succeeded" and a["act"] in ("offer", "withdraw-offer")]
+    gone = [a["capability"] for a in done if a["act"] == "withdraw-offer"]
+    came = [a["capability"] for a in done if a["act"] == "offer"]
+    return [{"from": f, "to": to} for f, to in zip([c for c in gone if c not in came], [c for c in came if c not in gone])]
+
+
+def offers_in_force(s: scenario.Scenario, acts: list[dict], round_: int) -> dict[str, dict[str, dict]]:
+    """Each node's offers at the end of the file's round, as the acts give
+    them: the file's offers from the round it enters, with every offer and
+    withdraw-offer that succeeded applied in the record's order. None before
+    a node enters."""
+    out = {o.name: {x.capability: {"price_micro_usdc": x.price_micro_usdc, "capacity": x.capacity} for x in o.offers}
+           for o in s.orchestrators if o.enter_round <= round_}
+    for a in acts:
+        if a["round"] > round_ or a["outcome"] != "succeeded" or a["act"] not in ("offer", "withdraw-offer"):
+            continue
+        mine = out.setdefault(a["who"], {})
+        if a["act"] == "offer":
+            mine[a["capability"]] = {"price_micro_usdc": a["price_micro_usdc"], "capacity": a["capacity"]}
+        else:
+            mine.pop(a["capability"], None)
+    return {n: dict(sorted(v.items(), key=lambda kv: kv[0].encode())) for n, v in out.items()}
+
+
 def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[dict], carried: int) -> dict:
     """A round's line of rounds.jsonl: what was read of its chain round, the
-    calculator's figures for those fees and stakes, and the round's acts."""
+    calculator's figures for those fees and stakes, and the round's acts.
+    `cost` is the jobs served at the file's cost of a job, and each switch
+    at the node's switch_cost_micro_usdc."""
     calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei, s.in_force(round_),
                                  read.tickets_micro_usdc)
     mine = [a for a in jobs_of(acts) if a["round"] == round_]
@@ -223,16 +259,21 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
     orchestrators = {}
     for o in s.orchestrators:
         served = [a for a in mine if a["to"] == o.name and a["outcome"] == "succeeded"]
-        costs = {x.capability: x.cost_micro_usdc for x in o.offers}
+        costs = {x.capability: x.cost_micro_usdc for x in o.offers + o.may_offer}
+        moved = switches([a for a in acts if a["round"] == round_], o.name)
         orchestrators[o.name] = {"fees": read.fees_micro_usdc.get(o.name, 0), "kept": calc["nodes"][o.name]["kept"],
                                  "stake_wei": str(read.stake_wei[o.name]),
                                  "eligible_wei": calc["nodes"][o.name]["eligible_wei"],
-                                 "cost": sum(costs[a["capability"]] for a in served),
+                                 "cost": sum(costs[a["capability"]] for a in served) + len(moved) * o.switch_cost_micro_usdc,
                                  "fee_share_millionths": share(read.fees_micro_usdc.get(o.name, 0), total_fees),
                                  "stake_share_millionths": share(read.stake_wei[o.name], total_stake),
                                  "minted_wei": str(read.minted_wei.get(o.name, 0)),
                                  "tickets_micro_usdc": {str(g): c for g, c in
                                                         sorted(read.tickets_micro_usdc.get(o.name, {}).items())}}
+        if read.offers is not None:
+            orchestrators[o.name]["offers"] = {c: {"price_micro_usdc": p, "capacity": k} for c, (p, k) in
+                                               sorted(read.offers.get(o.name, {}).items(), key=lambda kv: kv[0].encode())}
+            orchestrators[o.name]["switches"] = moved
     apps = {}
     for app in s.apps:
         booked = {}
@@ -273,13 +314,16 @@ def check_act(line: dict) -> None:
                 keys(f"a {act} line", line, ("round", "who", "act", *sends, *WHERE, "outcome", *received))
                 return
         raise RecordError(f"a {act} line sends {line!r}")
-    if act not in STAKE_ACTS:
+    if act not in ACTS:
         raise RecordError(f"an act line's act: {act!r}")
     tail = ("code",) if line["outcome"] != "succeeded" else RESULTS.get(act, ())
-    keys(f"a {act} line", line, ("round", "who", "act", *STAKE_ACTS[act], "outcome", *tail))
-    for key in (*STAKE_ACTS[act], *tail):
+    keys(f"a {act} line", line, ("round", "who", "act", *ACTS[act], "outcome", *tail))
+    for key in (*ACTS[act], *tail):
         value = line[key]
-        if key.endswith("_wei"):
+        if key.endswith(("_millionths", "_micro_usdc")) or key == "capacity":
+            good = isinstance(value, int) and not isinstance(value, bool) and value >= (1 if key != "cut_millionths"
+                                                                                        and key != "kept_millionths" else 0)
+        elif key.endswith("_wei"):
             good = isinstance(value, str) and value.isdigit()
         elif key == "earned_round":
             good = isinstance(value, int) and not isinstance(value, bool) and value > 0
@@ -299,7 +343,7 @@ def check_round(line: dict) -> None:
         if line["market"]["buy"] is not None:
             keys(f"round {line['round']} market buy", line["market"]["buy"], MARKET_BUY)
     for name, node in line["orchestrators"].items():
-        keys(f"round {line['round']} node {name}", node, NODE)
+        keys(f"round {line['round']} node {name}", node, NODE_WITH_OFFERS if "offers" in node else NODE)
         tickets = node["tickets_micro_usdc"]
         if not isinstance(tickets, dict) or not all(isinstance(g, str) and g.isdigit() and int(g) > 0 and isinstance(c, int)
                                                     and not isinstance(c, bool) and c > 0 for g, c in tickets.items()):
@@ -383,7 +427,9 @@ def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bo
                          {o.name: int(nodes.get(o.name, {}).get("stake_wei", 0)) for o in s.orchestrators},
                          {a: dict(app["settled"]) for a, app in line["apps"].items()},
                          minted_wei={n: int(o.get("minted_wei", 0)) for n, o in nodes.items()},
-                         tickets_micro_usdc={n: tickets_of(o) for n, o in nodes.items()}, market=line.get("market"))
+                         tickets_micro_usdc={n: tickets_of(o) for n, o in nodes.items()}, market=line.get("market"),
+                         offers={n: {c: (x["price_micro_usdc"], x["capacity"]) for c, x in o["offers"].items()}
+                                 for n, o in nodes.items()} if all("offers" in o for o in nodes.values()) else None)
         want = round_line(s, r, read, by_round.get(r, []), booked - settled)
         want["capped_wei"] = line["capped_wei"]
         for n, o in want["orchestrators"].items():
@@ -537,6 +583,14 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
         if not earned + delay <= at <= earned + delay + CLAIM_WINDOW:
             return (f"{a['who']}'s claim of chain round {earned} succeeded in chain round {at}, outside its claim"
                     f" window, rounds {earned + delay} to {earned + delay + CLAIM_WINDOW}")
+    for line in rounds:
+        if not all("offers" in o for o in line["orchestrators"].values()):
+            continue
+        want = offers_in_force(s, acts, line["round"])
+        got = {n: o["offers"] for n, o in line["orchestrators"].items() if o["offers"] or n in want}
+        if got != want:
+            return (f"round {line['round']}: the offers in force are {got}, the file's with the offers and withdrawals"
+                    f" that succeeded {want}")
     timed = [c for c in run["changed_parameters"] if "announced_chain_round" in c]
     if timed != calendar_parameters(s, run["first_chain_round"] or 0):
         return f"run.json's announced changes {timed} are not the file's [[announcements]] from its round 1"
@@ -590,12 +644,18 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
         shown = run["explorer"]["rounds"].get(str(line["chain_round"]))
         if shown is None:
             return outcome(INCOMPLETE, r, f"the explorer showed nothing for chain round {line['chain_round']}")
+        # A node that enters later is not registered before its round, and the explorer does not list it.
+        entered = {o.name for o in s.orchestrators if o.enter_round <= r}
         for n, o in line["orchestrators"].items():
+            if n not in entered:
+                continue
             for figure, field in (("fees", "fees_micro_usdc"), ("stake_wei", "stake_wei"), ("eligible_wei", "eligible_wei")):
                 if shown[field].get(n) != o[figure]:
                     return outcome(CALCULATOR_DIFFERS, r, f"the explorer's {field} for {n} in chain round"
                                                           f" {line['chain_round']} is {shown[field].get(n)}, the record's {o[figure]}")
         for n, o in line["orchestrators"].items():
+            if n not in entered:
+                continue
             for figure, field in (("fee_share_millionths", "fee_share_ppm"), ("stake_share_millionths", "stake_share_ppm")):
                 if shown[field].get(n) != o[figure]:
                     return outcome(CALCULATOR_DIFFERS, r, f"the explorer's {field} for {n} in chain round"

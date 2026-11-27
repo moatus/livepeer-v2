@@ -176,7 +176,130 @@ def claim_due(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
             for n in view.nodes[o.name].claimable_rounds]
 
 
-ORCHESTRATOR_STRATEGIES = {"hold": hold, "claim_due": claim_due}
+def offer_acts(o: scenario.Orchestrator, capability: str, price: int, capacity: int) -> list[StakeAct]:
+    return [StakeAct(o.name, "offer", {"capability": capability, "price_micro_usdc": price, "capacity": capacity})]
+
+
+def withdraw(o: scenario.Orchestrator, capability: str) -> list[StakeAct]:
+    return [StakeAct(o.name, "withdraw-offer", {"capability": capability})]
+
+
+def own_rounds(view: View) -> list[dict]:
+    """An operator's own record, from `me`: one entry per file round since it
+    entered, oldest first, the current round's jobs last (operators act after
+    the apps): its jobs served and booked by capability, its cost and switches."""
+    return view.me.get("own_by_round", [])
+
+
+def undercut(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """Moves each price it offers by one face of its node toward where it
+    earns more, deciding from the other nodes' offers and its own jobs of the
+    round: for each capability it offers, in byte order, when it served none
+    of the capability's jobs this round and another node offers it at or
+    below its price, it lowers its price by one face, while the price stays
+    above its cost of a job; when it served some and every other node offering
+    the capability asks more than its price and one face, it raises its price
+    by one face. A change is a withdraw-offer and an offer, at the same
+    capacity. It also claims as claim_due does."""
+    acts = claim_due(o, view, draw)
+    me, mine = view.nodes[o.name], own_rounds(view)
+    served = mine[-1]["served"] if mine else {}
+    face = o.face_micro_usdc
+    for capability in by_name(me.offers):
+        offer, terms = me.offers[capability], o.terms(capability)
+        rivals = [v.offers[capability].price_micro_usdc for n, v in view.nodes.items()
+                  if n != o.name and capability in v.offers]
+        price = offer.price_micro_usdc
+        least = (terms.cost_micro_usdc // face + 1) * face  # the fewest whole faces above its cost
+        if not served.get(capability) and rivals and min(rivals) <= price and price - face >= least:
+            new = price - face
+        elif served.get(capability) and rivals and min(rivals) > price + face and price + face <= scenario.MAX_FACES * face:
+            new = price + face
+        else:
+            continue
+        acts += withdraw(o, capability) + offer_acts(o, capability, new, offer.capacity)
+    return acts
+
+
+def switch_capability(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """Serves another capability when it pays better. It serves one at a
+    time, c, the first it offers in byte order. A capability x of its terms
+    (offers and may_offer) pays better in an ended round when some other node
+    whose offers are x alone settled more fees in that round than this node
+    did, by more than its switch_cost_micro_usdc. When one has paid better in
+    each of the last patience_rounds ended rounds, and it has served c for at
+    least that many of its own rounds since it entered or last switched, it
+    switches: withdraw-offer c and offer x at its terms. Of several, the one
+    whose best such node settled most in the last ended round, of equal fees
+    the name first in byte order. It also claims as claim_due does."""
+    acts = claim_due(o, view, draw)
+    me, mine, k = view.nodes[o.name], own_rounds(view), o.patience_rounds
+    if not me.offers or len(me.fees_by_round_micro_usdc) < k or len(mine) - 1 < k or any(x["switches"] for x in mine[-1 - k:-1]):
+        return acts
+    c = by_name(me.offers)[0]
+    best = {}
+    for x in o.offers + o.may_offer:
+        if x.capability == c:
+            continue
+        alone = [v for n, v in view.nodes.items() if n != o.name and set(v.offers) == {x.capability}]
+        pays = [max((v.fees_by_round_micro_usdc[j] for v in alone), default=None) for j in range(-k, 0)]
+        if all(p is not None and p > me.fees_by_round_micro_usdc[j] + o.switch_cost_micro_usdc
+               for p, j in zip(pays, range(-k, 0))):
+            best[x.capability] = (x, pays[-1])
+    if not best:
+        return acts
+    to = min(best, key=lambda n: (-best[n][1], n.encode()))
+    terms = best[to][0]
+    return acts + withdraw(o, c) + offer_acts(o, to, terms.price_micro_usdc, terms.capacity)
+
+
+def draw_stake(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """Changes its reward cut and fee share to draw stake where stake would
+    earn it more (R-08, R-24). With f its fees last ended round over all
+    nodes' and s its stake now over all nodes' (nothing when either total is
+    0): when f > s its reward is capped by its stake, so it gives its holders
+    more, lowering its fee share and its reward cut each by step_millionths,
+    not below 0; when f < s more stake earns it nothing, so it keeps more,
+    raising its reward cut by step_millionths, to at most 10^6. Each is set
+    only when it changes. It also claims as claim_due does."""
+    acts = claim_due(o, view, draw)
+    me, step = view.nodes[o.name], o.step_millionths
+    fees = sum(v.fees_last_round_micro_usdc for v in view.nodes.values())
+    stake = sum(v.stake_wei for v in view.nodes.values())
+    if not fees or not stake:
+        return acts
+    f, s = me.fees_last_round_micro_usdc * stake, me.stake_wei * fees
+    if f > s:
+        if me.fee_share_millionths:
+            acts.append(StakeAct(o.name, "set-fee-share", {"node": o.name,
+                                                           "kept_millionths": max(0, me.fee_share_millionths - step)}))
+        if me.cut_millionths:
+            acts.append(StakeAct(o.name, "set-cut", {"node": o.name, "cut_millionths": max(0, me.cut_millionths - step)}))
+    elif f < s and me.cut_millionths < scenario.MILLION:
+        acts.append(StakeAct(o.name, "set-cut", {"node": o.name,
+                                                 "cut_millionths": min(scenario.MILLION, me.cut_millionths + step)}))
+    return acts
+
+
+def leave_when_unpaid(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """Leaves when the work does not pay: when in each of its last
+    unpaid_rounds own rounds, the current one included, what the apps booked
+    to it came to less than least_fees_micro_usdc, it withdraws every offer
+    it has, in byte order. The registry has no way out, so a node that has
+    left stays registered, with its stake, and offers nothing. It also claims
+    as claim_due does."""
+    acts = claim_due(o, view, draw)
+    me, mine, k = view.nodes[o.name], own_rounds(view), o.unpaid_rounds
+    if me.offers and len(mine) >= k and all(sum(x["booked_micro_usdc"].values()) < o.least_fees_micro_usdc
+                                            for x in mine[-k:]):
+        for capability in by_name(me.offers):
+            acts += withdraw(o, capability)
+    return acts
+
+
+ORCHESTRATOR_STRATEGIES = {"hold": hold, "claim_due": claim_due, "undercut": undercut,
+                           "switch_capability": switch_capability, "draw_stake": draw_stake,
+                           "leave_when_unpaid": leave_when_unpaid}
 
 
 def delegate(delegator: scenario.Delegator, view: View, draw) -> list:

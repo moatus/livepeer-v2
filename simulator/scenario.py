@@ -31,7 +31,9 @@ ONE_AFTER_ANOTHER, AT_ONCE = "one_after_another", "at_once"  # an app's `send`
 STAY = "stay_with_last"  # the route whose option, first_route, names another route
 DEPLOYMENT = "full-local.json"  # the deployment a live run pins, in deployments/: its signers' price limit binds every offer
 # Each strategy's options: keys of its entry that no other strategy takes, each required.
-OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",)}
+OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",),
+           "switch_capability": ("patience_rounds",), "draw_stake": ("step_millionths",),
+           "leave_when_unpaid": ("unpaid_rounds", "least_fees_micro_usdc")}
 
 # [deployment]: the parameters a scenario may change, by their shared-examples
 # names, with R-25's group and range for each. A changed value comes into force
@@ -78,8 +80,20 @@ class Orchestrator:
     name: str
     self_stake_lpt: int
     face_micro_usdc: int
-    offers: tuple[Offer, ...]
+    offers: tuple[Offer, ...]  # what it offers once it has entered
     strategy: str = "hold"
+    # Offers it does not make when it enters and its strategy may make later.
+    may_offer: tuple[Offer, ...] = ()
+    enter_round: int = 1  # the file's round its node starts, registers, bonds and offers in
+    switch_cost_micro_usdc: int = 0  # the operator's assumed cost of serving another capability
+    patience_rounds: int = 0  # switch_capability's option
+    step_millionths: int = 0  # draw_stake's option
+    unpaid_rounds: int = 0  # leave_when_unpaid's options
+    least_fees_micro_usdc: int = 0
+
+    def terms(self, capability: str) -> Offer | None:
+        """Its terms for a capability: of its offers, else of may_offer."""
+        return next((x for x in self.offers + self.may_offer if x.capability == capability), None)
 
 
 @dataclass(frozen=True)
@@ -234,7 +248,9 @@ TOP = {"name": str, "seed": int, "rounds": int, "capabilities": dict,
 TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
 CAPABILITY = {"runner": str, "hold_ms": int}
 # An orchestrator's or app's `count` is read by members(), before its entry.
-ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int, "strategy": str}
+ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int, "strategy": str,
+                "may_offer": list, "enter_round": int, "switch_cost_micro_usdc": int, "patience_rounds": int,
+                "step_millionths": int, "unpaid_rounds": int, "least_fees_micro_usdc": int}
 OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micro_usdc": int}
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
        "demand_from": list, "send": str, "first_route": str}
@@ -258,10 +274,12 @@ UINT112 = 2**112 - 1  # the pool's reserves are v2's 112-bit numbers
 DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str, "chance_millionths": int,
              "fee_rounds": int}
 OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from", "strategy", "chance_millionths",
-            "fee_rounds", "hold_ms", "send", "first_route", "buys"}
+            "fee_rounds", "hold_ms", "send", "first_route", "buys", "may_offer", "enter_round",
+            "switch_cost_micro_usdc", "patience_rounds", "step_millionths", "unpaid_rounds", "least_fees_micro_usdc"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
 POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds", "pool_usdc_micro_usdc", "pool_lpt",
-            "usdc_in_micro_usdc", "lpt_in", "add_usdc_micro_usdc", "add_lpt"}
+            "usdc_in_micro_usdc", "lpt_in", "add_usdc_micro_usdc", "add_lpt", "enter_round", "patience_rounds",
+            "step_millionths", "unpaid_rounds"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -303,28 +321,36 @@ def parse(text: str) -> Scenario:
         entry(raw, ORCHESTRATOR, raw.get("name"), required=("name", "self_stake_lpt", "offers"))
         name = claim(raw["name"])
         offers = []
-        for item in raw["offers"]:
-            if not isinstance(item, dict):
-                raise ScenarioError(SCENARIO_UNREADABLE, name, "an offer is a table")
-            entry(item, OFFER, name)
-            known(item["capability"], capabilities, name, "capability")
-            if any(o["capability"] == item["capability"] for o in offers):
-                raise ScenarioError(DUPLICATE_NAME, name, f"two offers for {item['capability']}")
-            offers.append(item)
-        if not offers:
+        for key in ("offers", "may_offer"):
+            for item in raw.get(key, []):
+                if not isinstance(item, dict):
+                    raise ScenarioError(SCENARIO_UNREADABLE, name, f"each of {key} is a table")
+                entry(item, OFFER, name)
+                known(item["capability"], capabilities, name, "capability")
+                if any(o["capability"] == item["capability"] for o, _ in offers):
+                    raise ScenarioError(DUPLICATE_NAME, name, f"two offers for {item['capability']}")
+                offers.append((item, key))
+        if not raw["offers"]:
             raise ScenarioError(SCENARIO_UNREADABLE, name, "a node offers at least one capability")
-        face = raw.get("ticket_face_micro_usdc", min(o["price_micro_usdc"] for o in offers))
-        checked = []
-        for o in offers:
-            faces, rest = divmod(o["price_micro_usdc"], face) if face else (0, 0)
-            if rest or not 1 <= faces <= MAX_FACES:
-                raise ScenarioError(PRICE_NOT_ON_FACE, name, f"{o['capability']} at {o['price_micro_usdc']} is not"
-                                    f" 1 to {MAX_FACES} whole faces of {face}")
-            checked.append(Offer(o["capability"], o["price_micro_usdc"], o["capacity"], o["cost_micro_usdc"], faces))
-            within_ceiling(name, checked[-1])
+        face = raw.get("ticket_face_micro_usdc", min(o["price_micro_usdc"] for o, key in offers if key == "offers"))
+        checked = {"offers": [], "may_offer": []}
+        for o, key in offers:
+            checked[key].append(Offer(o["capability"], o["price_micro_usdc"], o["capacity"], o["cost_micro_usdc"],
+                                      on_face(o["price_micro_usdc"], face, name, o["capability"])))
+            within_ceiling(name, checked[key][-1])
         strategy = raw.get("strategy", "hold")
         known(strategy, strategies.ORCHESTRATOR_STRATEGIES, name, "orchestrator strategy")
-        orchestrators.append(Orchestrator(name, raw["self_stake_lpt"], face, tuple(checked), strategy))
+        options(raw, strategy)
+        if not raw.get("enter_round", 1) <= top["rounds"]:
+            raise ScenarioError(SCENARIO_UNREADABLE, name, f"enter_round is 1 to {top['rounds']}")
+        orchestrators.append(Orchestrator(name, raw["self_stake_lpt"], face, tuple(checked["offers"]), strategy,
+                                          tuple(checked["may_offer"]), raw.get("enter_round", 1),
+                                          raw.get("switch_cost_micro_usdc", 0), raw.get("patience_rounds", 0),
+                                          raw.get("step_millionths", 0), raw.get("unpaid_rounds", 0),
+                                          raw.get("least_fees_micro_usdc", 0)))
+        if orchestrators[-1].enter_round > 1 and not orchestrators[-1].self_stake_lpt:
+            raise ScenarioError(SCENARIO_UNREADABLE, name, "a node that enters later bonds its own stake: self_stake_lpt"
+                                " is at least one")
 
     apps = []
     for raw in members(table_list(top, "apps"), claim, {}):
@@ -357,11 +383,18 @@ def parse(text: str) -> Scenario:
                         raw.get("first_route")))
 
     nodes = [o.name for o in orchestrators]
+    if apps and not any(o.enter_round == 1 for o in orchestrators):
+        raise ScenarioError(SCENARIO_UNREADABLE, "the file", "apps fund their deposit toward a node there from the start:"
+                            " at least one orchestrator enters in round 1")
     delegators = []
     for raw in table_list(top, "delegators"):
         entry(raw, DELEGATOR, raw.get("name"), required=("name", "lpt", "strategy", "start_on"))
         known(raw["strategy"], strategies.STRATEGIES, raw["name"], "strategy")
         known(raw["start_on"], [*nodes, *counted], raw["name"], "node")
+        for on_node in counted.get(raw["start_on"], [raw["start_on"]]):
+            if next(o for o in orchestrators if o.name == on_node).enter_round > 1:
+                raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{on_node} enters later: a starting bond is"
+                                    " on a node there from the start")
         options(raw, raw["strategy"])
         count = raw.get("count")
         valid(raw["name"])
@@ -575,6 +608,14 @@ def buyback(raw: dict) -> Buyback:
     return Buyback(raw["pool_usdc_micro_usdc"], raw["pool_lpt"], buys)
 
 
+def on_face(price: int, face: int, name: str, capability: str) -> int:
+    """k, when a price is k whole faces of the node's, 1 to MAX_FACES; else PRICE_NOT_ON_FACE."""
+    faces, rest = divmod(price, face) if face else (0, 0)
+    if rest or not 1 <= faces <= MAX_FACES:
+        raise ScenarioError(PRICE_NOT_ON_FACE, name, f"{capability} at {price} is not 1 to {MAX_FACES} whole faces of {face}")
+    return faces
+
+
 def options(raw: dict, strategy: str) -> None:
     """A strategy's options are given with it and with no other strategy."""
     takes = OPTIONS.get(strategy, ())
@@ -583,8 +624,9 @@ def options(raw: dict, strategy: str) -> None:
             raise ScenarioError(UNKNOWN_FIELD, raw["name"], f"{option} is not an option of {strategy}")
         if option in takes and option not in raw:
             raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{strategy} needs {option}")
-    if raw.get("chance_millionths", 0) > MILLION:
-        raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], "chance_millionths is at most 1000000")
+    for option in ("chance_millionths", "step_millionths"):
+        if raw.get(option, 0) > MILLION:
+            raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{option} is at most 1000000")
 
 
 def rulebook_parameters() -> dict[str, int]:

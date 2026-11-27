@@ -221,18 +221,18 @@ def check_ports(_: scenario.Scenario) -> None:
     demo = {k: v for k, v in live.c.PORT.items() if not k.startswith(("orch-", "signer-", "sim-"))}
     expect("51 apps: every port its own", len(set(ports.values()) | set(demo.values())), len(ports) + len(demo))
     expect("51 apps: the run's ports above the demo's", min(ports.values()) > max(demo.values()), True)
-    expect("51 apps: the last port", max(ports.values()), base + 100 + 2 * (4 + 51) + 2 + 1)
+    expect("51 apps: the last port", max(ports.values()), base + 100 + 2 * (4 + 51) + 2 + 8 - 1)
     named = scenario.parse((FORMATS / "first-loop.toml").read_text().replace("borealis", "atlas-metrics"))
     expect("nodes atlas and atlas-metrics: four ports of their own",
            len({v for k, v in live.layout(named, base).items() if k.startswith("orch-")}), 4)
-    # 4 nodes, 50 apps and 2 capabilities end at base + 100 + 2 * (4 + 50) + 2 + 1 = base + 211.
+    # 4 nodes, 50 apps and their 8 offers end at base + 100 + 2 * (4 + 50) + 2 + 8 - 1 = base + 217.
     fits = scenario.parse(text.replace("count = 3 ", "count = 50 "))
-    expect("a layout ending at 32767 is laid out", max(live.layout(fits, 32556).values()), 32767)
+    expect("a layout ending at 32767 is laid out", max(live.layout(fits, 32550).values()), 32767)
     try:
-        live.layout(fits, 32557)
+        live.layout(fits, 32551)
     except live.c.NotRun as error:
         expect("a layout reaching 32768 is refused, naming the ports and the base",
-               ("212 ports" in str(error), "32557" in str(error)), (True, True))
+               ("218 ports" in str(error), "32551" in str(error)), (True, True))
     else:
         FAILURES.append("a layout reaching 32768 was laid out, expected a refusal")
 
@@ -1807,6 +1807,76 @@ def check_live_market(_: scenario.Scenario) -> None:
         trades_moved(folder, page)
 
 
+# --- orchestrators that act: formats/operators.toml and operator-acts.jsonl ----
+
+def check_operators(_: scenario.Scenario) -> None:
+    """operators.toml reads with its later entry, may_offer, switch cost and
+    strategies; run the fast way it gives operator-acts.jsonl's acts and
+    reconciles; each refusal there is the fast world's for that act; a switch
+    is booked once, as cost; the record refuses offers its acts do not give."""
+    text = (FORMATS / "operators.toml").read_text()
+    s = scenario.parse(text)
+    nodes = {o.name: o for o in s.orchestrators}
+    expect("operators.toml's strategies", [o.strategy for o in s.orchestrators],
+           ["undercut", "undercut", "switch_capability", "draw_stake", "claim_due", "leave_when_unpaid"])
+    expect("operators.toml's later entry, terms and switch cost",
+           (nodes["eridanus"].enter_round, nodes["cygnus"].terms("dub").price_micro_usdc, nodes["cygnus"].switch_cost_micro_usdc,
+            nodes["fornax"].least_fees_micro_usdc), (2, 100000, 50000, 100000))
+    expect("a node that enters later is in no view before", sorted(fast.FastWorld(s).view("studio").nodes),
+           ["atlas", "borealis", "cygnus", "dorado", "fornax"])
+    lines = record.read_lines(FORMATS / "operator-acts.jsonl")
+    for number, line in enumerate(lines, 1):
+        try:
+            record.check_act(line)
+        except record.RecordError as error:
+            FAILURES.append(f"operator-acts.jsonl line {number}: {error}")
+    expect("operator-acts.jsonl holds every act of an operator", {x["act"] for x in lines} - {"bond"}, set(world.OPERATOR_ACTS))
+    with tempfile.TemporaryDirectory() as tmp:
+        acts, rounds, done = fast_run(s, text, Path(tmp))
+        folder = Path(tmp) / "run-0"
+        page = report.write(folder).read_text()
+        shown = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page))
+        expect("the report shows the offers, the switch and its cost",
+               ("3 caption 0.10 caption 0.05 dub 0.10 dub 0.10 dub 0.10 none cygnus: caption to dub, 0.05" in shown,
+                "1 caption 0.10 caption 0.15 caption 0.15 dub 0.10 none caption 0.15" in shown,
+                report.verify(folder, page)), (True, True, []))
+        f = report.embedded(page)
+        f["offers"][2]["offers"]["cygnus"]["dub"] += 1
+        changed = page.replace(json.dumps(report.embedded(page), sort_keys=True), json.dumps(f, sort_keys=True))
+        expect("a report whose offers differ from its record", bool(report.verify(folder, changed)), True)
+    expect("operators.toml the fast way", done["code"], record.RECONCILED)
+    own = [a for a in acts if a["who"] in nodes and (a["act"] in world.OPERATOR_ACTS or a["act"] == "bond")]
+    expect("operator-acts.jsonl recomputes", [x for x in lines if x["outcome"] == "succeeded"], own)
+    by = {line["round"]: line["orchestrators"] for line in rounds}
+    expect("cygnus' switch, booked once in its round",
+           ([(r, o["cygnus"]["switches"]) for r, o in by.items() if o["cygnus"]["switches"]], by[3]["cygnus"]["cost"]),
+           ([(3, [{"from": "caption", "to": "dub"}])], 50000 + 40000 * sum(1 for a in acts if a["act"] == "job" and a["round"] == 3
+                                                                           and a["to"] == "cygnus" and a["outcome"] == "succeeded")))
+    expect("fornax has left and eridanus offers dub", (by[4]["fornax"]["offers"], by[4]["eridanus"]["offers"], by[1]["eridanus"]["offers"]),
+           ({}, {"dub": {"price_micro_usdc": 100000, "capacity": 4}}, {}))
+    # Each refusal in the example is what the fast world gives that act in its round.
+    w = fast.FastWorld(s)
+    with tempfile.TemporaryDirectory() as tmp:
+        fast_run(dataclasses.replace(s, rounds=2), text.replace("rounds = 4", "rounds = 2"), Path(tmp), w)
+    for x in (x for x in lines if x["outcome"] == "refused"):
+        args = {k: v for k, v in x.items() if k in world.ACTS[x["act"]]}
+        expect(f"the fast world refuses {x['act']} {args}", w.stake_act(world.StakeAct(x["who"], x["act"], args))["code"],
+               x["code"])
+    # The record holds offers to its acts, and the cost to its switches.
+    run = {"changed_parameters": record.changed_parameters(s, 8), "stand_ins": record.stand_ins(s), "first_chain_round": 9}
+    expect("the record's offers hold together", record.holds_together(s, run, acts, rounds), None)
+    moved = copy.deepcopy(rounds)
+    moved[1]["orchestrators"]["borealis"]["offers"]["caption"]["price_micro_usdc"] = 150000
+    expect("a round whose offers its acts do not give", "offers in force" in (record.holds_together(s, run, acts, moved) or ""), True)
+    cheap = copy.deepcopy(rounds)
+    cheap[2]["orchestrators"]["cygnus"]["cost"] -= 50000
+    try:
+        record.check_rollups(s, acts, cheap)
+        FAILURES.append("a round line whose cost leaves out a switch was read")
+    except record.RecordError:
+        pass
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -1835,7 +1905,8 @@ def main() -> int:
                        ("the market's worked number", check_worked), ("market-calendar.toml", check_market),
                        ("two-apps.toml buys once after the drain", check_after_drain),
                        ("the market on a chain", check_live_market),
-                       ("what is held just after a buy", check_held_at_buy)):
+                       ("what is held just after a buy", check_held_at_buy),
+                       ("orchestrators that act", check_operators)):
         before = len(FAILURES)
         print(f"{name}")
         try:

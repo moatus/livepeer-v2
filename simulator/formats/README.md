@@ -29,6 +29,8 @@ never renamed.
 | `live-start/` | The first four rounds of a live run of `../stake-follows-fees.toml`, as its run folder, with claims, transfers and withdrawals of parts read from the chain: the record `../check` makes a report of |
 | `market-calendar.toml` | A scenario whose Buyback buys on the deployment's schedule during the run, from a pool a trader moves by buying, adding depth and selling, with a node cut announced in round 1 that counts from round 8 |
 | `live-market/` | A live run of `market-calendar.toml`, as its run folder: a buy or a refusal in every round and one after, the trader's trades, tickets settled before and after a buy, and the node cut's change in force from round 8, read from the chain |
+| `operators.toml` | A scenario file whose orchestrators act: a later entry, `may_offer`, a switch cost, and every orchestrator strategy that acts, with demand moving from caption to dub at round 2 |
+| `operator-acts.jsonl` | Lines of `acts.jsonl` for every act of an orchestrator on its entry, terms and offers: `operators.toml`'s own, the fast way, then each refusal |
 | `live-buyback/` | A live run of `../two-apps.toml` with `[buyback]` added, as its run folder: after the drain, the test pool seeded at the file's price and one buy that burned what it bought, read from the chain |
 
 Whole numbers only: micro-USDC, whole LPT, millionths; wei as decimal
@@ -256,9 +258,135 @@ force for the round, not claimed); and `claimed_rounds`. A delegator's
 each node's claimed rounds whose part is above zero and not withdrawn.
 Every participant sees the same view in the same round, read once.
 
-An orchestrator's `strategy` is `hold` (the default: it does nothing) or
+An orchestrator's `strategy` is `hold` (the default: it does nothing),
 `claim_due`: each round, one `claim` of its own node for every round in
-its `claimable_rounds`, oldest first.
+its `claimable_rounds`, oldest first, or one of the strategies that act
+below, each of which also claims as `claim_due` does.
+
+**Orchestrators that act.** An orchestrator entry may also give:
+
+- `may_offer`, a list of offers in the form of `offers`, which it does not
+  make when it enters and its strategy may make later; each price on the
+  node's face (else `PRICE_NOT_ON_FACE`; the face is still
+  `ticket_face_micro_usdc` or the smallest price of `offers`), and no
+  capability twice across both lists (else `DUPLICATE_NAME`). Its
+  **terms** for a capability are that entry of either list.
+- `enter_round`, 1 to `rounds` (default 1; else `SCENARIO_UNREADABLE`):
+  the file's round in which its node starts, registers, bonds its own stake
+  (`self_stake_lpt`, at least 1 for a node that enters later) and makes its
+  `offers`, before any participant sees that round. Before it, the node is
+  in no view and no participant acts for it; its round lines show it with
+  no fees, stake or offers. A file with apps has a node from round 1, and a
+  delegator's `start_on` is one (else `SCENARIO_UNREADABLE`).
+- `switch_cost_micro_usdc` (default 0): the operator's assumed cost of
+  serving another capability, booked in the round of each switch. A file
+  that names one lists it among run.json's `stand_ins`, as an assumption.
+  A live run's `stand_ins` also say that each offer's runner is started by
+  the simulator's launcher, which wraps the gateway SDK's `register_runner`
+  at run time for the offer's app id, price and capacity, and that a node
+  advertises each price one micro-USDC below its whole faces.
+
+The view gives each node's `cut_millionths` and `fee_share_millionths` as
+they stand: the last set, which counts from the round after (R-24), else
+the rulebook's defaults, 0 and 10^6. Live they are read from the contracts
+(`cutAt` of the next round, `feeShareOf`); a run without a chain shows the
+last the calculator took. An operator's `me` holds `own_by_round`, its own
+record: one entry for each file round from the one it entered in to the
+current one, oldest first, each with `round`, `served` and
+`booked_micro_usdc` by capability (its jobs that succeeded, and what the
+apps booked to it), `cost_micro_usdc` (the round line's `cost`, and for the
+current round its jobs served at the file's cost) and `switches` (how many).
+Operators decide after the round's jobs, so the current round's jobs are in
+it. Nothing about another node's capabilities is shown beyond its offers.
+
+The acts of an operator, each a line of `acts.jsonl` with its arguments by
+name:
+
+- `register` (no arguments) and `bond` (`node`, `amount_wei`): a node
+  entering later, as lp2-stake spells them; the calculator's `register` and
+  `bond` steps. Its LPT is granted first, and each app funds an earmark of
+  one face toward it, as at the start.
+- `set-cut` (`node`, `cut_millionths`) and `set-fee-share` (`node`,
+  `kept_millionths`), as lp2-stake spells them, each counting from the next
+  round (R-24); refused with the contract's code (`CUT_OUT_OF_RANGE`, ...).
+  The calculator's `set_cut` and `set_fee_share`. Live, each is read back:
+  its event's value and round, and `cutAt` or `feeShareOf` for that round,
+  must be the act's, else the run stops `INCOMPLETE`. A round line's `kept`
+  is the node's half of its fees, whatever its fee share: the share moves
+  part of that half to its holders, which `FeeSettled` does not show.
+- `offer` (`capability`, `price_micro_usdc`, `capacity`) and
+  `withdraw-offer` (`capability`): the simulator's own, no rule and no
+  ledger step. An offer is refused `PRICE_NOT_ON_FACE` when its price is
+  not 1 to 100 whole faces of its node (a change of face is a restart of
+  the node, which nothing here does), `ALREADY_OFFERED` for a capability
+  the node offers; a withdrawal `NOT_OFFERED` for one it does not. A
+  change of price is a `withdraw-offer` and an `offer` of the same
+  capability in one round. Live, an offer is a runner that registers with
+  its node by heartbeat, through the runner example's own registration in
+  the pinned gateway SDK, with the capability as its app id, its price
+  less one and its capacity; a withdrawal stops that runner with SIGINT,
+  and the example unregisters as it stops. The node still redeems the
+  tickets of a runner that has gone. Once a round's acts on offers are
+  done, the run waits until the discovery service lists exactly the offers
+  in force and every app's Builder Core has polled them (it polls each
+  second), so changed offers first enter app views in the next round and no
+  job goes to an offer that has gone.
+
+A **switch** is serving another capability: in one round, each capability
+a node withdrew and did not offer again, paired in the record's order with
+each capability it offered and did not withdraw in that round. It costs the
+node's `switch_cost_micro_usdc`, booked once, in that round, as part of its
+`cost`. An offer alone adds a capability; a withdrawal alone drops one;
+withdrawing every offer is leaving: the registry has no way out
+(`IRegistry`), so a node that has left stays registered with its stake.
+
+**Order in a round.** Nodes entering in the round enter; the apps decide
+and their jobs are done; then orchestrators, then delegators decide, from
+the view of the round's start, and their acts are done, each participant's
+in its order; then the round ends.
+
+Each strategy that acts, with its options, required with it and taken by
+no other (`UNKNOWN_FIELD` on another, `SCENARIO_UNREADABLE` missing):
+
+- `undercut`, no options: moves each price it offers by one face toward
+  where it earns more. For each capability it offers, in byte order: when
+  it served none of the capability's jobs this round and another node
+  offers it at or below its price, it lowers its price by one face, while
+  the price stays at or above the fewest whole faces above its cost of a job;
+  when it served some and every other node offering the capability asks
+  more than its price and one face, it raises its price by one face, to at
+  most 100 faces. A change is a `withdraw-offer` and an `offer` at the same
+  capacity. With no other node offering the capability it holds its price.
+- `switch_capability`, option `patience_rounds` (1 or more): serves one
+  capability at a time, c, the first it offers in byte order. A capability
+  x of its terms other than c pays better in an ended round when some other
+  node whose offers are x alone settled more fees in that round than this
+  node did, by more than its `switch_cost_micro_usdc`. When one has paid
+  better in each of the last `patience_rounds` ended rounds, and none of
+  its own last `patience_rounds` rounds before this one holds a switch (it
+  has at least that many since it entered), it withdraws c and offers x at
+  its terms. Of several, the one whose best such node settled most in the
+  last ended round, of equal fees the name first in byte order.
+- `draw_stake`, option `step_millionths` (1 to 10^6): with f its fees last
+  ended round over all nodes' and s its stake now over all nodes' (nothing
+  when either total is 0), compared by cross-multiplication: when f > s
+  its reward is capped by its stake (R-08), so it gives its holders more,
+  setting its fee share and its reward cut each `step_millionths` lower,
+  not below 0, each only when above 0; when f < s more stake earns it
+  nothing, so it keeps more, setting its reward cut `step_millionths`
+  higher, to at most 10^6, when below it. The fee share first.
+- `leave_when_unpaid`, options `unpaid_rounds` (1 or more) and
+  `least_fees_micro_usdc`: when it has offers and in each of its last
+  `unpaid_rounds` own rounds, the current one included, what the apps
+  booked to it came to less than `least_fees_micro_usdc`, it withdraws
+  every offer, in byte order. With `enter_round` it enters and leaves.
+
+The live way decides from fees the chain settled, which mostly settle in
+the round after their jobs; a run without a chain settles them in the
+round of the jobs. So `switch_capability` and `draw_stake`, which read the
+nodes' fees, may act a round later live than fast; `undercut` and
+`leave_when_unpaid` read offers and the operator's own record, which both
+ways give alike.
 
 A delegator's `strategy` is one of:
 
@@ -326,7 +454,16 @@ is 0; its `minted_wei` is what the claims run in this chain round for it
 minted, read from the chain; its `tickets_micro_usdc` is the tickets
 settled for it in this chain round, `{gross: count}` (each `FeeSettled`
 live; each redeem that paid, in a world with no chain), which add up to
-its `fees`. `kept` is split ticket by ticket, as R-03 floors each ticket's
+its `fees`. Each node's `offers` are those in force once the round's acts are done, by
+capability in byte order, each `{price_micro_usdc, capacity}` (live, read
+from the discovery service's listing at the round's end; {} before it
+enters and after it leaves), and its `switches` the round's, each
+`{from, to}`; its `cost` includes each switch at its
+`switch_cost_micro_usdc`. A record from before them has neither key. The
+record's reader refuses a record whose offers in a round are not the
+file's, from each node's `enter_round`, with every `offer` and
+`withdraw-offer` that succeeded applied in the record's order.
+`kept` is split ticket by ticket, as R-03 floors each ticket's
 node amount: at a fee cut of 600,002, two tickets of 250,000 keep 150,000
 each, 300,000, where one split of their 500,000 would keep 300,001. `capped_wei` is what the stake cap and rounding
 leave of the nodes' part, not the round's never-minted amount.

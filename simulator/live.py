@@ -2,8 +2,7 @@
 
 It deploys the full local system as the demo does (deployments/full-local.json,
 demo/common.py), funds each app's budget as its Broker deposit, starts one
-unmodified orchestrator per node with its own runner file and face, one
-signer per app, the node's discovery service given the run's list, the
+unmodified orchestrator per node with its face, one signer per app, the node's discovery service given the run's list, the
 keeper, and the explorer with a labels file naming every account. Each
 delegator gets a key and its LPT and bonds to the node it starts on, with
 lp2-stake, before the file's round 1. A scenario's [deployment] is
@@ -17,8 +16,22 @@ buy was refused, from the run's own account. Each round, orchestrators and
 delegators act on stake through lp2-stake, as their own keys, and the
 round's view is read once for them all. Each app
 is Builder Core embedded, with no usage source and a selection policy that
-offers only the node its act names. Rounds are the chain's: the keeper
-starts each one once its blocks have passed.
+offers only the node its act names, and that polls the discovery service
+every second. Rounds are the chain's: the keeper starts each one once its
+blocks have passed.
+
+Every offer is a runner that registers with its node by heartbeat: the
+unchanged hello-world example, started by the simulator's launcher
+(hello.py) with the offer's capability as its app id, its price less one
+and its capacity. `withdraw-offer` stops that runner with SIGINT, which runs
+the example's own unregistration; `offer` starts one. Once a round's acts on
+offers are done, the run waits until the discovery service lists exactly
+the offers in force and every app's Builder Core has polled them, so the
+next round's jobs see them and no job goes to an offer that has gone. A
+node that enters later is started in its round, before anyone sees it: it
+registers and bonds its own stake through lp2-stake, each app funds an
+earmark toward it, and its runners register. A reward cut and a fee share
+are lp2-stake's set-cut and set-fee-share, read back from the contracts.
 
 This is the one module of the simulator that starts processes or reads the
 chain; the others take what it reads.
@@ -40,7 +53,7 @@ from pathlib import Path
 import record
 import scenario
 import upstream
-from world import STAKE_ACTS as STAKE_ARGS, Job, NodeView, OfferView, RoundRead, StakeAct, View, mined_outcome
+from world import ACTS, OFFER_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, View, mined_outcome
 
 sys.path.insert(0, str(upstream.ROOT / "demo"))
 import common as c  # noqa: E402
@@ -55,6 +68,7 @@ c.RPC_FILE = c.RUN / "rpc-url"
 RUNNERS = {"hello-world": ("hello-world/runner.py", "/hello")}
 # Accounts the run makes for itself; a participant may not take their names.
 RESERVED = {"deployer", "Treasury", "Keeper", "Redeemer", "G", "Upgrader", "Pauser", "Claims", "StakeLedger"}
+OFFERS_WAIT = 60   # seconds: the most a runner's registration or leaving should take to reach every app
 ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should take to end
 EXPLORER_WAIT = 120
 NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-25)
@@ -63,6 +77,8 @@ FIRST_PORT = 100   # the run's own ports start this far above the base, past the
 PORT_LIMIT = 32768  # the first port of the machine's ephemeral range: every port lies below it
 SETUP_AT_ONCE = 32  # accounts whose setup is sent at once, and the deployer's sends in flight
 ACTING = 16        # participants whose acts on stake are sent at once
+REWARD_CUT_SET = "RewardCutSet(address,uint256,uint256)"
+FEE_SHARE_SET = "FeeShareSet(address,uint256,uint256)"
 REDEEM = "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"
 CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
 PARTS_WITHDRAWN = "PartsWithdrawn(address,address,uint256[],uint256)"
@@ -73,7 +89,12 @@ TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
 STAND_INS = ("An earmark of one ticket face for each node, beside the budget",
              "The run's own account sends again a node's ticket redemption that ran out of gas;"
              " the unmodified node does not",
-             "The hello-world runner example serves every capability",
+             "The hello-world runner example serves every capability, one runner for each offer",
+             "Each offer's runner is started by the simulator's launcher, which wraps the gateway SDK's register_runner"
+             " at run time to give it the offer's capability as its app id, its price and its capacity; no upstream"
+             " file is changed",
+             "A node advertises each price one micro-USDC below its whole ticket faces, so a job sends exactly that"
+             " many tickets",
              "cost_micro_usdc, the file's assumed cost of a job",
              "Builder Core with no usage source: its cost record stays pending")
 
@@ -154,7 +175,8 @@ def answers(items: list[tuple[str, str, tuple]]) -> list[list[int]]:
 def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
     """The run's own ports, from the file, beside the demo's below base + 100:
     from base + 100 two per orchestrator (its node and metrics), then two per
-    app (its signer and metrics), then discovery and one runner a capability. The
+    app (its signer and metrics), then discovery and one runner for each offer
+    a node may make, its offers' and may_offer's. The
     whole layout must lie below PORT_LIMIT, under the ephemeral range, or the
     run is refused before anything starts."""
     ports, at = {}, base + FIRST_PORT
@@ -166,9 +188,10 @@ def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
         at += 2
     ports["sim-discovery"], ports["sim-discovery-metrics"] = at, at + 1
     at += 2
-    for capability in s.capabilities:  # one runner a capability, holding its jobs hold_ms
-        ports[f"sim-runner-{capability}"] = at
-        at += 1
+    for o in s.orchestrators:
+        for x in o.offers + o.may_offer:
+            ports[f"offer-{o.name}-{x.capability}"] = at
+            at += 1
     last = at - 1
     if last >= PORT_LIMIT:
         raise c.NotRun(f"the file needs {last + 1 - base} ports from LP2_DEMO_PORT_BASE {base}, to {last}: a port at"
@@ -319,6 +342,7 @@ class LiveWorld:
         self.not_redeemed: list[str] = []             # each one not sent again: its estimate refused, or the send failed
         self.bb: dict | None = None                   # run.json's buyback, with buys on schedule
         self.market_read: dict | None = None          # the round's market step, for its read
+        self.offers: dict[str, dict[str, tuple[int, int]]] = {}  # each entered node's offers in force: (price, capacity)
 
     # --- setup ----------------------------------------------------------------
 
@@ -335,15 +359,18 @@ class LiveWorld:
         self.ports()
         c.open_log()
         c.preflight(["chain", "explorer", "sim-discovery", "sim-discovery-metrics",
-                     *[k for k in c.PORT if k.startswith(("orch-", "signer-", "sim-runner-"))]], docker=False)
-        node_bin = c.fetch_node()
+                     *[k for k in c.PORT if k.startswith(("orch-", "signer-", "offer-"))]], docker=False)
+        node_bin = self.node_bin = c.fetch_node()
         c.build_ours()
-        runners = upstream.source("runner_examples")
+        self.runner_source = upstream.source("runner_examples")
         discovery = upstream.discovery()
         c.start_chain()
-        pw = c.RUN / "pw"
+        pw = self.pw = c.RUN / "pw"
         pw.write_text(os.urandom(16).hex())
         pw.chmod(0o600)
+        self.secret = c.RUN / "bootstrap-secret"  # what a runner registers with its node by
+        self.secret.write_text(os.urandom(12).hex())
+        self.secret.chmod(0o600)
         self.keys = {}
         authority = ["G"] if s.deployment or s.announcements else []  # Parameters' authority, to announce
         for who in ("deployer", "Treasury", "Keeper", "Redeemer", *authority, *self.names()):
@@ -354,18 +381,19 @@ class LiveWorld:
         self.say(f"  local chain {c.RPC}; contracts deployed ({DEPLOYMENT})")
         counts_from = self.change_parameters(pw)
 
-        self.set_up()
+        starting = [o for o in s.orchestrators if o.enter_round == 1]
+        self.set_up(starting)
         self.bb = self.seed_market() if s.on_schedule else None
         setup_round = c.current_round()
         held = f"; {len(s.delegators)} delegator(s) bonded" if s.delegators else ""
-        self.say(f"  in chain round {setup_round}: {', '.join(o.name for o in s.orchestrators)} registered and bonded;"
+        self.say(f"  in chain round {setup_round}: {', '.join(o.name for o in starting)} registered and bonded;"
                  f" {', '.join(a.name for a in s.apps)} funded{held}")
 
-        for capability, runner in s.capabilities.items():
-            c.start(f"runner-{capability}", [sys.executable, str(upstream.HERE / "hello.py"), str(runners / RUNNERS[runner][0]),
-                                             str(c.PORT[f"sim-runner-{capability}"]), str(s.hold_ms.get(capability, 0))])
-        for o in s.orchestrators:
+        for o in starting:
             self.start_orchestrator(o, node_bin, pw)
+            self.offers[o.name] = {}
+            for x in o.offers:
+                self.start_offer(o.name, x.capability, x.price_micro_usdc, x.capacity)
         nodes = [c.PORT[f"orch-{o.name}"] for o in s.orchestrators]
         for a in s.apps:
             c.start_signer(a.name, node_bin, self.keys[a.name], pw, c.PORT[f"signer-{a.name}"],
@@ -389,6 +417,7 @@ class LiveWorld:
                              "--index-dir", str(c.RUN / "explorer-index"), "--listen", f"127.0.0.1:{c.PORT['explorer']}",
                              "--labels", str(labels), "--requests-per-second", "500"])
         self.loop.run_until_complete(self.open_engines())
+        self.seen()
         c.start("keeper", [str(c.RUN / "bin" / "lp2-keeper"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys["Keeper"]),
                            "--keystore-password-file", str(pw), "--controller-address", c.C["Controller"],
                            "--claims-address", c.C["Claims"], "--poll", "1s"])
@@ -412,18 +441,20 @@ class LiveWorld:
                 + record.calendar_parameters(s, first),
                 "node": c.MANIFEST["node"]["commit"]}
 
-    def set_up(self) -> None:
+    def set_up(self, starting: list[scenario.Orchestrator]) -> None:
         """Every participant's starting money and stake, each account's own
         transactions in their order and different accounts' at once: the
-        deployer's LPT to each node and delegator and mock USDC to each app,
-        for each node a budget (the first) or nothing and an earmark of the
-        node's face; then each node registers and bonds its own stake; then
-        each delegator bonds to the node it starts on, and each app funds its
-        account at the Broker for each node in turn."""
+        deployer's LPT to each node there from round 1 (`starting`) and each
+        delegator and mock USDC to each app, for each starting node a budget
+        (the first) or nothing and an earmark of the node's face; then each
+        starting node registers and bonds its own stake; then each delegator
+        bonds to the node it starts on, and each app funds its account at the
+        Broker for each starting node in turn. A node that enters later does
+        all of its own in its round (enter)."""
         s = self.s
         funds = [(a, o, a.budget_micro_usdc if i == 0 else 0, o.face_micro_usdc)
-                 for a in s.apps for i, o in enumerate(s.orchestrators)]
-        lpt = [(x.name, x.self_stake_lpt * scenario.LPT_WEI) for x in s.orchestrators if x.self_stake_lpt] + \
+                 for a in s.apps for i, o in enumerate(starting)]
+        lpt = [(x.name, x.self_stake_lpt * scenario.LPT_WEI) for x in starting if x.self_stake_lpt] + \
               [(d.name, d.lpt * scenario.LPT_WEI) for d in s.delegators]
         send_in_order("deployer",
                       [(c.C["TestLPT"], "transfer(address,uint256)", (c.ADDR[n], wei)) for n, wei in lpt]
@@ -444,7 +475,7 @@ class LiveWorld:
             if c.call(c.C["MockUSDC"], "balanceOf(address)", c.ADDR[a.name]) != 0:
                 raise c.Failed(f"{a.name}'s wallet is not empty after funding, so it cannot stand for what was released")
 
-        at_once(node, s.orchestrators)
+        at_once(node, starting)
         at_once(lambda x: x[0](x[1]), [(delegator, d) for d in s.delegators] + [(app, a) for a in s.apps])
 
     def change_parameters(self, pw: Path) -> int | None:
@@ -493,34 +524,109 @@ class LiveWorld:
 
     def advertised(self, node: str, offer: scenario.Offer) -> int:
         """What the node advertises for the offer: its price less one, or the price itself under the test fault."""
-        return offer.price_micro_usdc if self.at_price == (node, offer.capability) else offer.advertised_micro_usdc
+        return self.advertising(node, offer.capability, offer.price_micro_usdc)
+
+    def advertising(self, node: str, capability: str, price: int) -> int:
+        return price if self.at_price == (node, capability) else price - 1
+
+    def start_offer(self, node: str, capability: str, price: int, capacity: int) -> None:
+        """An offer: the launcher's runner for it, registering with the node by
+        heartbeat at the price less one and the capacity."""
+        c.start(f"offer-{node}-{capability}", [
+            sys.executable, str(upstream.HERE / "hello.py"),
+            str(self.runner_source / RUNNERS[self.s.capabilities[capability]][0]), str(c.PORT[f"offer-{node}-{capability}"]),
+            str(self.s.hold_ms.get(capability, 0)), self.url(node), str(self.secret), capability,
+            usd(self.advertising(node, capability, price)), str(capacity)])
+        self.offers[node][capability] = (price, capacity)
+
+    def stop_offer(self, node: str, capability: str) -> None:
+        """A withdrawal: SIGINT to the offer's runner, which unregisters as it stops."""
+        import signal
+        p = c.PROCS.pop(f"offer-{node}-{capability}")
+        p.send_signal(signal.SIGINT)
+        try:
+            p.wait(30)
+        except Exception as error:  # noqa: BLE001 - a runner that does not stop is a failed act
+            raise c.Failed(f"{node}'s runner for {capability} did not stop on SIGINT: {error!r}") from None
+        if p.returncode != 0:
+            raise c.Failed(f"{node}'s runner for {capability} exited {p.returncode} on SIGINT, not 0")
+        del self.offers[node][capability]
+
+    def offer_act(self, act: StakeAct) -> dict:
+        """An offer or its withdrawal: refused NOT_OFFERED for a capability the
+        node does not offer, ALREADY_OFFERED for one it does, PRICE_NOT_ON_FACE
+        off its node's face; else its runner started or stopped."""
+        mine, a = self.offers[act.who], act.args
+        code = None
+        if act.act == "withdraw-offer":
+            if a["capability"] in mine:
+                self.stop_offer(act.who, a["capability"])
+            else:
+                code = "NOT_OFFERED"
+        elif a["capability"] in mine:
+            code = "ALREADY_OFFERED"
+        else:
+            o = next(o for o in self.s.orchestrators if o.name == act.who)
+            try:
+                scenario.on_face(a["price_micro_usdc"], o.face_micro_usdc, o.name, a["capability"])
+                self.start_offer(act.who, a["capability"], a["price_micro_usdc"], a["capacity"])
+            except scenario.ScenarioError as refused:
+                code = refused.code
+        return {"outcome": "refused" if code else "succeeded", "code": code, "results": {}}
+
+    def seen(self) -> None:
+        """Wait until the discovery service lists exactly the offers in force,
+        at their advertised prices, and every app's Builder Core has polled them."""
+        want = self.offered()
+        wait("the discovery service to list the offers in force", lambda: self.listed() == want, OFFERS_WAIT, every=0.25)
+        urls = {self.url(o.name): o.name for o in self.s.orchestrators}
+
+        async def polled():
+            end = time.monotonic() + OFFERS_WAIT
+            while time.monotonic() < end:
+                if all({(urls.get(r.orchestrator_url), r.app, int(r.price_info.price) if r.price_info and r.price_info.price
+                         is not None else None) for r in engine.discovery.snapshot.runners} == want
+                       for engine, _, _ in self.engines.values()):
+                    return
+                await asyncio.sleep(0.25)
+            raise c.Failed(f"an app's Builder Core did not see the offers in force, {sorted(want)}, within {OFFERS_WAIT} s")
+        self.loop.run_until_complete(polled())
+
+    def enter(self, o: scenario.Orchestrator) -> list[tuple[StakeAct, dict]]:
+        """A node entering in this round, before anyone sees it: it registers
+        and bonds its own stake through lp2-stake, each app funds an earmark
+        of one face toward it, its node starts, and its offers' runners
+        register. Each act with what came of it."""
+        out = [(StakeAct(o.name, "register", {}), None)]
+        out[0] = (out[0][0], self.stake_act(out[0][0]))
+        wei = o.self_stake_lpt * scenario.LPT_WEI
+        c.send(c.KEY["deployer"], c.C["TestLPT"], "transfer(address,uint256)", c.ADDR[o.name], wei)
+        bond = StakeAct(o.name, "bond", {"node": o.name, "amount_wei": wei})
+        out.append((bond, self.stake_act(bond)))
+        for a in self.s.apps:
+            c.fund(a.name, 0, o.face_micro_usdc, o.name)
+        self.start_orchestrator(o, self.node_bin, self.pw)
+        self.offers[o.name] = {}
+        for x in o.offers:
+            act = StakeAct(o.name, "offer", {"capability": x.capability, "price_micro_usdc": x.price_micro_usdc,
+                                             "capacity": x.capacity})
+            out.append((act, self.offer_act(act)))
+        self.seen()
+        self.say(f"    {o.name} registered in chain round {c.current_round()}: isRegistered"
+                 f" {c.call(c.C['Registry'], 'isRegistered(address)', c.ADDR[o.name])}, its offers listed {sorted(self.offers[o.name])}")
+        return out
 
     def start_orchestrator(self, o: scenario.Orchestrator, node_bin: Path, pw: Path) -> None:
-        """The unmodified orchestrator for node o: a runner file with one entry
-        per offer, each at its price less one, and o's face."""
+        """The unmodified orchestrator for node o, at o's face, with no runner
+        file: its runners register by heartbeat with the bootstrap secret."""
         price, chain = c.MANIFEST["price"], c.MANIFEST["chain"]
         d = c.RUN / f"orchestrator-{o.name}"
         d.mkdir(exist_ok=True)
-        rport = {x.capability: c.PORT[f"sim-runner-{x.capability}"] for x in o.offers}
-        (d / "runners.toml").write_text("".join(f"""[[Runners]]
-ID = "{x.capability}"
-RunnerURL = "http://127.0.0.1:{rport[x.capability]}"
-App = "{x.capability}"
-Mode = "single-shot"
-Status = "ready"
-Capacity = {x.capacity}
-HealthURL = "http://127.0.0.1:{rport[x.capability]}/health"
-HealthCode = 200
-[Runners.PriceInfo]
-Price = {usd(self.advertised(o.name, x))}
-Currency = "USD"
-Unit = "fixed"
-""" for x in o.offers))
         port, metrics = c.PORT[f"orch-{o.name}"], c.PORT[f"orch-{o.name}/metrics"]
         c.start(f"orchestrator-{o.name}", [
             str(node_bin / "livepeer-orchestrator"), "--config=", "--network", "lp2-demo", "--data-dir", str(d),
             "--listen", f"127.0.0.1:{port}", "--metrics-listen", f"127.0.0.1:{metrics}",
-            "--runner-config", str(d / "runners.toml"), "--runner-grants", "127.0.0.1",
+            "--bootstrap-secret-file", str(self.secret), "--runner-grants", "127.0.0.1",
             "--health-grants", "127.0.0.1", "--keystore-file", str(self.keys[o.name]),
             "--keystore-password-file", str(pw), "--rpc-url-file", str(c.RPC_FILE),
             "--chain-id", str(chain["chain_id"]), "--controller-address", c.C["Controller"],
@@ -529,14 +635,27 @@ Unit = "fixed"
         c.wait_up(f"orchestrator-{o.name}", metrics)
 
     def offered(self) -> set:
-        return {(o.name, x.capability, self.advertised(o.name, x)) for o in self.s.orchestrators for x in o.offers}
+        """Each (node, capability, advertised price) in force."""
+        return {(n, cap, self.advertising(n, cap, price)) for n, mine in self.offers.items() for cap, (price, _) in mine.items()}
 
     def listed(self) -> set:
         """Each (node, capability, advertised price) the discovery service lists now."""
+        return {(n, cap, price - 1) for n, mine in self.listing().items() for cap, (price, _) in mine.items()}
+
+    def listing(self) -> dict[str, dict[str, tuple[int, int]]]:
+        """Each node's runners as the discovery service lists them now, by
+        capability: (price, capacity), the price being the advertised one
+        and one (convention 2)."""
         doc = get_json(self.discovery_url) or []
         by_url = {self.url(o.name): o.name for o in self.s.orchestrators}
-        return {(by_url.get(e.get("address")), r["app"], (r.get("price_info") or {}).get("price"))
-                for e in doc for r in e.get("runners") or []}
+        out: dict[str, dict[str, tuple[int, int]]] = {}
+        for e in doc:
+            node = by_url.get(e.get("address"))
+            for runner in e.get("runners") or []:
+                price = (runner.get("price_info") or {}).get("price")
+                if node and price is not None:
+                    out.setdefault(node, {})[runner["app"]] = (int(price) + 1, runner.get("capacity") or 0)
+        return out
 
     async def open_engines(self) -> None:
         from livepeer_builder import ActorContext, BuilderEngine, EngineSettings
@@ -548,14 +667,10 @@ Unit = "fixed"
                 database_url=f"sqlite+aiosqlite:///{c.RUN / f'builder-{a.name}.db'}",
                 discovery_url=self.discovery_url, signer_url=f"http://127.0.0.1:{c.PORT[f'signer-{a.name}']}",
                 max_paid_attempts=1, allocation_mode="per_application", shared_payment_key=f"local-{a.name}",
-                shared_allocation_id=None, cost_sync_interval_s=3600)
+                shared_allocation_id=None, cost_sync_interval_s=3600, discovery_interval_s=1.0)
             engine = await self.stack.enter_async_context(
                 await BuilderEngine.create(settings, supply=EngineSupply(selection=policy, usage_source=None)))
             actor = ActorContext(actor_id=a.name, permissions=frozenset({"discover", "jobs.run", "jobs.read", "costs.read"}))
-            for _ in range(60):
-                if {o.app for o in engine.discovery.offerings()} >= set(a.demand).union(*(d for _, d in a.demand_from)):
-                    break
-                await asyncio.sleep(0.5)
             self.engines[a.name] = (engine, actor, policy)
 
     # --- the world --------------------------------------------------------------
@@ -611,16 +726,7 @@ Unit = "fixed"
         last round's fees, its stake now and once every move has counted,
         and the rounds it may claim and has claimed."""
         r = self.chain_round
-        doc = get_json(self.discovery_url) or []
-        by_url = {self.url(o.name): o.name for o in self.s.orchestrators}
-        offers: dict[str, dict] = {}
-        for e in doc:
-            node = by_url.get(e.get("address"))
-            for runner in e.get("runners") or []:
-                price = (runner.get("price_info") or {}).get("price")
-                if node and price is not None:
-                    # convention 2: a node advertises its price less one
-                    offers.setdefault(node, {})[runner["app"]] = OfferView(int(price) + 1, runner.get("capacity") or 0)
+        offers = {n: {cap: OfferView(p, k) for cap, (p, k) in mine.items()} for n, mine in self.listing().items()}
         by_round: dict[int, dict[str, int]] = {}
         for x in c.settlements():
             fees_of = by_round.setdefault(x["round"], {})
@@ -631,18 +737,21 @@ Unit = "fixed"
         for n in earned:
             if n not in self.delays:
                 self.delays[n] = c.words(c.C["Parameters"], "valuesAt(uint256,uint256)", 4, n)[2]
-        names = list(stake)
+        entered = r - self.first + 1
+        names = [o.name for o in self.s.orchestrators if o.enter_round <= entered]
         pairs = [(o, n) for o in names for n in earned]
         staked = c.calls([(c.C["StakeLedger"], "stakeAt(address,uint256)", (c.ADDR[o], n)) for o, n in pairs])
         claimed = c.calls([(c.C["Claims"], "entitlementOf(address,uint256)", (c.ADDR[o], n)) for o, n in pairs])
+        cuts = c.calls([(c.C["StakeLedger"], "cutAt(address,uint256)", (c.ADDR[o], r + 1)) for o in names])
+        shares = answers([(c.C["Broker"], "feeShareOf(address)", (c.ADDR[o],)) for o in names])
         nodes = {}
-        for o in names:
+        for o, cut, (kept, after, after_from) in zip(names, cuts, shares):
             mine = [(n, st, cl) for (who, n), st, cl in zip(pairs, staked, claimed) if who == o]
             claimable = tuple(n for n, st, cl in mine if not cl and st and by_round.get(n, {}).get(o)
                               and n + self.delays[n] <= r <= n + self.delays[n] + record.CLAIM_WINDOW)
             nodes[o] = NodeView(offers.get(o, {}), by_round.get(r - 1, {}).get(o, 0), stake[o], due[o],
                                 tuple(by_round.get(n, {}).get(o, 0) for n in earned), claimable,
-                                tuple(n for n, _, cl in mine if cl))
+                                tuple(n for n, _, cl in mine if cl), cut, after if after_from else kept)
         return nodes
 
     def apply(self, act: Job) -> dict:
@@ -656,8 +765,10 @@ Unit = "fixed"
         """One act on stake by lp2-stake, as `act.who`: succeeded, or refused
         with the contract's code; a claim's mint and a withdrawal's LPT read
         from its transaction's events."""
+        if act.act in OFFER_ACTS:
+            return self.offer_act(act)
         argv = [act.act]
-        for key in STAKE_ARGS[act.act]:
+        for key in ACTS[act.act]:
             value = act.args[key]
             argv.append(c.ADDR[value] if key in ("node", "from", "to") else
                         ",".join(map(str, value)) if isinstance(value, list) else str(value))
@@ -686,7 +797,31 @@ Unit = "fixed"
         elif act.act == "withdraw-parts":
             results["received_wei"] = sum(int(lg["data"][2 + 64:2 + 128], 16) for lg in got["logs"]
                                           if lg["topics"][0] == c.topic(PARTS_WITHDRAWN))
+        elif act.act in ("set-cut", "set-fee-share"):
+            self.read_back(act, got)
         return {"outcome": "succeeded", "code": None, "results": results}
+
+    def read_back(self, act: StakeAct, got: dict) -> None:
+        """A reward cut or fee share set, read back from the contracts: the
+        event's value and the round it counts from, and the contract's own
+        figure for that round, each the act's; else the run stops."""
+        node, cut = act.args["node"], act.act == "set-cut"
+        value = act.args["cut_millionths" if cut else "kept_millionths"]
+        event = c.topic(REWARD_CUT_SET if cut else FEE_SHARE_SET)
+        logs = [lg for lg in got["logs"] if lg["topics"][0] == event]
+        if len(logs) != 1:
+            raise c.Failed(f"{node}'s {act.act} left {len(logs)} {'RewardCutSet' if cut else 'FeeShareSet'} events, not one")
+        said, start = int(logs[0]["data"][2:66], 16), int(logs[0]["data"][66:130], 16)
+        if cut:
+            read = c.call(c.C["StakeLedger"], "cutAt(address,uint256)", c.ADDR[node], start)
+        else:
+            kept, after, after_from = answers([(c.C["Broker"], "feeShareOf(address)", (c.ADDR[node],))])[0]
+            read = after if after_from == start else None
+        if said != value or read != value:
+            raise c.Failed(f"{node}'s {act.act} to {value}: the event says {said} from chain round {start}, the contract"
+                           f" reads {read}")
+        self.say(f"    read back: {node}'s {'reward cut' if cut else 'fee share'} is {read:,} from chain round {start}"
+                 f" ({'StakeLedger.cutAt' if cut else 'TicketBroker.feeShareOf'}), as set")
 
     def apply_all(self, acts: dict[str, list]) -> dict[str, list[dict]]:
         """Each participant's acts on stake, in its order, the participants at
@@ -705,6 +840,11 @@ Unit = "fixed"
             for i, got in enumerate(came):
                 if got["outcome"] == "out_of_gas":
                     raise c.Failed(f"{who}'s {acts[who][i].act} ran out of gas: {got['detail']}")
+        if any(a.act in OFFER_ACTS for mine in acts.values() for a in mine):
+            began = time.monotonic()
+            self.seen()
+            self.say(f"    the changed offers were listed and seen by every app's Builder Core in"
+                     f" {time.monotonic() - began:.1f} s")
         return done
 
     async def job(self, act: Job) -> dict:
@@ -752,7 +892,8 @@ Unit = "fixed"
         self.ended_block = self.round_start = ended
         self.chain_round = r + 1
         market, self.market_read = self.market_read, None
-        return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets, market)
+        return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets, market,
+                         offers=self.listing())
 
     def wait_round_end(self, r: int) -> None:
         """Wait for chain round r to end, searching for a node's redemption

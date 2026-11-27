@@ -237,7 +237,7 @@ def figures_of(folder: Path) -> dict:
            "nodes": [], "per_round": [], "run": None, "unsettled": [], "never_minted": None,
            "buyback": None, "market": None, "changes": [], "delegators": None, "delegators_why": None,
            "delegators_usdc": None, "mint_differs": [], "stand_ins": run.get("stand_ins", []),
-           "warnings": run.get("warnings", [])}
+           "warnings": run.get("warnings", []), "offers": None}
     if s is not None and refused is None:
         out["reconciled_again"] = record.reconcile(s, run, acts, rounds)
     if not rounds:
@@ -316,6 +316,30 @@ def figures_of(folder: Path) -> dict:
     out["never_minted"] = {"delay": delay, "window": record.CLAIM_WINDOW, "last_chain_round": last,
                            "first_closes": closes[0], "final_rounds": sum(1 for c in closes if c < last)}
     delegators(out, s, run, acts, rounds, claims, refused)
+    out["offers"] = offers_by_round(s, acts, rounds)
+    return out
+
+
+def offers_by_round(s, acts: list[dict], rounds: list[dict]) -> list[dict] | None:
+    """Per round, each node's offers in force at its end (capability: price),
+    its switches with their cost, and the jobs refused at it by code, and
+    each app's jobs unserved; None for a record from before offers."""
+    if not rounds or not all("offers" in o for line in rounds for o in line["orchestrators"].values()):
+        return None
+    switch_cost = {o.name: o.switch_cost_micro_usdc for o in s.orchestrators} if s is not None else {}
+    out = []
+    for line in rounds:
+        refused: dict[str, dict[str, int]] = {}
+        for a in acts:
+            if a["round"] == line["round"] and a["act"] == "job" and a["outcome"] != "succeeded":
+                mine = refused.setdefault(a["to"] or "no node", {})
+                mine[a["code"]] = mine.get(a["code"], 0) + 1
+        out.append({"round": line["round"],
+                    "offers": {n: {c: x["price_micro_usdc"] for c, x in o["offers"].items()}
+                               for n, o in line["orchestrators"].items()},
+                    "switches": [{"node": n, **x, "cost": switch_cost.get(n, 0)}
+                                 for n, o in line["orchestrators"].items() for x in o["switches"]],
+                    "refused": refused, "unserved": {a: x["unserved"] for a, x in line["apps"].items() if x["unserved"]}})
     return out
 
 
@@ -1051,6 +1075,21 @@ def render(f: dict) -> str:
                      lpt(x["minted_wei"]), own])
     body.append(table(["node", "fees USDC", "kept USDC", "assumed cost USDC", "profit USDC", "eligible LPT",
                        "minted LPT", "operator's own LPT"], rows))
+    if f["offers"]:
+        body.append("<h2>Offers, switches and jobs not served</h2>")
+        body.append('<p class="note">Each node\'s offers in force at the round\'s end, capability and price in USDC a job'
+                    " (none: it has not entered, or has left); each switch, serving another capability, with its assumed"
+                    " cost, part of the node's cost in that round; the jobs refused at each node, by the door's code, and"
+                    " each app's jobs not served.</p>")
+        rows = []
+        for r in f["offers"]:
+            rows.append([r["round"]]
+                        + [", ".join(f"{c} {usdc(p)}" for c, p in r["offers"].get(n, {}).items()) or "none" for n in nodes]
+                        + ["; ".join(f"{x['node']}: {x['from']} to {x['to']}, {usdc(x['cost'])}" for x in r["switches"]),
+                           "; ".join(f"{n}: " + ", ".join(f"{k} {v}" for k, v in sorted(codes.items()))
+                                     for n, codes in sorted(r["refused"].items())),
+                           "; ".join(f"{a} {v}" for a, v in r["unserved"].items())])
+        body.append(table(["round", *nodes, "switches, cost USDC", "jobs refused", "unserved"], rows))
     body.append("<h2>Delegators</h2>")
     body.append('<p class="note">A delegator\'s yield is its LPT reward over the run divided by its average bonded'
                 " stake: simulated LPT on simulated LPT, not a yearly rate. The reward is its part of every round its node"

@@ -22,6 +22,15 @@ counts from. Every figure is the calculator's:
   yet claimed, those whose claim the calculator takes on a copy of the
   ledger. One the calculator refuses CLAIM_EXPIRED is not asked again.
 
+A node that enters later is the calculator's `register`, `grant_lpt` and
+`bond` steps and each app's `fund` of an earmark toward it, in the round it
+enters; a reward cut and a fee share are `set_cut` and `set_fee_share`, and
+the view shows each as the last the calculator took, else the rulebook's
+default. Offers, their changes and the cost of a switch are the
+simulator's, and no ledger step: an offer is refused PRICE_NOT_ON_FACE off
+its node's face, ALREADY_OFFERED for a capability it offers, and a
+withdrawal NOT_OFFERED for one it does not.
+
 What it assumes, against a run on a chain: a job settles in the round it
 was sent; the jobs sent at once in a round all overlap, so an offer serves
 as many of them as its capacity and refuses the rest `no_capacity`, booking
@@ -70,6 +79,8 @@ STAND_INS = ("Every ticket wins",
 TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
 # Acts on stake the fast world carries, as the calculator's ledger steps.
 CARRIED = ("transfer", "claim", "withdraw-parts")
+# A node's acts on its terms and offers the fast world carries: the first two as ledger steps.
+OPERATED = ("set-cut", "set-fee-share", "offer", "withdraw-offer")
 
 
 class FastWorldError(Exception):
@@ -84,6 +95,12 @@ class FastWorld:
             raise FastWorldError("the file has apps and no orchestrator: the calculator funds a payer only toward a node")
         self.s = s
         self.nodes = {o.name: o for o in s.orchestrators}
+        # Each node's offers in force once it has entered, by capability: (price, capacity).
+        self.offers: dict[str, dict[str, tuple[int, int]]] = {}
+        defaults = figures.calculator()[2]
+        # Each node's reward cut and fee share as the calculator last took them.
+        self.terms = {o.name: [int(defaults["default_reward_cut_millionths"]), int(defaults["default_fee_share_millionths"])]
+                      for o in s.orchestrators}
         calculate, parameters, _ = figures.calculator()
         from reference import Ledger
         self.ledger = Ledger({"authority": AUTHORITY} if s.deployment or s.announcements else {}, parameters)
@@ -150,9 +167,11 @@ class FastWorld:
         """Every node registered, the starting bonds, each app's budget as its
         deposit and an earmark of one face toward each node, in round `at`."""
         s = self.s
-        for o in s.orchestrators:
+        starting = [o for o in s.orchestrators if o.enter_round == 1]
+        for o in starting:
             self.step(at, "register", node=o.name)
-        bonds = [(o.name, o.name, o.self_stake_lpt) for o in s.orchestrators]
+            self.offers[o.name] = {x.capability: (x.price_micro_usdc, x.capacity) for x in o.offers}
+        bonds = [(o.name, o.name, o.self_stake_lpt) for o in starting]
         bonds += [(d.name, d.start_on, d.lpt) for d in s.delegators]
         for holder, node, lpt in bonds:
             if lpt:
@@ -160,9 +179,32 @@ class FastWorld:
                 self.step(at, "grant_lpt", to=holder, amount_wei=wei)
                 self.step(at, "bond", holder=holder, node=node, amount_wei=wei)
         for a in s.apps:
-            for i, o in enumerate(s.orchestrators):
+            for i, o in enumerate(starting):
                 self.step(at, "fund", payer=a.name, deposit_micro_usdc=str(a.budget_micro_usdc if i == 0 else 0),
                           node=o.name, earmark_micro_usdc=str(o.face_micro_usdc))
+
+    def enter(self, o: scenario.Orchestrator) -> list[tuple[StakeAct, dict]]:
+        """A node entering in this round: `register`, its own LPT granted and
+        bonded, an earmark of one face toward it for each app, and its
+        offers. Each act with what came of it."""
+        r = self.chain_round
+        out = []
+        got = self.step(r, "register", node=o.name)
+        out.append((StakeAct(o.name, "register", {}), got))
+        wei = o.self_stake_lpt * scenario.LPT_WEI
+        self.step(r, "grant_lpt", to=o.name, amount_wei=str(wei))
+        got = self.step(r, "bond", holder=o.name, node=o.name, amount_wei=str(wei))
+        out.append((StakeAct(o.name, "bond", {"node": o.name, "amount_wei": wei}), got))
+        for a in self.s.apps:
+            self.step(r, "fund", payer=a.name, deposit_micro_usdc="0", node=o.name, earmark_micro_usdc=str(o.face_micro_usdc))
+        self.offers[o.name] = {}
+        done = [(act, {"outcome": "refused", "code": got["code"], "results": {}} if got else
+                 {"outcome": "succeeded", "code": None, "results": {}}) for act, got in out]
+        for x in o.offers:
+            act = StakeAct(o.name, "offer", {"capability": x.capability, "price_micro_usdc": x.price_micro_usdc,
+                                             "capacity": x.capacity})
+            done.append((act, self.stake_act(act)))
+        return done
 
     def run_record(self) -> dict:
         """What run.json records of the fast world's start."""
@@ -194,7 +236,8 @@ class FastWorld:
         if name in self.parts:
             me = self.holder(name)
         elif any(a.name == name for a in self.s.apps):
-            seen = self.step(self.chain_round, "observe", payer=name, node=self.s.orchestrators[0].name)
+            first = next(o for o in self.s.orchestrators if o.enter_round == 1)
+            seen = self.step(self.chain_round, "observe", payer=name, node=first.name)
             me = {"deposit_micro_usdc": int(seen["deposit_micro_usdc"])}
         else:
             me = {}
@@ -227,10 +270,11 @@ class FastWorld:
                 later = r + scenario.MOST_ROUNDS + 1
                 due = {o.name: int(probe.apply({"step": "probe", "round": str(later), "action": "observe_stake",
                                                 "node": o.name})["stake_wei"]) for o in s.orchestrators}
-        return {o.name: NodeView({x.capability: OfferView(x.price_micro_usdc, x.capacity) for x in o.offers},
+        return {o.name: NodeView({c: OfferView(p, k) for c, (p, k) in self.offers[o.name].items()},
                                  (self.fees_by_round[o.name] or [0])[-1], self.stake[o.name], due[o.name],
-                                 tuple(self.fees_by_round[o.name]), claimable[o.name], tuple(self.claimed[o.name]))
-                for o in s.orchestrators}
+                                 tuple(self.fees_by_round[o.name]), claimable[o.name], tuple(self.claimed[o.name]),
+                                 *self.terms[o.name])
+                for o in s.orchestrators if o.name in self.offers}
 
     def holder(self, name: str) -> dict:
         """A delegator's own: its bond staying at each node, and each node's
@@ -290,7 +334,7 @@ class FastWorld:
             if act.to is not None:
                 key = (act.to, act.capability)
                 taken[key] = taken.get(key, 0) + 1
-                capacity = next(x.capacity for x in self.nodes[act.to].offers if x.capability == act.capability)
+                capacity = self.offers[act.to][act.capability][1]
                 if taken[key] > capacity:
                     out.append({"outcome": "refused", "code": "no_capacity", "booked_micro_usdc": 0})
                     continue
@@ -305,10 +349,18 @@ class FastWorld:
         """One act on stake as its ledger step: succeeded, or refused with the
         calculator's code. A claim's mint is the ledger's LPT minted after it
         less before; a withdrawal's LPT is the sum of the stored parts it names."""
-        if not isinstance(act, StakeAct) or act.act not in CARRIED:
+        if not isinstance(act, StakeAct) or act.act not in CARRIED + OPERATED:
             raise FastWorldError(f"{act!r}: the fast world has no ledger step for this act")
         r, a, results = self.chain_round, act.args, {}
-        if act.act == "transfer":
+        if act.act in ("offer", "withdraw-offer"):
+            return self.offer(act)
+        if act.act in ("set-cut", "set-fee-share"):
+            value = a["cut_millionths"] if act.act == "set-cut" else a["kept_millionths"]
+            field = "cut_millionths" if act.act == "set-cut" else "kept_millionths"
+            got = self.step(r, act.act.replace("-", "_"), caller=act.who, node=a["node"], **{field: str(value)})
+            if got is None:
+                self.terms[a["node"]][act.act == "set-fee-share"] = value
+        elif act.act == "transfer":
             got = self.step(r, "transfer", holder=act.who, **{"from": a["from"]}, to=a["to"], amount_wei=str(a["amount_wei"]))
         elif act.act == "claim":
             got = self.step(r, "claim", caller=act.who, node=a["node"], earned_round=str(a["earned_round"]),
@@ -424,6 +476,22 @@ class FastWorld:
             step["bought"] = {k: int(bought[label][k]) if k.endswith("micro_usdc") else str(bought[label][k])
                               for k in record.BOUGHT}
 
+    def offer(self, act: StakeAct) -> dict:
+        """An offer or its withdrawal, the simulator's own: no ledger step."""
+        mine, a = self.offers[act.who], act.args
+        code = None
+        if act.act == "withdraw-offer":
+            code = None if mine.pop(a["capability"], None) else "NOT_OFFERED"
+        elif a["capability"] in mine:
+            code = "ALREADY_OFFERED"
+        else:
+            try:
+                scenario.on_face(a["price_micro_usdc"], self.nodes[act.who].face_micro_usdc, act.who, a["capability"])
+                mine[a["capability"]] = (a["price_micro_usdc"], a["capacity"])
+            except scenario.ScenarioError as refused:
+                code = refused.code
+        return {"outcome": "refused" if code else "succeeded", "code": code, "results": {}}
+
     def buy_back(self, rounds: list[dict]) -> dict | None:
         """[buyback]: the seed, a poke and one buy, in the round after the
         last, as the calculator's buyback case gives them for the record's
@@ -468,7 +536,7 @@ class FastWorld:
         if {n: sum(g * c for g, c in t.items()) for n, t in self.tickets.items() if t} != fees:
             raise FastWorldError(f"chain round {r}: the jobs' tickets do not add up to the round's fees")
         read = RoundRead(r, fees, self.stake, self.settled, minted_wei=self.minted, tickets_micro_usdc=self.tickets,
-                         market=self.market_read)
+                         market=self.market_read, offers={n: dict(v) for n, v in self.offers.items()})
         if self.bb is not None:
             self.lines.append({"chain_round": r, "orchestrators": {n: {"tickets_micro_usdc": {str(g): k for g, k in x.items()}}
                                                                    for n, x in self.tickets.items()}})

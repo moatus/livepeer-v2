@@ -35,6 +35,10 @@ class NodeView:
     # it has claimed, oldest first.
     claimable_rounds: tuple[int, ...] = ()
     claimed_rounds: tuple[int, ...] = ()
+    # Its reward cut and fee share as they stand: the last set, which counts
+    # from the round after it was set (R-24), else the defaults.
+    cut_millionths: int = 0
+    fee_share_millionths: int = 10**6
 
 
 @dataclass(frozen=True)
@@ -69,12 +73,25 @@ STAKE_ACTS = {
     "withdraw-fees": ("node", "earned_rounds"),
     "claim": ("node", "earned_round"),
 }
+# A node's operator's acts on its entry and terms, as lp2-stake spells them
+# (R-01, R-24), and on its offers: `offer` and `withdraw-offer` are the
+# simulator's own names for a runner that registers with the node by
+# heartbeat at a price, and for that runner's leaving.
+OPERATOR_ACTS = {
+    "register": (),
+    "set-cut": ("node", "cut_millionths"),
+    "set-fee-share": ("node", "kept_millionths"),
+    "offer": ("capability", "price_micro_usdc", "capacity"),
+    "withdraw-offer": ("capability",),
+}
+OFFER_ACTS = ("offer", "withdraw-offer")
+ACTS = {**STAKE_ACTS, **OPERATOR_ACTS}
 
 
 @dataclass(frozen=True)
 class StakeAct:
-    """One act of STAKE_ACTS by `who`: `args` by the names STAKE_ACTS gives,
-    nodes by name, amounts as int."""
+    """One act of ACTS by `who` (on stake, rewards, a node's terms or its
+    offers): `args` by the names ACTS gives, nodes by name, amounts as int."""
     who: str
     act: str
     args: dict
@@ -98,6 +115,9 @@ class RoundRead:
     tickets_micro_usdc: dict[str, dict[int, int]] = field(default_factory=dict)
     # With buys on schedule, the round's market step: the round line's `market`.
     market: dict | None = None
+    # Per node, its offers in force once the round's acts are done, by
+    # capability: (price, capacity). None in a world that does not read them.
+    offers: dict[str, dict[str, tuple[int, int]]] | None = None
 
 
 def offers_of(scenario) -> dict[str, NodeView]:

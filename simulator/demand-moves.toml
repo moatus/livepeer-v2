@@ -1,0 +1,109 @@
+# Demand moves from caption to dub at round 4, and the operators answer by
+# their strategies. Six nodes, one capability each, all on one face of
+# 50,000 micro-USDC (so a price change is one face either way):
+#   atlas, borealis   caption, `undercut`: each lowers its price by a face
+#                     while it is not chosen and raises it while it is the
+#                     cheapest by more than a face;
+#   cygnus            caption, `switch_capability`: it may serve dub, and
+#                     withdraws caption and offers dub once a dub-only node
+#                     has settled more than it for 2 rounds;
+#   dorado            dub, `draw_stake`: while its fee share is above its
+#                     stake share it lowers its fee share and reward cut,
+#                     while below it raises its cut;
+#   eridanus          dub, enters at round 5 (node, register, bond, offer);
+#   fornax            caption, `leave_when_unpaid`: withdraws its offer once
+#                     the apps booked it under 100,000 for 2 rounds.
+# Every node also claims what is due. Six holders follow fees from borealis.
+# studio routes by lowest price, clipper by stake. Each app and node pair
+# stays under 8 tickets a round: at most 3 jobs of at most 3 faces, or 2 of
+# 3 faces and 1 of 2.
+# 14 rounds: 3 before the shift and 11 after, in which prices settle, cygnus
+# switches, and stake follows the fees (fast, cygnus' stake share goes from
+# 14% to 28% against its fee share of 54% to 90%). Live, the switch and the
+# stake moves come about a round later, as fees settle a round after their
+# jobs. Budgets of 1,000 USDC carry the same file for 500 rounds and more.
+#   simulator/run simulator/demand-moves.toml --fast
+#   simulator/run simulator/demand-moves.toml
+# [deployment] shortens two waits, as stake-follows-fees.toml does.
+name = "demand-moves"
+seed = 29
+rounds = 14
+
+[deployment]                              # each listed in run.json as a stand-in
+reward_delay_rounds = 1                   # the rulebook's 7: a round is claimable the next
+unbonding_period_rounds = 2               # the rulebook's 21: a transfer arrives 2 rounds on
+
+[capabilities]
+caption = { runner = "hello-world" }
+dub     = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 1000
+strategy = "undercut"
+offers = [ { capability = "caption", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 40000 } ]
+
+[[orchestrators]]
+name = "borealis"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 500
+strategy = "undercut"
+offers = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]
+
+[[orchestrators]]
+name = "cygnus"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 800
+strategy = "switch_capability"
+patience_rounds = 2                       # dub must pay better in 2 ended rounds running
+switch_cost_micro_usdc = 50000            # booked once, in the round it switches
+offers    = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]
+may_offer = [ { capability = "dub",     price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]
+
+[[orchestrators]]
+name = "dorado"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 300
+strategy = "draw_stake"
+step_millionths = 100000                  # a tenth of a whole a round
+offers = [ { capability = "dub", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]
+
+[[orchestrators]]
+name = "eridanus"
+self_stake_lpt = 400
+enter_round = 5
+strategy = "claim_due"
+ticket_face_micro_usdc = 50000
+offers = [ { capability = "dub", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]
+
+[[orchestrators]]
+name = "fornax"
+self_stake_lpt = 1500
+strategy = "leave_when_unpaid"
+unpaid_rounds = 2
+least_fees_micro_usdc = 100000
+ticket_face_micro_usdc = 50000
+offers = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 1000000000               # 1,000 USDC: enough for 500 rounds and more
+route = "lowest_price"
+demand = { caption = 3 }
+demand_from = [ { round = 4, demand = { caption = 1, dub = 3 } } ]
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 1000000000               # 1,000 USDC: enough for 500 rounds and more
+route = "stake_weighted"
+demand = { caption = 2 }
+demand_from = [ { round = 4, demand = { dub = 2 } } ]
+
+[[delegators]]
+name = "holder"
+count = 6
+lpt = 200
+strategy = "follow_fees"
+fee_rounds = 2
+start_on = "borealis"

@@ -1,0 +1,83 @@
+# cygnus' face is 50000; its may_offer price of 120000 is not a whole number of faces.
+name = "price-not-on-face-may-offer"
+seed = 29
+rounds = 4
+
+[deployment]                              # each listed in run.json as a stand-in
+reward_delay_rounds = 1                   # the rulebook's 7: a round is claimable the next
+unbonding_period_rounds = 2               # the rulebook's 21: a transfer arrives 2 rounds on
+
+[capabilities]
+caption = { runner = "hello-world" }
+dub     = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 1000
+strategy = "undercut"
+offers = [ { capability = "caption", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 40000 } ]
+
+[[orchestrators]]
+name = "borealis"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 500
+strategy = "undercut"
+offers = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]
+
+[[orchestrators]]
+name = "cygnus"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 800
+strategy = "switch_capability"
+patience_rounds = 1                       # dub must pay better in 2 ended rounds running
+switch_cost_micro_usdc = 50000            # booked once, in the round it switches
+offers    = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]
+may_offer = [ { capability = "dub",     price_micro_usdc = 120000, capacity = 4, cost_micro_usdc = 60000 } ]
+
+[[orchestrators]]
+name = "dorado"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 300
+strategy = "draw_stake"
+step_millionths = 100000                  # a tenth of a whole a round
+offers = [ { capability = "dub", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]
+
+[[orchestrators]]
+name = "eridanus"
+self_stake_lpt = 400
+enter_round = 2
+strategy = "claim_due"
+ticket_face_micro_usdc = 50000
+offers = [ { capability = "dub", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]
+
+[[orchestrators]]
+name = "fornax"
+self_stake_lpt = 1500
+strategy = "leave_when_unpaid"
+unpaid_rounds = 2
+least_fees_micro_usdc = 100000
+ticket_face_micro_usdc = 50000
+offers = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 3 }
+demand_from = [ { round = 2, demand = { caption = 1, dub = 3 } } ]
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 100000000
+route = "stake_weighted"
+demand = { caption = 2 }
+demand_from = [ { round = 2, demand = { dub = 2 } } ]
+
+[[delegators]]
+name = "holder"
+count = 6
+lpt = 200
+strategy = "follow_fees"
+fee_rounds = 2
+start_on = "borealis"

@@ -33,6 +33,15 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
     app decides from what it sees and the world does its acts. The last round played."""
     r = 0
     for r in range(1, s.rounds + 1):
+        # A node entering in this round starts, registers, bonds its own stake
+        # and makes its offers before any participant sees the round.
+        for o in s.orchestrators:
+            if o.enter_round == r > 1:
+                for act, came in world.enter(o):
+                    rec.act(record.stake_line(r, act, came["outcome"], came["code"], came["results"]))
+                say(f"  round {r}: {o.name} entered: " + "; ".join(f"{a['act']} {a.get('capability', '')}".strip()
+                                                                  + ("" if a["outcome"] == "succeeded" else f" refused {a['code']}")
+                                                                  for a in rec.by_round[r] if a["who"] == o.name))
         # The apps that send at once decide first, and all their jobs go
         # together; then each other app, in the file's order, one job after another.
         at_once = [a for a in s.apps if a.send == scenario.AT_ONCE]
@@ -46,8 +55,8 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
             for act in jobs_of(app, world, rec, s, r):
                 done = world.apply(act)
                 rec.act(record.job_line(r, act, done["outcome"], done["code"], done["booked_micro_usdc"]))
-        decided = {o.name: strategies.operate(o, world.view(o.name), lambda purpose, n=o.name: s.draw(n, r, purpose))
-                   for o in s.orchestrators}
+        decided = {o.name: strategies.operate(o, operator_view(o, world, rec, r), lambda purpose, n=o.name: s.draw(n, r, purpose))
+                   for o in s.orchestrators if o.enter_round <= r}
         decided.update({d.name: strategies.delegate(d, world.view(d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
                         for d in s.delegators})
         if any(decided.values()):
@@ -67,6 +76,9 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
                 f" fees settled {line['fees_micro_usdc']:,} micro-USDC, carried {line['carried_micro_usdc']:,}")
             if s.delegators or any(o.strategy != "hold" for o in s.orchestrators):
                 say(stake_summary(line, rec.by_round.get(r, [])))
+            moves = offer_summary(rec.by_round.get(r, []), line)
+            if moves:
+                say(moves)
     drained = 0
     while rec.unsettled() and drained < record.DRAIN_ROUNDS:
         drained += 1
@@ -96,6 +108,43 @@ def market(s: scenario.Scenario, world, rec: record.Record, r: int | None) -> No
     trades = [(t.name, x) for t in s.traders for x in s.trades(t, r)] if r is not None and r <= s.rounds else []
     for line in world.market(r, trades):
         rec.act(line)
+
+
+def operator_view(o: scenario.Orchestrator, world, rec: record.Record, r: int):
+    """An operator's view, with its own record in `me`: `own_by_round`, one
+    entry per file round from the one it entered in to this one, oldest first:
+    its jobs served and booked by capability, its cost (the round line's, and
+    for this round its jobs served at the file's cost) and its switches."""
+    view = world.view(o.name)
+    costs = {x.capability: x.cost_micro_usdc for x in o.offers + o.may_offer}
+    lines = {line["round"]: line for line in rec.rounds}
+    own = []
+    for rr in range(o.enter_round, r + 1):
+        served, booked = {}, {}
+        for a in rec.by_round.get(rr, []):
+            if a["act"] == "job" and a["to"] == o.name:
+                booked[a["capability"]] = booked.get(a["capability"], 0) + a["booked_micro_usdc"]
+                if a["outcome"] == "succeeded":
+                    served[a["capability"]] = served.get(a["capability"], 0) + 1
+        node = lines[rr]["orchestrators"][o.name] if rr in lines else None
+        own.append({"round": rr, "served": served, "booked_micro_usdc": booked,
+                    "cost_micro_usdc": node["cost"] if node else sum(costs[c] * n for c, n in served.items()),
+                    "switches": len(node.get("switches", [])) if node else 0})
+    return dataclasses.replace(view, me={**view.me, "own_by_round": own})
+
+
+def offer_summary(acts: list[dict], line: dict) -> str:
+    """A round's acts on offers and terms, in a line, and the switches."""
+    said = []
+    for a in acts:
+        if a["act"] in ("offer", "withdraw-offer", "set-cut", "set-fee-share"):
+            what = {"offer": lambda: f"offers {a['capability']} at {a['price_micro_usdc']:,}",
+                    "withdraw-offer": lambda: f"withdraws {a['capability']}",
+                    "set-cut": lambda: f"sets its reward cut to {a['cut_millionths']:,}",
+                    "set-fee-share": lambda: f"sets its fee share to {a['kept_millionths']:,}"}[a["act"]]()
+            said.append(f"{a['who']} {what}" + ("" if a["outcome"] == "succeeded" else f" (refused {a['code']})"))
+    moved = [f"{n} switched {x['from']} to {x['to']}" for n, o in line["orchestrators"].items() for x in o.get("switches", [])]
+    return "    " + "; ".join(said + moved) if said or moved else ""
 
 
 def share(millionths: int | None) -> str:
