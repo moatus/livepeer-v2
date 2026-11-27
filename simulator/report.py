@@ -37,7 +37,8 @@ reward charts, with a sentence.
 
 Each fault of [[faults]] is shaded rounds on the share and reward charts,
 with sentences: a down node's fees before and during the fault, where its
-jobs went and what they would have paid it at its own price, its cohort
+jobs went and what they would have paid it at its own price had every
+one of them been routed to it (an upper bound, not fees it lost), its cohort
 (the tickets it held at the stop: settled while down, settled late, lost or
 unresolved, with amounts, and those the run's own account sent again), and
 what the stake cap left in those rounds; a stopped keeper's round length in
@@ -585,7 +586,8 @@ def changes(s, run: dict, rounds: list[dict]) -> list[dict]:
 def faults(s, run: dict, acts: list[dict], rounds: list[dict], per: list[dict]) -> list[dict]:
     """What each fault cost, from the record: for a down node, its fees in
     the rounds before and during it, where the jobs of its down rounds went
-    and what they would have paid it at its own price, the capped LPT of
+    and what they would have paid it at its own price had every one been
+    routed to it (an upper bound: the routes might not have chosen it), the capped LPT of
     those rounds, and its cohort by state; for a stopped keeper, its round's
     length in blocks."""
     if s is None or not s.faults or not run.get("faults"):
@@ -644,7 +646,9 @@ def fault_said(x: dict, fast: bool) -> str:
     if went:
         jobs = sum(v["jobs"] for v in x["went"].values())
         said.append(f"Its offers were in no view, so the {jobs} job(s) of its capabilities in those rounds went elsewhere:"
-                    f" {', '.join(went)}. At its own price they would have paid it {usdc(x['own_price_micro_usdc'])} USDC.")
+                    f" {', '.join(went)}. Had every one of them been routed to {x['node']}, at its own price they would"
+                    f" have paid it {usdc(x['own_price_micro_usdc'])} USDC: an upper bound, not fees it lost, since each"
+                    " app's route chooses among the nodes in view and might not have chosen it.")
     said.append(f"The stake cap left {lpt(x['capped_wei'])} LPT of those rounds' reward unpaid.")
     if fast:
         said.append("The fast model settles every job in the round it was sent, so the node held no ticket when it stopped.")

@@ -1010,7 +1010,7 @@ class LiveWorld:
         self.tally.end_round()
         self.node_jobs = {}
         read = RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets, market,
-                         offers=self.listing())
+                         offers=self.offers_at_end(r))
         if self.validating:
             read = self.validated(read, ended)
         return read
@@ -1045,6 +1045,16 @@ class LiveWorld:
                 paid[c.name("0x" + lg["topics"][2][-40:])] = int(lg["data"][2 + 64:2 + 128], 16)  # (payout, paid, cut, pot)
         return dataclasses.replace(read, scores=scores, members=members,
                                    validator_pay={"validators_wei": words[0], "treasury_wei": words[1], "paid_wei": paid})
+
+    def offers_at_end(self, r: int) -> dict[str, dict[str, tuple[int, int]]]:
+        """Each node's offers at the end of chain round r as discovery lists
+        them, except a node down in that round: discovery cannot list it, and
+        a fault withdraws nothing, so its offers in force stand."""
+        out = self.listing()
+        for o in self.s.orchestrators:
+            if self.s.down(o.name, r - self.first + 1):
+                out[o.name] = dict(self.offers.get(o.name, {}))
+        return out
 
     def wait_round_end(self, r: int) -> None:
         """Wait for chain round r to end, searching for a node's redemption
@@ -1128,7 +1138,11 @@ class LiveWorld:
             def done():
                 if c.current_round() > here:
                     raise c.Failed(f"{name}: chain round {here} ended before {what}")
-                return ready()
+                if not ready():
+                    return False
+                if c.current_round() > here:  # ready only once the round had ended
+                    raise c.Failed(f"{name}: chain round {here} ended before {what}")
+                return True
             try:
                 wait(what, done, ROUND_WAIT)
             except c.Failed as failed:
@@ -1145,8 +1159,12 @@ class LiveWorld:
         offers = {x for x in self.offered() if x[0] == node}
         if act == "stop":
             self.down[i] = self.kill(node, here)
-            before_the_round_ends(f"discovery to drop {node}'s offers", lambda: not (self.listed() & offers))
-            self.refresh_engines()
+            def dropped() -> bool:
+                if self.listed() & offers:
+                    return False
+                self.refresh_engines()
+                return True
+            before_the_round_ends(f"discovery to drop {node}'s offers and every app to read it", dropped)
             self.say(f"    {node} stopped in chain round {here} at block {self.down[i]['stopped_block']}, holding"
                      f" {len(self.down[i]['candidates'])} unredeemed ticket(s); discovery no longer lists it")
             return
@@ -1217,20 +1235,22 @@ class LiveWorld:
         """run.json's faults, in the file's order, once the drain has ended:
         each node's stop and start, its candidates, and its cohort with each
         ticket's end, from every FeeSettled matched by the signature in its
-        redemption (record.cohort); a ticket in an earlier fault's cohort is in
-        no later one. Each keeper fault's round length, measured."""
+        redemption (record.cohort); a ticket in the cohort of a fault that
+        stopped earlier is in no later one, whatever the file's order. Each
+        keeper fault's round length, measured."""
         every = c.settlements()
         redeemer = c.ADDR["Redeemer"].lower()
-        out, taken = [], set()
-        for i, f in enumerate(self.s.faults):
+        out, taken = {}, set()
+        for i in sorted(range(len(self.s.faults)), key=lambda i: self.s.faults[i].from_round):
+            f = self.s.faults[i]
             seen = self.down.get(i, {})
             first = self.first
             if f.service == scenario.KEEPER_SERVICE:
                 length = seen.get("length_blocks")
-                out.append({"service": f.service, "from_round": f.from_round,
-                            "stopped_chain_round": seen.get("stopped_chain_round", first + f.from_round - 1),
-                            "stopped_block": seen.get("stopped_block"), "started_block": seen.get("started_block"),
-                            "length_blocks": length, "late_blocks": None if length is None else length - scenario.ROUND_BLOCKS})
+                out[i] = {"service": f.service, "from_round": f.from_round,
+                          "stopped_chain_round": seen.get("stopped_chain_round", first + f.from_round - 1),
+                          "stopped_block": seen.get("stopped_block"), "started_block": seen.get("started_block"),
+                          "length_blocks": length, "late_blocks": None if length is None else length - scenario.ROUND_BLOCKS}
                 continue
             mine = {x["sig"]: {"block": x["block"], "by": "run" if x["from"].lower() == redeemer else "node"}
                     for x in every if c.name(x["node"]) == f.node}
@@ -1238,13 +1258,13 @@ class LiveWorld:
             dropped, tickets = ([], []) if seen.get("started_block") is None else record.cohort(
                 candidates, mine, seen["stopped_block"], seen["started_block"], seen["started_chain_round"])
             taken |= {x["sig"] for x in tickets}
-            out.append({"service": f.service, "node": f.node, "from_round": f.from_round, "back_round": f.back_round,
-                        "stopped_chain_round": seen.get("stopped_chain_round", first + f.from_round - 1),
-                        "started_chain_round": seen.get("started_chain_round") or first + f.back_round - 1,
-                        "stopped_block": seen.get("stopped_block"), "started_block": seen.get("started_block"),
-                        "candidates": len(dropped) + len(tickets), "dropped": dropped, "cohort": tickets,
-                        "by_state": record.by_state(tickets)})
-        return out
+            out[i] = {"service": f.service, "node": f.node, "from_round": f.from_round, "back_round": f.back_round,
+                      "stopped_chain_round": seen.get("stopped_chain_round", first + f.from_round - 1),
+                      "started_chain_round": seen.get("started_chain_round") or first + f.back_round - 1,
+                      "stopped_block": seen.get("stopped_block"), "started_block": seen.get("started_block"),
+                      "candidates": len(dropped) + len(tickets), "dropped": dropped, "cohort": tickets,
+                      "by_state": record.by_state(tickets)}
+        return [out[i] for i in range(len(self.s.faults))]
 
     @staticmethod
     def faults_said(faults: list[dict]) -> list[str]:

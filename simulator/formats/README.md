@@ -257,7 +257,8 @@ service or node the file or the simulator does not have `UNKNOWN_NAME`):
 
 A value out of its range, two faults of one node whose down rounds overlap,
 or two keeper faults in one round are `SCENARIO_UNREADABLE`; faults of
-different nodes may run at once. A down node's offers are in no view in its
+different nodes may run at once. A node is not down before it enters:
+`from_round` is at least its `enter_round`, or the file is `SCENARIO_UNREADABLE`. A down node's offers are in no view in its
 down rounds, so every route chooses among the other nodes with its ordinary
 choice, or records `no_offering`; no job is sent to it, and its operator
 decides nothing. That is the smallest honest choice: an app learns of the
@@ -274,8 +275,9 @@ are the candidates. The run waits until discovery no longer lists the node.
 At `back_round` it starts the node again with the same keys, ports, data
 directory and runner file, after reading the **start block**, and waits
 until discovery and each app's Builder Core list it again. A wait that
-reaches the end of its chain round stops the run `INCOMPLETE`, naming the
-fault. A candidate with a `FeeSettled` at or before the stop block (matched
+reaches the end of its chain round, or is ready only once the round has
+ended, stops the run `INCOMPLETE`, naming the fault; the apps' reading of
+discovery after a stop is inside that wait. A candidate with a `FeeSettled` at or before the stop block (matched
 by the signature in the redemption's input) is dropped: the node marks a
 ticket redeemed only once it has processed the confirmation. The rest is the
 fault's **cohort**, each ticket ending in one of four states:
@@ -283,8 +285,9 @@ fault's **cohort**, each ticket ending in one of four states:
 start block; `settled_late`, one after it; `lost`, none through the drain,
 its creation round + 2 before the restart's chain round, so it had expired
 (R-22) when the node came back; `unresolved`, none, though still valid at
-the restart. A ticket is in the first cohort it enters only (an expired
-ticket stays unredeemed in the node's database). A ticket the run's own
+the restart. A ticket is in the cohort of the earliest stop it is held at only, whatever
+the faults' order in the file (an expired ticket stays unredeemed in the
+node's database). A ticket the run's own
 account sent again after the node's redemption ran out of gas is marked
 `settled_by` `run`, not `node`. Without a chain every job settles in the
 round it was sent, so a cohort is empty; and a stopped keeper cannot be

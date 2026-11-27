@@ -230,10 +230,6 @@ class Scenario:
         """The node is stopped by a fault in the file's round."""
         return any(f.node == node and f.down(round_) for f in self.faults)
 
-    def faults_at(self, round_: int) -> list[Fault]:
-        """The faults that begin or end at the file's round, in the file's order."""
-        return [f for f in self.faults if round_ in (f.from_round, f.back_round)]
-
     def in_force(self, round_: int) -> dict[str, int]:
         """The values other than the rulebook's in force in the file's round:
         [deployment], then each announcement counting by then."""
@@ -475,15 +471,16 @@ def parse(text: str) -> Scenario:
     return Scenario(top["name"], top["seed"], top["rounds"], capabilities,
                     tuple(orchestrators), tuple(apps), tuple(delegators), changed, pool, hold_ms, tuple(traders),
                     calendar(table_list(top, "announcements"), changed, top["rounds"]),
-                    faults(table_list(top, "faults"), nodes, top["rounds"]))
+                    faults(table_list(top, "faults"), {o.name: o.enter_round for o in orchestrators}, top["rounds"]))
 
 
-def faults(raw: list[dict], nodes: list[str], rounds: int) -> tuple[Fault, ...]:
+def faults(raw: list[dict], nodes: dict[str, int], rounds: int) -> tuple[Fault, ...]:
     """[[faults]]: each a `service` with its own keys. An orchestrator's node
     is down from `from_round` to before `back_round`, 1 <= from < back <=
     rounds; the keeper is stopped in `from_round` (1 to rounds) for
-    `late_blocks` (1 to 500) blocks past the round's 50. Two faults of one
-    node may not overlap, nor two of the keeper."""
+    `late_blocks` (1 to 500) blocks past the round's 50. A node is not down
+    before its enter_round (`nodes`, by name). Two faults of one node may not
+    overlap, nor two of the keeper."""
     out: list[Fault] = []
     for item in raw:
         where = f"the fault of {item.get('node') or item.get('service')}" if isinstance(item.get("service"), str) else "a fault"
@@ -503,6 +500,9 @@ def faults(raw: list[dict], nodes: list[str], rounds: int) -> tuple[Fault, ...]:
             known(item["node"], nodes, where, "node")
             if not 1 <= item["from_round"] < item["back_round"] <= rounds:
                 raise ScenarioError(SCENARIO_UNREADABLE, where, f"from_round < back_round, both from 1 to {rounds}")
+            if item["from_round"] < nodes[item["node"]]:
+                raise ScenarioError(SCENARIO_UNREADABLE, where,
+                                    f"{item['node']} enters in round {nodes[item['node']]}, so it cannot be down before")
             f = Fault(service, item["from_round"], node=item["node"], back_round=item["back_round"])
             if any(g.node == f.node and g.from_round < f.back_round and f.from_round < g.back_round for g in out):
                 raise ScenarioError(SCENARIO_UNREADABLE, where, f"two faults of {f.node} overlap")

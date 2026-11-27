@@ -2436,6 +2436,136 @@ def check_fault_compare(_: scenario.Scenario) -> None:
         expect("the share chart shades atlas's down rounds", page.count("<title>atlas down</title>") >= 3, True)
 
 
+def check_fault_upper_bound(_: scenario.Scenario) -> None:
+    """The page's figure for a down node's jobs is what they would have paid
+    it had every one been routed to it, at its own price: an upper bound.
+    Here atlas is dearer than borealis, so the ordinary route sends it no
+    job even while it is up, and the page must not call that figure fees it
+    lost."""
+    dear = FAULTED.replace("price_micro_usdc = 250000", "price_micro_usdc = 350000")
+    with tempfile.TemporaryDirectory() as tmp:
+        _, folder = fault_run(dear, Path(tmp))
+        _, run, acts, _ = record.read(folder)
+        expect("a dearer atlas gets no job while up", {a["to"] for a in acts if a["act"] == "job"}, {"borealis"})
+        text = html.unescape(re.sub(r"<[^>]+>", " ", report.render(report.figures_of(folder))))
+    for said in ("Before it, atlas settled 0.00 USDC in 2 round(s)",
+                 "Had every one of them been routed to atlas, at its own price they would have paid it 1.40 USDC: an"
+                 " upper bound, not fees it lost"):
+        expect(f"the page says: {said[:60]}...", said in text, True)
+    expect("the page does not say the jobs would have paid it, unqualified",
+           "At its own price they would have paid it" in text, False)
+
+
+def check_fault_cut(_: scenario.Scenario) -> None:
+    """compare's receipts reconcile with a lost ticket before a node-cut
+    change and an actual crossing of it: A (live) lost a 250,000 ticket of
+    round 4 and settled another in round 9, the cut's first; B (fast)
+    settled both in rounds 4 and 8. The lost ticket is counted once, in its
+    share, and never again as crossing the cut."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    loader = SourceFileLoader("compare_tool", str(HERE / "compare"))
+    cmp = module_from_spec(spec_from_loader("compare_tool", loader))
+    loader.exec_module(cmp)
+    s = scenario.read(FORMATS / "market-calendar-faults.toml")
+    g, first = 250000, 10
+
+    def lines(settled: dict[int, int]) -> list[dict]:
+        out = []
+        for r in range(1, 13):
+            n = settled.get(r, 0)
+            kept = n * figures.round_figures(1, {"n": g}, {"n": 0}, s.in_force(r), {"n": {g: 1}})["nodes"]["n"]["kept"]
+            out.append({"round": r, "orchestrators": {"atlas": {"fees": n * g, "kept": kept,
+                                                                "tickets_micro_usdc": {str(g): n} if n else {}}}})
+        return out
+    a_rounds, b_rounds = lines({9: 1}), lines({4: 1, 8: 1})
+    a_run = {"first_chain_round": first, "faults": [{"cohort": [
+        {"state": "lost", "face_micro_usdc": g, "created_chain_round": first + 3}]}]}
+    b_run = {"first_chain_round": first, "faults": [{"cohort": []}]}
+    got = cmp.receipts(a_rounds) - cmp.receipts(b_rounds)
+    lost = cmp.lost_share(s, b_run) - cmp.lost_share(s, a_run)
+    cut = cmp.across_cut(s, a_rounds, b_rounds, a_run, b_run)
+    expect("the receipts' difference, and its two parts", (got, lost, cut), (-175000, -125000, -50000))
+
+
+def check_fault_live(s0: scenario.Scenario) -> None:
+    """The live world's fault steps, against stand-ins. Two disjoint faults
+    of atlas in reverse file order, one ticket held at both stops, valid at
+    the first restart (chain round 4) and expired at the second (7): it is
+    the first stop's, unresolved, not the second's, lost. A stop whose
+    discovery wait, or the apps' refresh, returns only once the chain round
+    has ended stops the run, naming the fault; so does a start whose apps
+    see the node only then. At a round's end a down node's offers in force
+    stand, though discovery cannot list it."""
+    import live
+    lc = live.c
+    s = scenario.parse(FAULTED.replace("rounds = 5", "rounds = 7").replace(
+        'from_round = 3\nback_round = 4', 'from_round = 6\nback_round = 7\n\n[[faults]]\nservice = "orchestrator"\n'
+        'node = "atlas"\nfrom_round = 2\nback_round = 4'))
+    held = [{"app": "studio", "sig": "0a", "face_micro_usdc": 250000, "created_chain_round": 2}]
+    saved = {k: getattr(lc, k) for k in ("settlements", "name", "current_round", "block_number")}
+    saved_addr = dict(lc.ADDR)
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.s, w.first, w.say = s, 1, (lambda line: None)
+    try:
+        lc.settlements, lc.name = (lambda: []), (lambda a: a)
+        lc.ADDR["Redeemer"] = "0x" + "bb" * 20
+        w.down = {0: {"stopped_chain_round": 6, "stopped_block": 300, "started_block": 350, "started_chain_round": 7,
+                      "candidates": held},
+                  1: {"stopped_chain_round": 2, "stopped_block": 100, "started_block": 150, "started_chain_round": 4,
+                      "candidates": held}}
+        got = w.fault_record()
+        expect("the held ticket, by fault in the file's order", [[(x["sig"], x["state"]) for x in f["cohort"]] for f in got],
+               [[], [("0a", "unresolved")]])
+        chain = {"round": 3}
+        lc.current_round = lambda block="latest": chain["round"]
+        lc.block_number = lambda: 500
+        w.chain_round, w.round_start, w.keeper_due = 3, 400, None
+        w.s = scenario.parse(FAULTED)
+        w.offered = lambda: {("atlas", "caption", 1)}
+        w.kill = lambda node, here: {"stopped_block": 500, "candidates": []}
+        w.url = lambda node: f"http://{node}"
+        w.start_orchestrator = lambda *args: None
+        w.node_bin = w.pw = None
+        f = w.s.faults[0]
+
+        def late(value):  # the round ends while this call runs
+            def call():
+                chain["round"] = 4
+                return value
+            return call
+        for what, act, listed, refresh in (
+                ("discovery drops the node only after the round ended", "stop", late(set()), lambda: None),
+                ("the apps' refresh ends after the round ended", "stop", lambda: set(), late(None)),
+                ("the apps see the node again only after the round ended", "start", lambda: {("atlas", "caption", 1)},
+                 late(None))):
+            chain["round"] = 3
+            w.down = {0: {"candidates": []}}
+            w.listed, w.refresh_engines = listed, refresh
+            w.engines = {}
+            try:
+                w.fault(3, f, act)
+                FAILURES.append(f"a fault went on when {what}")
+            except lc.Failed as failed:
+                expect(f"{what}: the run stops naming the fault", "the fault of atlas from round 3" in str(failed), True)
+        chain["round"] = 3
+        w.listed, w.refresh_engines = (lambda: set()), (lambda: None)
+        w.fault(3, f, "stop")  # within the round it goes on
+        # At a round's end a down node's offers in force stand, though
+        # discovery does not list it; a node up is as discovery lists it.
+        w.first, w.offers = 1, {"atlas": {"caption": (250000, 4)}, "borealis": {"caption": (300000, 4)}}
+        w.listing = lambda: {"borealis": {"caption": (300000, 4)}}
+        expect("the offers at the end of a round atlas is down in", w.offers_at_end(3),
+               {"atlas": {"caption": (250000, 4)}, "borealis": {"caption": (300000, 4)}})
+        expect("the offers at the end of a round atlas is up in, as listed", w.offers_at_end(2),
+               {"borealis": {"caption": (300000, 4)}})
+    finally:
+        for k, v in saved.items():
+            setattr(lc, k, v)
+        lc.ADDR.clear()
+        lc.ADDR.update(saved_addr)
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -2471,7 +2601,10 @@ def main() -> int:
                        ("faults: the example and the fast way", check_fault_format),
                        ("faults: the stop's moment and the cohort", check_stop_moment),
                        ("faults: what a fault excuses", check_fault_reconcile),
-                       ("faults: compare and the page", check_fault_compare)):
+                       ("faults: compare and the page", check_fault_compare),
+                       ("faults: the page's upper bound", check_fault_upper_bound),
+                       ("faults: a lost ticket and a node-cut change", check_fault_cut),
+                       ("faults: the live stop, start and cohorts", check_fault_live)):
         before = len(FAILURES)
         print(f"{name}")
         try:
