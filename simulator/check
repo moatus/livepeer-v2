@@ -5,8 +5,10 @@ reader and the calculator. No chain, node or network; seconds.
 - formats/first-loop.toml is read, with the faces, prices and participants
   its conventions give.
 - Each file in formats/wrong/ is refused with the code it is named for.
-- Each draw in formats/draws.jsonl is recomputed from its seed, name, round
-  and purpose, and the jobs it gives.
+- formats/draws.jsonl holds every draw the file's round 2 takes, each
+  recomputed from its seed, name, round and purpose, with the jobs it gives.
+- A zero price, a number too long to read and an empty counted name are
+  refused with their codes.
 - formats/round-2.jsonl, the file's round 2 without newsroom as the fast way
   writes it, is recomputed line for line: the jobs from the demand and the
   lowest_price route, the money from the jobs, and kept, eligible_wei and
@@ -66,14 +68,30 @@ def check_faces(_: scenario.Scenario) -> None:
     named = text.replace('name = "atlas"\n', 'name = "atlas"\nticket_face_micro_usdc = 125000\n')
     atlas = scenario.parse(named).orchestrators[0]
     expect("a named face", (atlas.face_micro_usdc, [o.faces for o in atlas.offers]), (125000, [2, 8]))
-    for what, changed in (("a price under the named face", text.replace('name = "atlas"\n', 'name = "atlas"\nticket_face_micro_usdc = 500000\n')),
-                          ("101 faces", text.replace("price_micro_usdc = 1000000", "price_micro_usdc = 25250000"))):
+    zero = text.replace("price_micro_usdc = 250000,", "price_micro_usdc = 0,")
+    refused(("a price under the named face", text.replace('name = "atlas"\n', 'name = "atlas"\nticket_face_micro_usdc = 500000\n')),
+            ("101 faces", text.replace("price_micro_usdc = 1000000", "price_micro_usdc = 25250000")),
+            ("a zero price on a named face", zero.replace('name = "atlas"\n', 'name = "atlas"\nticket_face_micro_usdc = 250000\n')),
+            ("a zero price as the face", zero), code=scenario.PRICE_NOT_ON_FACE)
+
+
+def check_unreadable(_: scenario.Scenario) -> None:
+    text = (FORMATS / "first-loop.toml").read_text()
+    refused(("a 5,000-digit seed", text.replace("seed = 7", "seed = " + "9" * 5000)),
+            ("an empty counted name", text.replace('name = "holder"', 'name = ""')),
+            code=scenario.SCENARIO_UNREADABLE)
+
+
+def refused(*cases: tuple[str, str], code: str) -> None:
+    for what, changed in cases:
         try:
             scenario.parse(changed)
         except scenario.ScenarioError as error:
-            expect(what, error.code, scenario.PRICE_NOT_ON_FACE)
+            expect(what, error.code, code)
+        except Exception as error:  # noqa: BLE001 - an escape is the failure being checked
+            FAILURES.append(f"{what} escaped as {type(error).__name__}, expected {code}")
         else:
-            FAILURES.append(f"{what} was read, expected {scenario.PRICE_NOT_ON_FACE}")
+            FAILURES.append(f"{what} was read, expected {code}")
 
 
 def check_wrong(_: scenario.Scenario) -> None:
@@ -94,13 +112,20 @@ def check_wrong(_: scenario.Scenario) -> None:
 
 def check_draws(s: scenario.Scenario) -> None:
     apps = {a.name: a for a in s.apps}
-    for line in (FORMATS / "draws.jsonl").read_text().splitlines():
-        d = json.loads(line)
+    lines = [json.loads(line) for line in (FORMATS / "draws.jsonl").read_text().splitlines()]
+    # Every demand that varies takes a draw in round 2; the example holds each one.
+    taken = {(a.name, f"demand/{c}") for a in s.apps for c, base in a.demand.items()
+             if base * a.vary_millionths // scenario.MILLION}
+    expect("round 2's draws in draws.jsonl", sorted((d["name"], d["purpose"]) for d in lines), sorted(taken))
+    for d in lines:
+        what = f"draw {d['seed']}/{d['name']}/{d['round']}/{d['purpose']}"
+        expect(f"{what} seed and round", (d["seed"], d["round"]), (s.seed, 2))
         got = scenario.draw(d["seed"], d["name"], d["round"], d["purpose"])
-        expect(f"draw {d['seed']}/{d['name']}/{d['round']}/{d['purpose']}", str(got), d["draw"])
+        expect(what, str(got), d["draw"])
         capability = d["purpose"].removeprefix("demand/")
-        print(f"   {d['name']} round {d['round']} {capability}: draw {got},"
-              f" {s.jobs(apps[d['name']], capability, d['round'])} jobs")
+        jobs = s.jobs(apps[d["name"]], capability, d["round"])
+        expect(f"{what} jobs", jobs, d["jobs"])
+        print(f"   {d['name']} round {d['round']} {capability}: draw {got}, {jobs} jobs")
 
 
 def lowest_price(s: scenario.Scenario, capability: str) -> tuple[str, scenario.Offer]:
@@ -109,6 +134,12 @@ def lowest_price(s: scenario.Scenario, capability: str) -> tuple[str, scenario.O
               if o.capability == capability]
     _, _, name, offer = min(offers, key=lambda x: x[:2])
     return name, offer
+
+
+def stake_lpt(s: scenario.Scenario, node: str) -> int:
+    """A node's starting stake: its own and every bond that starts on it."""
+    own = next(o.self_stake_lpt for o in s.orchestrators if o.name == node)
+    return own + sum(d.lpt for d in s.delegators if d.start_on == node)
 
 
 def round_lines(s: scenario.Scenario, round_: int) -> list[dict]:
@@ -129,7 +160,7 @@ def round_lines(s: scenario.Scenario, round_: int) -> list[dict]:
     nodes = []
     for o in s.orchestrators:
         nodes.append({"node": o.name, "fees_micro_usdc": str(sum(j["booked_micro_usdc"] for j in jobs if j["to"] == o.name)),
-                      "stake_wei": str(s.stake_lpt(o.name) * scenario.LPT_WEI), "score": str(scenario.MILLION)})
+                      "stake_wei": str(stake_lpt(s, o.name) * scenario.LPT_WEI), "score": str(scenario.MILLION)})
     # R-05: a chain round's ceiling is at emission index one less than the round.
     rewards = calculate("round", {"round": str(chain_round - 1), "nodes": nodes}, parameters, {})
     ceiling = calculate("ceiling", {"round": str(chain_round - 1)}, parameters, {})["ceiling_wei"]
@@ -170,7 +201,7 @@ def main() -> int:
         print(f"failed   formats/first-loop.toml was refused: {error}")
         return 1
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
-                       ("faces", check_faces),
+                       ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record)):
         before = len(FAILURES)
         print(f"{name}")

@@ -92,11 +92,6 @@ class Scenario:
             return base
         return base - vary + self.draw(app.name, round_, f"demand/{capability}") % (2 * vary + 1)
 
-    def stake_lpt(self, node: str) -> int:
-        """A node's starting stake: its own and every bond that starts on it."""
-        own = next(o.self_stake_lpt for o in self.orchestrators if o.name == node)
-        return own + sum(d.lpt for d in self.delegators if d.start_on == node)
-
 
 def draw(seed: int, name: str, round_: int, purpose: str) -> int:
     """The first 8 bytes, big-endian, of SHA-256 of <seed>/<name>/<round>/<purpose>."""
@@ -116,7 +111,7 @@ APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "var
 DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str}
 OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
-POSITIVE = {"rounds", "price_micro_usdc", "capacity", "ticket_face_micro_usdc", "count"}
+POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -130,14 +125,13 @@ def read(path: str | Path) -> Scenario:
 def parse(text: str) -> Scenario:
     try:
         top = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
+    except (tomllib.TOMLDecodeError, ValueError) as error:  # ValueError: a number past Python's digit limit
         raise ScenarioError(SCENARIO_UNREADABLE, "the file", str(error)) from None
     entry(top, TOP, "the file", required=TOP_REQUIRED)
     names: set[str] = set()
 
     def claim(name: str) -> str:
-        if not name or "/" in name:
-            raise ScenarioError(SCENARIO_UNREADABLE, name or "an entry", "a name is not empty and holds no /")
+        valid(name)
         if name in names:
             raise ScenarioError(DUPLICATE_NAME, name, "two participants have this name")
         names.add(name)
@@ -168,7 +162,7 @@ def parse(text: str) -> Scenario:
         face = raw.get("ticket_face_micro_usdc", min(o["price_micro_usdc"] for o in offers))
         checked = []
         for o in offers:
-            faces, rest = divmod(o["price_micro_usdc"], face)
+            faces, rest = divmod(o["price_micro_usdc"], face) if face else (0, 0)
             if rest or not 1 <= faces <= MAX_FACES:
                 raise ScenarioError(PRICE_NOT_ON_FACE, name, f"{o['capability']} at {o['price_micro_usdc']} is not"
                                     f" 1 to {MAX_FACES} whole faces of {face}")
@@ -195,6 +189,7 @@ def parse(text: str) -> Scenario:
         known(raw["strategy"], STRATEGIES, raw["name"], "strategy")
         known(raw["start_on"], nodes, raw["name"], "node")
         count = raw.get("count")
+        valid(raw["name"])
         if count is None:
             expanded = [raw["name"]]
         else:
@@ -205,6 +200,11 @@ def parse(text: str) -> Scenario:
 
     return Scenario(top["name"], top["seed"], top["rounds"], capabilities,
                     tuple(orchestrators), tuple(apps), tuple(delegators))
+
+
+def valid(name: str) -> None:
+    if not name or "/" in name:
+        raise ScenarioError(SCENARIO_UNREADABLE, name or "an entry", "a name is not empty and holds no /")
 
 
 def table_list(top: dict, key: str) -> list[dict]:
