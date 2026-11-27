@@ -126,3 +126,11 @@ parts. Both reads return detached values and compute no reward rule.
 Read a withdrawal's payment from `part(...)["amount_wei"]`.
 Use differences between `result()` snapshots for a claim's minted amount
 and rarer steps.
+
+A buyback `swap` takes exactly one of `usdc_micro_usdc` (buy LPT) or
+`lpt_wei` (sell LPT), with the same v2 fee in either direction.
+Optional case `authority` enables `announce` steps with `caller`,
+`group: "1"` and `values: [node_cut, network_cut]`, using Settings'
+notice and refusals; other groups are unsupported inputs in this case.
+Jobs read the cut effective in their round. With case `observe_pool: true`, the result's `pool_states`
+lists `{step, usdc_micro_usdc, lpt_wei}` after every step, including refusals.

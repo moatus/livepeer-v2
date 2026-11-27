@@ -140,6 +140,59 @@ class BuybackCases(unittest.TestCase):
         supply = int(self.walk['inputs']['lpt_supply_wei'])
         self.assertEqual(result['lpt_supply_wei'], supply - sum(burned))
 
+    def market(self, *steps):
+        return buyback({"lpt_supply_wei": "1000000", "authority": "A", "observe_pool": True,
+                        "steps": [dict(step=str(i), round="1", time="0", **step)
+                                  for i, step in enumerate(steps)]}, self.parameters)
+
+    def test_market_reserves(self):
+        # Buy: floor(100*997*1000/(1000*1000+997*100)) = 90.
+        # Sell: floor(90*997*1100/(1000*910+997*90)) = 98.
+        result = self.market(
+            dict(action="seed", usdc_micro_usdc="1000", lpt_wei="1000"),
+            dict(action="swap", usdc_micro_usdc="100"),
+            dict(action="swap", lpt_wei="90"),
+            dict(action="poke"))
+        self.assertEqual(result["pool_states"], [
+            dict(step="0", usdc_micro_usdc=1000, lpt_wei=1000),
+            dict(step="1", usdc_micro_usdc=1100, lpt_wei=910),
+            dict(step="2", usdc_micro_usdc=1002, lpt_wei=1000),
+            dict(step="3", usdc_micro_usdc=1002, lpt_wei=1000)])
+
+    def test_sell_cumulative_and_buy_after_fall(self):
+        # Sell 1000 into 1000/1000: floor(997000000/1997000)=499.
+        # Old price 1 holds 1800s, new price 501/2000 holds 1800s.
+        steps = [
+            dict(action="seed", usdc_micro_usdc="1000", lpt_wei="1000"),
+            dict(action="poke"),
+            dict(action="swap", lpt_wei="1000"),
+            dict(action="job", face_micro_usdc="200"),
+            dict(action="buy")]
+        for i, step in enumerate(steps):
+            step.update(step=str(i), round="1", time=str([0, 0, 1800, 1800, 3600][i]))
+        result = buyback(dict(lpt_supply_wei="1000000", observe_pool=True, steps=steps), self.parameters)
+        expected = ((1 << 112) * 1800 + ((501 << 112) // 2000) * 1800) // 3600
+        self.assertEqual(len(result["bought"]), 1)
+        self.assertEqual(result["bought"][0]["twap_x112"], expected)
+        self.assertEqual(result["pool_states"][2]["usdc_micro_usdc"], 501)
+
+    def test_announced_cut_notice(self):
+        steps = [dict(step="0", round="2", time="0", action="announce",
+                      caller="A", group="1", values=["800000", "200000"])]
+        for r, held in ((8, 500), (9, 700), (10, 900)):
+            steps.append(dict(step=str(r), round=str(r), time="0",
+                              action="job", face_micro_usdc="1000"))
+            result = buyback(dict(lpt_supply_wei="1", authority="A", steps=steps),
+                             self.parameters)
+            self.assertEqual(result["held_micro_usdc"], held)
+
+    def test_swap_input_token(self):
+        for fields in ({}, dict(lpt_wei="1", usdc_micro_usdc="1"),
+                       dict(lpt_wei="0")):
+            with self.assertRaisesRegex(ValueError, "buyback input error"):
+                self.market(dict(action="seed", usdc_micro_usdc="1000", lpt_wei="1000"),
+                            dict(action="swap", **fields))
+
     def reject(self, inputs, message):
         with self.assertRaisesRegex(ValueError, 'buyback input error.*' + message):
             buyback(inputs, self.parameters)

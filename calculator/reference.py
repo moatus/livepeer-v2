@@ -1115,7 +1115,8 @@ UINT112 = (1 << 112) - 1
 BUYBACK_ACTIONS = {
     "job": {"face_micro_usdc"},
     "seed": {"usdc_micro_usdc", "lpt_wei"},
-    "swap": {"usdc_micro_usdc"},
+    "swap": {"usdc_micro_usdc", "lpt_wei"},
+    "announce": {"caller", "group", "values"},
     "poke": set(),
     "buy": set(),
 }
@@ -1168,6 +1169,8 @@ def buyback(inputs: dict, parameters: Parameters) -> dict:
     last_buy = None              # lastBuyRound, none before the first buy
     observations = None          # (O0, O1), each (cumulative, time)
     bought, refused = [], []
+    pool_states = []
+    settings = Settings(parameters, inputs.get("authority"))
     previous_round, previous_time, labels = 1, 0, set()
 
     for s in inputs["steps"]:
@@ -1192,19 +1195,33 @@ def buyback(inputs: dict, parameters: Parameters) -> dict:
         if action == "job":
             # R-03: the node's cut floors; the network share is the rest.
             face = integer(s["face_micro_usdc"])
-            held += face - face * parameters.node_cut_millionths // MILLION
+            held += face - face * settings.values_at(1, now_round)[0] // MILLION
 
         elif action == "seed":
             pool.move(now, integer(s["usdc_micro_usdc"]), integer(s["lpt_wei"]), 0)
 
         elif action == "swap":
-            usdc_in = integer(s["usdc_micro_usdc"])
+            if ("usdc_micro_usdc" in s) == ("lpt_wei" in s):
+                raise ValueError(f"{where}: swap needs exactly one input token")
             if not (pool.usdc and pool.lpt):
                 raise ValueError(f"{where}: a swap needs both reserves")
-            lpt_out = amount_out(usdc_in, pool.usdc, pool.lpt)
-            if lpt_out == 0:
-                raise ValueError(f"{where}: a swap must receive some LPT")
-            pool.move(now, usdc_in, 0, lpt_out)
+            selling = "lpt_wei" in s
+            quantity = integer(s["lpt_wei"] if selling else s["usdc_micro_usdc"])
+            received = amount_out(quantity, pool.lpt, pool.usdc) if selling else amount_out(quantity, pool.usdc, pool.lpt)
+            if received == 0:
+                token = "USDC" if selling else "LPT"
+                raise ValueError(f"{where}: a swap must receive some {token}")
+            if selling:
+                pool.move(now, -received, quantity, 0)
+            else:
+                pool.move(now, quantity, 0, received)
+
+        elif action == "announce":
+            if integer(s["group"]) != 1:
+                raise ValueError(f"{where}: only group 1 announcements are supported")
+            if "authority" not in inputs:
+                raise ValueError(f"{where}: announcements need an authority")
+            code, _ = settings.announce(s["caller"], 1, s["values"], now_round)
 
         elif action == "poke":
             # Rule 8, refused in rule 11's order (one pool, so never POOL_INVALID).
@@ -1261,10 +1278,11 @@ def buyback(inputs: dict, parameters: Parameters) -> dict:
                                        "lpt_out_wei": lpt_out, "burned_wei": burned,
                                        "max_in_micro_usdc": max_in, "twap_x112": twap})
 
+        pool_states.append({"step": label, "usdc_micro_usdc": pool.usdc, "lpt_wei": pool.lpt})
         if code:
             refused.append({"step": label, "code": code, **({"args": args} if args else {})})
 
-    return {"bought": bought, "refused": refused, "held_micro_usdc": held,
+    return {"bought": bought, "refused": refused, **({"pool_states": pool_states} if inputs.get("observe_pool", False) else {}), "held_micro_usdc": held,
             "reserve_usdc_micro_usdc": pool.usdc, "reserve_lpt_wei": pool.lpt,
             "lpt_supply_wei": supply}
 
