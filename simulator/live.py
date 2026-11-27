@@ -618,18 +618,20 @@ Unit = "fixed"
 
     def chain_totals(self) -> dict:
         """From one read of the Broker's settlements: the number of FeeSettled
-        and the settled total for each payer and node, and the gas the
-        settlement transactions used, from one receipt each."""
-        by = {}
+        and the settled total for each payer and node, each node's node
+        amounts (the part of each ticket the fee cut gives it, R-03), and the
+        gas the settlement transactions used, from one receipt each."""
+        by, node_amount = {}, {}
         txs = []
         for x in c.settlements():
+            node_amount[c.name(x["node"])] = node_amount.get(c.name(x["node"]), 0) + x["node_amount"]
             pair = by.setdefault((c.name(x["payer"]), c.name(x["node"])), [0, 0])
             pair[0] += 1
             pair[1] += x["gross"]
             if x["tx"] not in txs:
                 txs.append(x["tx"])
         gas = sum(int(c.receipt(tx)["gasUsed"], 16) for tx in txs)
-        return {"by_payer_node": by, "transactions": len(txs), "gas": gas}
+        return {"by_payer_node": by, "node_amount": node_amount, "transactions": len(txs), "gas": gas}
 
     def finish(self) -> dict:
         """What the explorer showed at the end: the block its index reached

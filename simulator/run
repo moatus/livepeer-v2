@@ -173,6 +173,15 @@ def live(path: Path, s: scenario.Scenario) -> int:
             say(f"  stand-in: {changed['name']} {changed['value']} (rulebook {changed['rulebook']})")
         say(f"  acts on stake sent again after running out of gas: {world.resent_total}")
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
+        # The fee cut as the chain applied it: each node's node amounts over the
+        # run against the record's kept, the calculator's ticket by ticket.
+        kept = {o.name: sum(line["orchestrators"][o.name]["kept"] for line in rec.rounds) for o in s.orchestrators}
+        chain = {o.name: totals["node_amount"].get(o.name, 0) for o in s.orchestrators}
+        say("  node amounts on the chain against kept in the record: "
+            + ", ".join(f"{n} {chain[n]:,} and {kept[n]:,}" for n in kept))
+        if chain != kept and run["outcome"]["code"] == record.RECONCILED:
+            run["outcome"] = record.outcome(record.CALCULATOR_DIFFERS, len(rec.rounds),
+                                            f"the chain's node amounts over the run are {chain}, the record's kept {kept}")
     except KeyboardInterrupt:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), "the run was stopped")
     except (world_module.c.Failed, world_module.c.NotRun, upstream.NotReady, scenario.ScenarioError,
