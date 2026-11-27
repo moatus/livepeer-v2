@@ -403,6 +403,16 @@ func (s *Session) Send(ctx context.Context, at common.Address, method string, ar
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", method, err)
 	}
+	// Setting the gas limit skips the binding's own estimate, and with it
+	// its check that the destination holds code: an address with none
+	// would take the call, run nothing and succeed. So it is checked here.
+	code, err := s.Client.PendingCodeAt(ctx, at)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", method, err)
+	}
+	if len(code) == 0 {
+		return nil, fmt.Errorf("%s: %w", method, bind.ErrNoCode)
+	}
 	gas, err := s.Client.EstimateGas(ctx, ethereum.CallMsg{From: s.From, To: &at, Data: data})
 	if err != nil {
 		return nil, refused(err)
