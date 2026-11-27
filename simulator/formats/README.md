@@ -222,13 +222,17 @@ script and no network, drawn from the record alone. It adds no field to
 the record. Each figure a rule defines on it is the calculator's for the
 record's fees, stake and tickets, and each round where the record's own
 figure differs is marked. A delegator's **yield** is its LPT reward over
-the run divided by its average bonded stake over the file's rounds. Its
+the run divided by its average bonded stake, sampled at the start of each
+of the file's rounds the record holds, the drain left out: a return in
+simulated LPT over the run, not a yearly rate. Its
 LPT reward is its parts of the rounds its nodes claimed in the run,
 withdrawn or not, from the calculator's ledger replaying the record's
 acts on stake (starting bonds the round before the file's first, each
 act in the chain round of its file round); the report gives it only when
 that replay gives every node's stake and every holder's parts withdrawn
-as the record has them. Its bonded stake in a round is its starting bond
+as the record has them, and every claim minted its earning round's
+eligible reward; a mint that differs is shown as an observation and left
+out of every minted figure. Its bonded stake in a round is its starting bond
 with the bonds, rebonds and unbonds before that round; a transfer moves it
 and it stays bonded. By strategy the report gives count, mean, minimum and
 maximum. A record in an older format, which the reader refuses, still

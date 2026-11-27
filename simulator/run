@@ -122,8 +122,8 @@ def fast(path: Path, s: scenario.Scenario) -> int:
 def leave_report(folder: Path) -> None:
     """The record's report beside it (report.py). A report that cannot be
     made is said, and changes nothing of the run or its outcome."""
-    import report
     try:
+        import report
         say(f"  the report: {report.write(folder)}")
     except Exception as error:  # the run's outcome stands whatever the page does
         say(f"  the report could not be made: {error!r}")

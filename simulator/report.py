@@ -206,7 +206,8 @@ def figures_of(folder: Path) -> dict:
            "first_chain_round": run.get("first_chain_round"), "outcome": run.get("outcome"),
            "reconciled_again": None, "refused": refused, "lacks": lacks(rounds, run) if refused else [],
            "nodes": [], "per_round": [], "run": None, "unsettled": [], "never_minted": None,
-           "buyback": None, "delegators": None, "delegators_why": None, "stand_ins": run.get("stand_ins", [])}
+           "buyback": None, "delegators": None, "delegators_why": None,
+           "delegators_usdc": None, "mint_differs": [], "stand_ins": run.get("stand_ins", [])}
     if s is not None and refused is None:
         out["reconciled_again"] = record.reconcile(s, run, acts, rounds)
     if not rounds:
@@ -243,24 +244,35 @@ def figures_of(folder: Path) -> dict:
                                "profit": kept - o[n]["cost"], "stake_wei": str(stake[n]), "fee_share": fs,
                                "stake_share": ss, "reward_share": None if fs is None or ss is None else min(fs, ss),
                                "eligible_wei": calc["nodes"][n]["eligible_wei"],
-                               "minted_wei": str(claims.get((n, line["chain_round"]), 0)),
+                               "minted_wei": str(claims.get((n, line["chain_round"]), 0)), "mint_checked": True,
                                "claimed": (n, line["chain_round"]) in claims}
         row["kept"] = sum(x["kept"] for x in row["nodes"].values())
         row["network"] = total_fees - row["kept"]
         row["eligible_wei"] = str(sum(int(x["eligible_wei"]) for x in row["nodes"].values()))
-        row["minted_wei"] = str(sum(int(x["minted_wei"]) for x in row["nodes"].values()))
         out["per_round"].append(row)
     per = out["per_round"]
+    out["mint_differs"] = check_mints(per, rounds, acts)
+    for row in per:
+        row["minted_wei"] = str(sum(int(x["minted_wei"]) for x in row["nodes"].values() if x["mint_checked"]))
     total = {k: sum(r[k] for r in per) for k in ("fees", "kept", "network")}
     for k in ("capped_wei", "eligible_wei", "minted_wei"):
         total[k] = str(sum(int(r[k]) for r in per))
     total["unclaimed_wei"] = str(sum(int(x["eligible_wei"]) for r in per for x in r["nodes"].values() if not x["claimed"]))
     total["nodes"] = {n: {k: sum(r["nodes"][n][k] for r in per) for k in ("fees", "kept", "network", "cost", "profit")}
                       for n in nodes}
+    total["minted_unchecked_wei"] = str(sum(int(x["minted_wei"]) for r in per for x in r["nodes"].values()
+                                            if not x["mint_checked"]))
+    played = [r for r in per if not r["drain"]]
     for n in nodes:
-        for k in ("eligible_wei", "minted_wei"):
-            total["nodes"][n][k] = str(sum(int(r["nodes"][n][k]) for r in per))
+        total["nodes"][n]["eligible_wei"] = str(sum(int(r["nodes"][n]["eligible_wei"]) for r in per))
+        total["nodes"][n]["minted_wei"] = str(sum(int(r["nodes"][n]["minted_wei"]) for r in per
+                                                  if r["nodes"][n]["mint_checked"]))
         total["nodes"][n]["own_lpt_wei"] = None
+        # Over every recorded round: the node's fees over all fees, and its round-start stake summed over all stake summed.
+        total["nodes"][n]["fee_share"] = share(total["nodes"][n]["fees"], total["fees"])
+        total["nodes"][n]["stake_share"] = share(sum(int(r["nodes"][n]["stake_wei"]) for r in per),
+                                                 sum(int(x["stake_wei"]) for r in per for x in r["nodes"].values()))
+    total["played_rounds"] = len(played)
     out["run"] = total
     out["buyback"] = {"ran": False, "network_micro_usdc": total["network"]}
     if refused is None and s is not None:
@@ -275,20 +287,63 @@ def figures_of(folder: Path) -> dict:
     return out
 
 
+def check_mints(per: list[dict], rounds: list[dict], acts: list[dict]) -> list[str]:
+    """Each claim's mint against the calculator's eligible reward of its
+    earning round (every score is 10^6), and each round's minted on the chain
+    against its claims. A claim that differs, or names a round the record has
+    no line for, is an observation the page shows as such: its earning
+    round's node is marked unchecked and the round flagged. What differs, in words."""
+    rows = {r["chain_round"]: r for r in per}
+    found = []
+    for a in acts:
+        if a["act"] != "claim" or a["outcome"] != "succeeded":
+            continue
+        row = rows.get(a["earned_round"])
+        if row is None:
+            found.append(f"{a['node']}'s claim of chain round {a['earned_round']} minted {lpt(a['minted_wei'])} LPT, for a"
+                         " round the record has no line for")
+            continue
+        node = row["nodes"][a["node"]]
+        if a["minted_wei"] != node["eligible_wei"]:
+            node["mint_checked"] = False
+            said = (f"{a['node']}'s claim of chain round {a['earned_round']} minted {a['minted_wei']} wei, the calculator's"
+                    f" eligible reward is {node['eligible_wei']}")
+            row["differs"].append(said)
+            found.append(said)
+    for line in rounds:
+        claimed: dict[str, int] = {}
+        for a in acts:
+            if a["round"] == line["round"] and a["act"] == "claim" and a["outcome"] == "succeeded":
+                claimed[a["node"]] = claimed.get(a["node"], 0) + int(a["minted_wei"])
+        for n, o in line["orchestrators"].items():
+            if "minted_wei" in o and int(o["minted_wei"]) != claimed.get(n, 0):
+                said = (f"the chain minted {o['minted_wei']} wei for {n}'s claims in chain round {line['chain_round']},"
+                        f" its claims {claimed.get(n, 0)}")
+                rows[line["chain_round"]]["differs"].append(said)
+                found.append(said)
+    return found
+
+
 def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], claims: dict, refused) -> None:
-    """Each delegator's LPT reward and yield, and by strategy; or why not."""
+    """Each operator's own LPT and each delegator's LPT reward and yield, and
+    by strategy; or why not."""
+    fee_share = any(a["act"] in ("set-fee-share", "withdraw-fees") for a in acts)
+    out["delegators_usdc"] = ("Nodes shared fees in this run; this page does not yet show delegators' USDC fees." if fee_share
+                              else "No node shared its fees with its holders in this run: at the rulebook's default fee"
+                              " share a node keeps all of its half, so no delegator earned USDC.")
     if s is None:
         out["delegators_why"] = "the record's scenario file cannot be read today"
         return
-    if not s.delegators:
-        out["delegators_why"] = "the file has no delegators"
-        return
     if not claims:
-        out["delegators_why"] = (f"no node claimed in this run, so no LPT was minted and no delegator earned any;"
+        out["delegators_why"] = (f"no node claimed in this run, so no LPT was minted and nobody earned any;"
                                  f" the nodes' eligible reward, {lpt(out['run']['eligible_wei'])} LPT, was left unclaimed")
         return
     if refused is not None:
-        out["delegators_why"] = "this record predates per-delegator figures: today's reader refuses it"
+        out["delegators_why"] = "this record predates per-holder figures: today's reader refuses it"
+        return
+    if out["mint_differs"]:
+        out["delegators_why"] = ("a claim's mint differs from the calculator's eligible reward, so no holder's part can be"
+                                 f" checked: {out['mint_differs'][0]}")
         return
     got, why = holders_lpt(s, acts, rounds)
     if got is None:
@@ -296,12 +351,17 @@ def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], cl
         return
     for o in s.orchestrators:
         out["run"]["nodes"][o.name]["own_lpt_wei"] = str(got[o.name])
+    if not s.delegators:
+        out["delegators_why"] = "the file has no delegators"
+        return
+    # Bonded stake is sampled at the start of each of the file's rounds the record holds, the drain left out.
+    sampled = min(s.rounds, out["run"]["played_rounds"]) or 1
     by_round = record.by_round_of(acts)
     holders = []
     strategies_of = run.get("strategies", {})
     for d in s.delegators:
         bonded, held = d.lpt * LPT if d.start_on else 0, 0
-        for r in range(1, s.rounds + 1):
+        for r in range(1, sampled + 1):
             held += bonded  # bonded at the round's start
             for a in by_round.get(r, []):
                 if a["who"] == d.name and a["outcome"] == "succeeded":
@@ -309,7 +369,7 @@ def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], cl
                         bonded += int(a["amount_wei"])
                     elif a["act"] == "unbond":
                         bonded -= int(a["amount_wei"])
-        average = held // s.rounds
+        average = held // sampled
         holders.append({"name": d.name, "strategy": strategies_of.get(d.name, d.strategy), "average_bonded_wei": str(average),
                         "lpt_wei": str(got[d.name]),
                         "yield_ppm": got[d.name] * MILLION // average if average else None})
@@ -324,13 +384,7 @@ def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], cl
                         "lpt_min_wei": str(min(ls)), "lpt_max_wei": str(max(ls)),
                         "yield_mean_ppm": sum(ys) // len(ys) if ys else None, "yield_min_ppm": min(ys) if ys else None,
                         "yield_max_ppm": max(ys) if ys else None})
-    fee_share = any(a["act"] in ("set-fee-share", "withdraw-fees") for a in acts)
-    out["delegators"] = {"holders": holders, "by_strategy": summary,
-                         "usdc": None if fee_share else
-                         "No node shared its fees with its holders in this run: at the rulebook's default fee share a node"
-                         " keeps all of its half, so no delegator earned USDC."}
-    if fee_share:
-        out["delegators"]["usdc"] = "Nodes shared fees in this run; this page does not yet show delegators' USDC fees."
+    out["delegators"] = {"holders": holders, "by_strategy": summary, "sampled_rounds": sampled}
 
 
 # --- formatting -------------------------------------------------------------------
@@ -351,6 +405,16 @@ def usdc(micro: int) -> str:
 def pct(ppm) -> str:
     """Millionths as a percent to one decimal, rounded down."""
     return "–" if ppm is None else f"{ppm // 10000}.{ppm % 10000 // 1000}%"
+
+
+def share_said(ppm, why: str) -> str:
+    """A share, or in words why it has none."""
+    return why if ppm is None else pct(ppm)
+
+
+def gap(slot: float) -> float:
+    """The space between two bars: 2 to 4 units, never more than a fifth of the slot, so a bar is never narrower than nothing."""
+    return min(4.0, slot / 5)
 
 
 def ratio(part: int, whole: int) -> int | None:
@@ -402,7 +466,7 @@ def share_chart(node: str, per: list[dict]) -> str:
     for i, r in enumerate(per):
         x = r["nodes"][node]
         if x["reward_share"] is not None and x["reward_share"] > 0:
-            parts.append(f'<rect x="{xs[i] - bw / 2 + 1:.1f}" y="{y(x["reward_share"]):.1f}" width="{bw - 2:.1f}"'
+            parts.append(f'<rect x="{xs[i] - bw / 2 + gap(bw) / 2:.1f}" y="{y(x["reward_share"]):.1f}" width="{bw - gap(bw):.1f}"'
                          f' height="{y(0) - y(x["reward_share"]):.1f}" fill="{REWARD}"><title>round {r["round"]}:'
                          f' reward share {pct(x["reward_share"])}</title></rect>')
     for key, colour in (("stake_share", STAKE), ("fee_share", FEE)):
@@ -448,19 +512,25 @@ def reward_chart(per: list[dict]) -> str:
                      f'<text x="{left - 4}" y="{y(v) + 4:.1f}" text-anchor="end">{lpt(v).split(".")[0]}</text>')
     step = max(1, n // 20)
     for i, r in enumerate(per):
-        x0 = left + i * bw + 2
+        x0, width = left + i * bw + gap(bw) / 2, bw - gap(bw)
         minted, eligible, capped = int(r["minted_wei"]), int(r["eligible_wei"]), int(r["capped_wei"])
+        unchecked = [n for n, x in r["nodes"].items() if not x["mint_checked"]]
         base = 0
         for value, colour, label in ((minted, MINTED, "minted for this round"),
                                      (eligible - minted, UNMINTED, "eligible, not minted"),
                                      (capped, CAPPED, "capped")):
             if value > 0:
-                parts.append(f'<rect x="{x0:.1f}" y="{y(base + value):.1f}" width="{bw - 4:.1f}"'
+                parts.append(f'<rect x="{x0:.1f}" y="{y(base + value):.1f}" width="{width:.1f}"'
                              f' height="{max(y(base) - y(base + value) - 2, 0.5):.1f}" fill="{colour}" rx="2">'
                              f'<title>round {r["round"]}: {label} {lpt(value)} LPT</title></rect>')
             base += value
+        if unchecked:  # a claim of this round minted other than the calculator's eligible reward: not shown as minted
+            parts.append(f'<rect x="{x0:.1f}" y="{y(base):.1f}" width="{width:.1f}" height="{y(0) - y(base):.1f}"'
+                         f' fill="none" stroke="#e34948" stroke-width="2"><title>round {r["round"]}: the mint of'
+                         f' {E(", ".join(unchecked))}\'s claim differs from the calculator\'s eligible reward; it is not'
+                         " shown as minted</title></rect>")
         if i % step == 0 or i == n - 1:
-            parts.append(f'<text x="{x0 + (bw - 4) / 2:.1f}" y="{h - 12}" text-anchor="middle">{r["round"]}</text>')
+            parts.append(f'<text x="{x0 + width / 2:.1f}" y="{h - 12}" text-anchor="middle">{r["round"]}</text>')
     parts.append(f'<text x="{(w + left) / 2:.0f}" y="{h - 1}" text-anchor="middle">round (earning)</text>')
     parts.append(f'<text x="12" y="{h / 2:.0f}" transform="rotate(-90 12 {h / 2:.0f})" text-anchor="middle">LPT</text>')
     parts.append("</svg>")
@@ -519,19 +589,29 @@ def headline(f: dict) -> str:
         e = sum(int(r["eligible_wei"]) for r in rows)
         return ratio(e, e + sum(int(r["capped_wei"]) for r in rows))
     last = next((r for r in reversed(per) if r["fees"]), per[-1])
+    unchecked = int(t["minted_unchecked_wei"])
+    if unchecked:
+        minted = (f"{lpt(t['minted_wei'])} LPT", f"minted by claims the calculator agrees with, of {lpt(t['eligible_wei'])}"
+                  f" LPT eligible; claims that differ from it minted {lpt(unchecked)} LPT more, not counted (see the"
+                  " red rounds)")
+    elif int(t["minted_wei"]):
+        minted = (f"{lpt(t['minted_wei'])} LPT", f"minted by claims, of {lpt(t['eligible_wei'])} LPT eligible")
+    else:
+        minted = ("no LPT minted", f"no node claimed; {lpt(t['eligible_wei'])} LPT was eligible")
     tiles = [
         (f"{usdc(t['fees'])} USDC", f"fees settled; the network's half {usdc(t['network'])} USDC"),
-        (pct(balance(per)), f"of the nodes' emission earned over the run ({pct(balance(half))} in the second half of"
-                            " its rounds); the rest is capped_wei: the stake cap, rounding, and rounds with no fees"),
-        (f"{lpt(t['minted_wei'])} LPT", f"minted by claims, of {lpt(t['eligible_wei'])} LPT eligible")
-        if int(t["minted_wei"]) else ("no LPT minted", f"no node claimed; {lpt(t['eligible_wei'])} LPT was eligible"),
+        (pct(balance(per)), f"of the nodes' emission earned over all {len(per)} recorded rounds, the drain included"
+                            f" ({pct(balance(half))} over the last {len(half)} of the file's rounds, the drain left out);"
+                            " the rest is capped_wei: the stake cap, rounding, and rounds with no fees or no stake"),
+        minted,
         (", ".join(f"{n} {pct(last['nodes'][n]['stake_share'])}" for n in nodes),
          f"stake share in round {last['round']}, against fee share "
          + ", ".join(f"{n} {pct(last['nodes'][n]['fee_share'])}" for n in nodes)),
     ]
     if f["delegators"]:
         tiles.append((", ".join(f"{x['strategy']} {pct(x['yield_mean_ppm'])}" for x in f["delegators"]["by_strategy"]),
-                      "delegators' mean LPT yield over the run, by strategy"))
+                      "delegators' mean yield by strategy: LPT reward over the run on simulated bonded LPT,"
+                      " not a yearly rate"))
     tiles.append((", ".join(f"{n} {usdc(t['nodes'][n]['profit'])}" for n in nodes),
                   "operators' USDC profit: fees kept less the file's assumed cost (LPT not priced)"))
     return '<div class="tiles">' + "".join(f'<div class="tile"><b>{E(a)}</b><span>{E(b)}</span></div>'
@@ -564,7 +644,9 @@ def render(f: dict) -> str:
     body.append("<h2>Reward: eligible, minted and capped</h2>")
     body.append('<p class="note">Each bar is a round\'s nodes\' part of the emission, as the calculator divides it:'
                 " what claims minted for that earning round, what was eligible and not minted by the run's end, and"
-                " capped_wei: what the stake cap and rounding leave, and the whole part in a round with no fees.</p>")
+                " capped_wei: what the stake cap and rounding leave, and the whole part in a round with no fees or no stake."
+                " A red outline marks a round one of whose claims minted other than the calculator's eligible reward:"
+                " that mint is not shown as minted.</p>")
     body.append(f'<p class="legend"><span><i class="sw" style="background:{MINTED};height:10px"></i>minted for the round</span>'
                 f'<span><i class="sw" style="background:{UNMINTED};height:10px"></i>eligible, not minted</span>'
                 f'<span><i class="sw" style="background:{CAPPED};height:10px"></i>capped</span></p>')
@@ -577,12 +659,16 @@ def render(f: dict) -> str:
     else:
         final = "so every round's never-minted amount is final at the run's end"
     body.append(f'<p>The record\'s <b>capped</b> amount, {lpt(t["capped_wei"])} LPT over the run, is what the stake cap'
-                " and rounding leave of the nodes' part, all of it in a round with no fees: it is final, and is never minted. It is not R-09's never-minted"
+                " and rounding leave of the nodes' part, all of it in a round with no fees or no stake: it is final, and is never minted. It is not R-09's never-minted"
                 f" amount, which also holds what nobody claimed: {lpt(t['unclaimed_wei'])} LPT was eligible and not"
                 f" claimed by the run's end. A round's never-minted amount is final when its claim window closes, at"
                 f" the end of its chain round plus the reward delay ({nm['delay']}) plus {nm['window']}; the first"
                 f" round's closes at chain round {nm['first_closes']}, and the run's last chain round is"
                 f" {nm['last_chain_round']}, {final}.</p>")
+    if f["mint_differs"]:
+        body.append(f'<p><b>A mint differs from the calculator.</b> {E("; ".join(f["mint_differs"]))}. Those mints'
+                    f" ({lpt(t['minted_unchecked_wei'])} LPT) are observations: they are left out of every minted total,"
+                    " and no holder's LPT is given.</p>")
     body.append("<h2>Fees, the network's half and the buyback</h2>")
     body.append(f"<p>The apps' fees settled to the nodes came to {usdc(t['fees'])} USDC. Of them the nodes kept"
                 f" {usdc(t['kept'])} USDC and the network's half, held for buyback, is {usdc(t['network'])} USDC."
@@ -603,19 +689,22 @@ def render(f: dict) -> str:
                        "minted LPT", "operator's own LPT"], rows))
     body.append("<h2>Delegators</h2>")
     body.append('<p class="note">A delegator\'s yield is its LPT reward over the run divided by its average bonded'
-                " stake over the file's rounds. Its LPT reward is its parts of the rounds its nodes claimed in the run,"
-                " withdrawn or not, the calculator's ledger replaying the record's acts; its bonded stake is its starting"
-                " bond with its bonds and unbonds (a transfer moves it, and it stays bonded).</p>")
+                " stake: a return in simulated LPT on simulated LPT over the run, not a yearly rate. Its LPT reward is its parts"
+                " of the rounds its nodes claimed in the run, withdrawn or not, the calculator's ledger replaying the"
+                " record's acts. Its bonded stake is sampled at the start of each of the file's rounds the record holds,"
+                " the drain left out: its starting bond with its bonds and unbonds before that round (a transfer moves"
+                " it, and it stays bonded).</p>")
     d = f["delegators"]
     if d is None:
         body.append(f"<p>No delegator figures: {E(f['delegators_why'])}.</p>")
+    if f["delegators_usdc"]:
+        body.append(f"<p>{E(f['delegators_usdc'])}</p>")
     else:
         body.append(table(["strategy", "delegators", "mean yield", "min yield", "max yield", "mean LPT", "min LPT",
                            "max LPT"],
                           [[x["strategy"], x["count"], pct(x["yield_mean_ppm"]), pct(x["yield_min_ppm"]),
                             pct(x["yield_max_ppm"]), lpt(x["lpt_mean_wei"]), lpt(x["lpt_min_wei"]), lpt(x["lpt_max_wei"])]
                            for x in d["by_strategy"]]))
-        body.append(f"<p>{E(d['usdc'])}</p>")
         body.append("<details><summary>Each delegator</summary>" + table(
             ["delegator", "strategy", "average bonded LPT", "LPT reward", "yield"],
             [[h["name"], h["strategy"], lpt(h["average_bonded_wei"]), lpt(h["lpt_wei"]), pct(h["yield_ppm"])]
@@ -640,16 +729,26 @@ def render(f: dict) -> str:
         rows, classes = [], []
         for r in per:
             x = r["nodes"][n]
-            rows.append([r["round"], lpt(x["stake_wei"]), pct(x["stake_share"]), pct(x["fee_share"]),
-                         pct(x["reward_share"]), usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]),
-                         lpt(x["eligible_wei"]), lpt(x["minted_wei"])])
-            classes.append("drain" if r["drain"] else "")
+            no_fees, no_stake = "no fees" if not r["fees"] else None, None
+            if x["stake_share"] is None:
+                no_stake = "no stake"
+            rows.append([r["round"], lpt(x["stake_wei"]), share_said(x["stake_share"], "no stake"),
+                         share_said(x["fee_share"], "no fees"), share_said(x["reward_share"], no_fees or no_stake or ""),
+                         usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]), lpt(x["eligible_wei"]),
+                         lpt(x["minted_wei"]) + ("" if x["mint_checked"] else " (differs from the calculator)")])
+            classes.append("differs" if not x["mint_checked"] else ("drain" if r["drain"] else ""))
         x = t["nodes"][n]
-        rows.append(["run", "", "", "", "", usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]),
+        rows.append(["run", "", share_said(x["stake_share"], "no stake"), share_said(x["fee_share"], "no fees"),
+                     "by round only", usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]),
                      lpt(x["eligible_wei"]), lpt(x["minted_wei"])])
         classes.append("")
         body.append(table(["round", "stake LPT", "stake share", "fee share", "reward share", "fees USDC", "kept USDC",
                            "assumed cost USDC", "profit USDC", "eligible LPT", "minted LPT"], rows, classes))
+    body.append('<p class="note">In a run row, a node\'s fee share is its fees over all fees settled in the recorded'
+                " rounds, and its stake share its round-start stake summed over the rounds, over all nodes' summed;"
+                " its reward share is R-08's for a round, so it is given by round only. A share is \"no fees\" or"
+                " \"no stake\" where its round's total is zero. Minted counts only mints the calculator agrees"
+                " with.</p>")
     body.append('<p class="note">USDC to the micro-USDC; LPT to three decimals, rounded down, with every figure exact'
                 " in wei in the data block of this page; shares in percent to one decimal, rounded down.</p>")
     if f["stand_ins"]:

@@ -37,7 +37,7 @@ def main(argv: list[str]) -> int:
         for line in found:
             print(f"differs: {line}")
         print(f"{page}: " + ("differs from its record and the calculator" if found
-                             else "every figure is its record's and the calculator's"))
+                             else "the page its record and the calculator give"))
         return 1 if found else 0
     if len(argv) == 1 or (len(argv) == 3 and argv[1] == "--to"):
         try:
