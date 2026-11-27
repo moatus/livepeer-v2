@@ -872,19 +872,38 @@ def embedded(text: str) -> dict:
 
 
 def verify(folder: Path, text: str) -> list[str]:
-    """What is wrong with a report of this record, or nothing: a buy that
-    does not reconcile; the data block against the figures made again; and
-    the page against the one those figures give."""
+    """What is wrong with a report of this record, or nothing: each round's
+    kept, eligible and capped in its data block against the calculator for
+    the record's fees, stake and tickets; the data block against the figures
+    made again; and the page against the one those figures give."""
     found = []
     try:
         f = embedded(text)
     except ValueError as error:
         return [f"the report has no readable data block: {error}"]
     s, run, acts, rounds, _ = load(folder)
+    changed = s.deployment if s is not None else {}
+    for line, row in zip(rounds, f["per_round"]):
+        o = line["orchestrators"]
+        tickets = {n: record.tickets_of(o[n]) for n in o} if all("tickets_micro_usdc" in x for x in o.values()) else None
+        calc = figures.round_figures(line["chain_round"], {n: x["fees"] for n, x in o.items()},
+                                     {n: int(x["stake_wei"]) for n, x in o.items()}, changed, tickets)
+        if row["capped_wei"] != calc["capped_wei"]:
+            found.append(f"round {row['round']}: the report's capped_wei {row['capped_wei']}, the calculator's"
+                         f" {calc['capped_wei']}")
+        for n, x in row["nodes"].items():
+            if x["eligible_wei"] != calc["nodes"][n]["eligible_wei"]:
+                found.append(f"round {row['round']}: the report's eligible_wei for {n} {x['eligible_wei']}, the"
+                             f" calculator's {calc['nodes'][n]['eligible_wei']}")
+            if tickets is not None and x["kept"] != calc["nodes"][n]["kept"]:
+                found.append(f"round {row['round']}: the report's kept for {n} {x['kept']}, the calculator's"
+                             f" {calc['nodes'][n]['kept']}")
     if f["buyback"]["ran"] and s is not None:
         found_buy = record.buyback_differs(s, run, rounds)
         if found_buy:
             found.append(f"the record's buy does not reconcile with the calculator: {found_buy[0]}: {found_buy[1]}")
+    if len(f["per_round"]) != len(rounds):
+        found.append(f"the report has {len(f['per_round'])} rounds, the record {len(rounds)}")
     again = figures_of(folder)
     if f != again:
         found += [f"the report's {d}" for d in record.differences(f, again)][:10]
