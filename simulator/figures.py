@@ -1,0 +1,51 @@
+"""The record's figures a rule defines, each the calculator's: for one chain
+round's fees and stake, each node's kept fees (R-03) and eligible reward
+(R-08), and what the stake cap and rounding leave of the nodes' part
+(capped_wei, R-05, R-09, R-19).
+
+It calls the calculator in calculator/ under the rulebook below and reads
+nothing else: every way of running computes these figures here.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from functools import cache
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RULEBOOK = "october-main-text-v8"  # the rulebook the record's figures are read under
+SCORE = 10**6  # nobody votes in these runs: every node at the full score
+
+
+class CalculatorMissing(Exception):
+    pass
+
+
+@cache
+def calculator():
+    try:
+        sys.path.insert(0, str(ROOT / "calculator"))
+        from reference import Parameters, calculate
+        values = json.loads((ROOT / "vectors" / f"{RULEBOOK}.json").read_text())["parameters"]
+    except (ImportError, OSError) as error:
+        raise CalculatorMissing(f"the calculator or its examples are missing: {error}") from None
+    return calculate, Parameters.from_strings(values), values
+
+
+def round_figures(chain_round: int, fees: dict[str, int], stake_wei: dict[str, int]) -> dict:
+    """The calculator's figures for a chain round with these fees and stakes,
+    by node: {"capped_wei": str, "nodes": {node: {"kept": int, "eligible_wei": str}}}."""
+    calculate, parameters, values = calculator()
+    nodes = [{"node": n, "fees_micro_usdc": str(fees.get(n, 0)), "stake_wei": str(stake_wei[n]), "score": str(SCORE)}
+             for n in stake_wei]
+    # R-05: a chain round's ceiling is at emission index one less than the round.
+    rewards = calculate("round", {"round": str(chain_round - 1), "nodes": nodes}, parameters, {})
+    ceiling = calculate("ceiling", {"round": str(chain_round - 1)}, parameters, {})["ceiling_wei"]
+    out = {}
+    for n in nodes:
+        split = calculate("fee-split", {"gross_micro_usdc": n["fees_micro_usdc"],
+                                        "kept_millionths": values["default_fee_share_millionths"],
+                                        "bonds_wei": {n["node"]: n["stake_wei"]}}, parameters, {})
+        out[n["node"]] = {"kept": int(split["node_micro_usdc"]), "eligible_wei": str(rewards["paid_wei"][n["node"]])}
+    return {"capped_wei": str(ceiling - rewards["minted_wei"]), "nodes": out}

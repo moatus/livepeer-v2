@@ -10,14 +10,19 @@ reader and the calculator. No chain, node or network; seconds.
 - A zero price, a number too long to read and an empty counted name are
   refused with their codes.
 - formats/round-2.jsonl, the file's round 2 without newsroom as the fast way
-  writes it, is recomputed line for line: the jobs from the demand and the
-  lowest_price route, the money from the jobs, and kept, eligible_wei and
-  capped_wei from the calculator for those fees and that stake.
+  writes it, is recomputed line for line by the simulator's own code: the
+  jobs from each app's decide (strategies.py), the money from the jobs, and
+  the line from the record writer (record.py), whose kept, eligible_wei and
+  capped_wei are the calculator's (figures.py).
+- Each record example is read by the record's reader.
+- That round, as a one-round live record whose explorer showed run.json's
+  figures, reconciles; with one figure changed it gives each failure's code.
 
 Exit 0 passed, 1 failed, 2 could not run.
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import sys
@@ -26,10 +31,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 FORMATS = HERE / "formats"
-RULEBOOK = "october-main-text-v8"  # the rulebook the record's figures are read under
 sys.path.insert(0, str(HERE))
 
+import figures  # noqa: E402
+import record  # noqa: E402
 import scenario  # noqa: E402
+import strategies  # noqa: E402
+import world  # noqa: E402
+from world import RoundRead  # noqa: E402
 
 FAILURES: list[str] = []
 
@@ -37,17 +46,6 @@ FAILURES: list[str] = []
 def expect(what: str, got, want) -> None:
     if got != want:
         FAILURES.append(f"{what}: got {got!r}, expected {want!r}")
-
-
-def calculator():
-    try:
-        sys.path.insert(0, str(ROOT / "calculator"))
-        from reference import Parameters, calculate
-        vectors = json.loads((ROOT / "vectors" / f"{RULEBOOK}.json").read_text())
-    except (ImportError, OSError) as error:
-        print(f"could not run: the calculator or its examples are missing: {error}")
-        sys.exit(2)
-    return calculate, Parameters.from_strings(vectors["parameters"]), vectors["parameters"]
 
 
 def check_scenario(s: scenario.Scenario) -> None:
@@ -128,59 +126,30 @@ def check_draws(s: scenario.Scenario) -> None:
         print(f"   {d['name']} round {d['round']} {capability}: draw {got}, {jobs} jobs")
 
 
-def lowest_price(s: scenario.Scenario, capability: str) -> tuple[str, scenario.Offer]:
-    """The lowest price among the nodes offering it; of equal prices, the name first in byte order."""
-    offers = [(o.price_micro_usdc, n.name.encode(), n.name, o) for n in s.orchestrators for o in n.offers
-              if o.capability == capability]
-    _, _, name, offer = min(offers, key=lambda x: x[:2])
-    return name, offer
-
-
 def stake_lpt(s: scenario.Scenario, node: str) -> int:
     """A node's starting stake: its own and every bond that starts on it."""
     own = next(o.self_stake_lpt for o in s.orchestrators if o.name == node)
     return own + sum(d.lpt for d in s.delegators if d.start_on == node)
 
 
-def round_lines(s: scenario.Scenario, round_: int) -> list[dict]:
-    """The file's round as the fast way records it: every job succeeds and settles in its round."""
-    calculate, parameters, values = calculator()
-    jobs, apps = [], {}
+def fast_round(s: scenario.Scenario, round_: int) -> tuple[list[dict], RoundRead]:
+    """The file's round as the fast way runs it: each app decides from the
+    file's offers, every job succeeds and settles in its round."""
+    view = world.View(round_, world.offers_of(s))
+    acts, fees, settled = [], {}, {}
     for app in s.apps:
-        booked, settled = {}, {}
-        for capability in app.demand:
-            node, offer = lowest_price(s, capability)
-            for _ in range(s.jobs(app, capability, round_)):
-                jobs.append({"round": round_, "who": app.name, "act": "job", "capability": capability, "to": node,
-                             "outcome": "succeeded", "booked_micro_usdc": offer.price_micro_usdc, "_offer": offer})
-                booked[capability] = booked.get(capability, 0) + offer.price_micro_usdc
-                settled[node] = settled.get(node, 0) + offer.price_micro_usdc
-        apps[app.name] = {"booked": booked, "settled": settled, "unserved": 0}
-    chain_round = round_ + 1  # the fast way: the file's round 1 is chain round 2
-    nodes = []
-    for o in s.orchestrators:
-        nodes.append({"node": o.name, "fees_micro_usdc": str(sum(j["booked_micro_usdc"] for j in jobs if j["to"] == o.name)),
-                      "stake_wei": str(stake_lpt(s, o.name) * scenario.LPT_WEI), "score": str(scenario.MILLION)})
-    # R-05: a chain round's ceiling is at emission index one less than the round.
-    rewards = calculate("round", {"round": str(chain_round - 1), "nodes": nodes}, parameters, {})
-    ceiling = calculate("ceiling", {"round": str(chain_round - 1)}, parameters, {})["ceiling_wei"]
-    orchestrators = {}
-    for n in nodes:
-        split = calculate("fee-split", {"gross_micro_usdc": n["fees_micro_usdc"],
-                                        "kept_millionths": values["default_fee_share_millionths"],
-                                        "bonds_wei": {n["node"]: n["stake_wei"]}}, parameters, {})
-        orchestrators[n["node"]] = {
-            "fees": int(n["fees_micro_usdc"]), "kept": split["node_micro_usdc"], "stake_wei": n["stake_wei"],
-            "eligible_wei": str(rewards["paid_wei"][n["node"]]),
-            "cost": sum(j["_offer"].cost_micro_usdc for j in jobs if j["to"] == n["node"])}
-    for j in jobs:
-        del j["_offer"]
-    line = {"round": round_, "chain_round": chain_round,
-            "fees_micro_usdc": sum(o["fees"] for o in orchestrators.values()),
-            "stake_wei": str(sum(int(n["stake_wei"]) for n in nodes)),
-            "capped_wei": str(ceiling - rewards["minted_wei"]),
-            "orchestrators": orchestrators, "apps": apps, "carried_micro_usdc": 0}
-    return jobs + [line]
+        for job in strategies.decide(app, view, lambda purpose, a=app: s.draw(a.name, round_, purpose)):
+            acts.append(record.job_line(round_, job, "succeeded", None, job.price_micro_usdc))
+            fees[job.to] = fees.get(job.to, 0) + job.price_micro_usdc
+            mine = settled.setdefault(app.name, {})
+            mine[job.to] = mine.get(job.to, 0) + job.price_micro_usdc
+    stake = {o.name: stake_lpt(s, o.name) * scenario.LPT_WEI for o in s.orchestrators}
+    return acts, RoundRead(round_ + 1, fees, stake, settled)  # the fast way: the file's round 1 is chain round 2
+
+
+def round_lines(s: scenario.Scenario, round_: int) -> list[dict]:
+    acts, read = fast_round(s, round_)
+    return acts + [record.round_line(s, round_, read, acts, 0)]
 
 
 def check_record(s: scenario.Scenario) -> None:
@@ -194,7 +163,97 @@ def check_record(s: scenario.Scenario) -> None:
                 expect(f"round-2.jsonl line {number} {key}", got.get(key), want.get(key))
 
 
+def check_formats(_: scenario.Scenario) -> None:
+    """Each record example is read by the record's own reader."""
+    for name, reader in (("round-2.jsonl", None), ("refused.jsonl", record.check_act)):
+        for number, line in enumerate(record.read_lines(FORMATS / name), 1):
+            try:
+                (reader or (record.check_round if "chain_round" in line else record.check_act))(line)
+            except record.RecordError as error:
+                FAILURES.append(f"{name} line {number}: {error}")
+    try:
+        record.check_run(json.loads((FORMATS / "run.json").read_text()))
+    except record.RecordError as error:
+        FAILURES.append(f"run.json: {error}")
+    expect("the reader's routes are the strategies' routes", set(scenario.ROUTES), set(strategies.ROUTES))
+
+
+def check_reconcile(s: scenario.Scenario) -> None:
+    """Reconciliation over a record: round-2.jsonl's round as a one-round
+    live run whose explorer showed run.json's figures, then the same record
+    with one figure changed, once for each failure."""
+    run = json.loads((FORMATS / "run.json").read_text())
+    without = dataclasses.replace(s, rounds=1, apps=tuple(a for a in s.apps if a.name != "newsroom"))
+    acts, read = fast_round(without, 2)
+    acts = [{**a, "round": 1} for a in acts]
+    line = record.round_line(without, 1, read, acts, 0)
+    quiet = RoundRead(4, {}, read.stake_wei, {})
+
+    def outcome(acts=acts, rounds=(line,), run=run, s=without) -> str:
+        got = record.reconcile(s, run, list(acts), list(rounds))
+        print(f"   {got['code']}{': ' + got['detail'] if got['detail'] else ''}")
+        return got["code"]
+
+    def changed(value, path, to):
+        value = copy.deepcopy(value)
+        *outer, last = path
+        into = value
+        for key in outer:
+            into = into[key]
+        into[last] = to(into[last])
+        return value
+
+    expect("the record reconciles", outcome(), record.RECONCILED)
+    expect("one ticket more settled", outcome(rounds=[changed(line, ("apps", "studio", "settled", "atlas"),
+                                                              lambda v: v + 250000)]), record.SETTLED_OVER_BOOKED)
+    expect("one job booked less", outcome(acts=[changed(acts[0], ("booked_micro_usdc",), lambda v: 0), *acts[1:]]),
+           record.SETTLED_OVER_BOOKED)
+    expect("a changed eligible_wei", outcome(rounds=[changed(line, ("orchestrators", "atlas", "eligible_wei"),
+                                                             lambda v: str(int(v) + 1))]), record.CALCULATOR_DIFFERS)
+    expect("a changed kept", outcome(rounds=[changed(line, ("orchestrators", "borealis", "kept"), lambda v: v - 1)]),
+           record.CALCULATOR_DIFFERS)
+    expect("a changed capped_wei", outcome(rounds=[changed(line, ("capped_wei",), lambda v: str(int(v) - 1))]),
+           record.CALCULATOR_DIFFERS)
+    expect("the explorer's eligible reward differs", outcome(run=changed(run, ("explorer", "rounds", "3", "eligible_wei", "borealis"),
+                                                                         lambda v: str(int(v) + 1))), record.CALCULATOR_DIFFERS)
+    expect("the explorer's fees differ", outcome(run=changed(run, ("explorer", "rounds", "3", "fees_micro_usdc", "atlas"),
+                                                             lambda v: v - 250000)), record.CALCULATOR_DIFFERS)
+    expect("the explorer's capped amount differs", outcome(run=changed(run, ("explorer", "rounds", "3", "capped_wei"),
+                                                                       lambda v: str(int(v) + 1))), record.CALCULATOR_DIFFERS)
+    expect("the explorer's index behind the chain", outcome(run=changed(run, ("explorer", "block"), lambda v: v - 1)),
+           record.INCOMPLETE)
+    expect("an account the explorer does not name", outcome(run=changed(run, ("explorer", "names"),
+                                                                     lambda v: {k: x for k, x in v.items() if k != "clipper"})),
+           record.INCOMPLETE)
+    expect("a round with no line", outcome(s=dataclasses.replace(without, rounds=2)), record.INCOMPLETE)
+    # Clipper's dub settles nothing: the drain's two rounds end with it unsettled.
+    unpaid = changed(line, ("apps", "clipper", "settled"), lambda v: {"atlas": v["atlas"]})
+    unpaid = changed(unpaid, ("orchestrators", "borealis", "fees"), lambda v: 0)
+    unpaid_read = dataclasses.replace(read, fees_micro_usdc={**read.fees_micro_usdc, "borealis": 0})
+    unpaid = {**unpaid, **{k: v for k, v in record.round_line(without, 1, unpaid_read, acts, 0).items()
+                          if k in ("fees_micro_usdc", "capped_wei", "orchestrators")}}
+    shown = changed(run, ("explorer", "rounds", "3"), lambda v: {
+        "fees_micro_usdc": {n: o["fees"] for n, o in unpaid["orchestrators"].items()},
+        "stake_wei": {n: o["stake_wei"] for n, o in unpaid["orchestrators"].items()},
+        "eligible_wei": {n: o["eligible_wei"] for n, o in unpaid["orchestrators"].items()},
+        "capped_wei": unpaid["capped_wei"]})
+    drained = [record.round_line(without, r, dataclasses.replace(quiet, chain_round=3 + r), acts, 1200000) for r in (2, 3)]
+    for d in drained:
+        shown["explorer"]["rounds"][str(d["chain_round"])] = {
+            "fees_micro_usdc": {n: o["fees"] for n, o in d["orchestrators"].items()},
+            "stake_wei": {n: o["stake_wei"] for n, o in d["orchestrators"].items()},
+            "eligible_wei": {n: o["eligible_wei"] for n, o in d["orchestrators"].items()},
+            "capped_wei": d["capped_wei"]}
+    expect("booked unsettled when the drain ends", outcome(rounds=[unpaid, *drained], run=shown), record.BOOKED_UNSETTLED)
+    expect("booked unsettled with the drain cut short", outcome(rounds=[unpaid, drained[0]], run=shown), record.INCOMPLETE)
+
+
 def main() -> int:
+    try:
+        figures.calculator()
+    except figures.CalculatorMissing as error:
+        print(f"could not run: {error}")
+        return 2
     try:
         s = scenario.read(FORMATS / "first-loop.toml")
     except scenario.ScenarioError as error:
@@ -202,7 +261,8 @@ def main() -> int:
         return 1
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
-                       ("draws", check_draws), ("round-2.jsonl recomputes", check_record)):
+                       ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
+                       ("the record's examples read", check_formats), ("reconciliation", check_reconcile)):
         before = len(FAILURES)
         print(f"{name}")
         step(s)

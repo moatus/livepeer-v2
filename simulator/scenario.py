@@ -86,11 +86,16 @@ class Scenario:
 
     def jobs(self, app: App, capability: str, round_: int) -> int:
         """The jobs an app sends for a capability in the file's round."""
-        base = app.demand[capability]
-        vary = base * app.vary_millionths // MILLION
-        if vary == 0:
-            return base
-        return base - vary + self.draw(app.name, round_, f"demand/{capability}") % (2 * vary + 1)
+        return jobs(app, capability, lambda purpose: self.draw(app.name, round_, purpose))
+
+
+def jobs(app: App, capability: str, draw) -> int:
+    """The jobs an app sends for a capability, `draw(purpose)` being its draw for the round."""
+    base = app.demand[capability]
+    vary = base * app.vary_millionths // MILLION
+    if vary == 0:
+        return base
+    return base - vary + draw(f"demand/{capability}") % (2 * vary + 1)
 
 
 def draw(seed: int, name: str, round_: int, purpose: str) -> int:
