@@ -297,7 +297,8 @@ def deployment(raw: dict) -> dict[str, int]:
     for key, value in raw.items():
         if key not in rulebook:
             raise ScenarioError(UNKNOWN_FIELD, where, f"{key} is not a parameter of the shared examples")
-        whole(value, where, key, positive=False)
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ScenarioError(SCENARIO_UNREADABLE, where, f"{key} is a whole number")
         if key in NOT_TAKEN:
             raise ScenarioError(UNKNOWN_NAME, where, f"the simulator does not change {key}")
         if key not in ADJUSTABLE:

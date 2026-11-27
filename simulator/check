@@ -643,6 +643,7 @@ def check_moving(_: scenario.Scenario) -> None:
             ("a set size of 34", text.replace(deploy, "validator_set_size = 34\n" + deploy)),
             ("a reward delay of 841", text.replace(deploy, "reward_delay_rounds = 841 ")),
             ("a fee cut above a whole", text.replace(deploy, "node_cut_millionths = 1000001\n" + deploy)),
+            ("a negative fee cut", text.replace(deploy, "node_cut_millionths = -1\n" + deploy)),
             code=scenario.VALUE_OUT_OF_RANGE)
     refused(("a notice of 3 rounds", text.replace(deploy, "notice_rounds = 3\n" + deploy)), code=scenario.NOT_ADJUSTABLE)
     refused(("a buyback value", text.replace(deploy, "buyback_every_rounds = 2\n" + deploy)), code=scenario.UNKNOWN_NAME)
