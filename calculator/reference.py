@@ -726,11 +726,8 @@ class Ledger:
                 deepcopy(self.observed[-1]) if len(self.observed) > observed_before else None)
 
     def bond(self, holder: str, node: str) -> dict:
-        """R-15 execution bond and outgoing transfers still counting at node."""
-        return {"staying_wei": self.lpt.staying.get((holder, node), 0),
-                "in_transfer": [{"to": new, "from_round": due, "amount_wei": amount}
-                                for h, old, new, due, amount in self.lpt.transfers
-                                if h == holder and old == node and amount]}
+        """R-15 execution bond remaining at node."""
+        return {"staying_wei": self.lpt.staying.get((holder, node), 0)}
 
     def part(self, holder: str, node: str, earned_round: int | str):
         """R-24 stored node part; None means the node has not claimed."""

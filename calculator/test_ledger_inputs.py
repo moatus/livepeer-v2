@@ -25,16 +25,8 @@ class LedgerInputs(unittest.TestCase):
         for step in steps[:9]:
             replay.apply(step)
         sent = int(steps[8]['amount_wei'])
-        expected = {'staying_wei': int(steps[4]['amount_wei']) - sent,
-                    'in_transfer': [{'to': 'Q', 'amount_wei': sent,
-                                     'from_round': int(steps[8]['round']) + self.parameters.unbonding_period_rounds}]}
+        expected = {'staying_wei': int(steps[4]['amount_wei']) - sent}
         self.assertEqual(replay.bond('H', 'P'), expected)
-        read = replay.bond('H', 'P')
-        read['in_transfer'].clear()
-        self.assertEqual(replay.bond('H', 'P'), expected)
-        for step in steps[9:]:
-            replay.apply(step)
-        self.assertEqual(replay.bond('H', 'P')['in_transfer'], [])
 
     def test_part_read(self):
         doc = json.loads((Path(__file__).resolve().parent.parent /

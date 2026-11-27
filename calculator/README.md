@@ -106,7 +106,7 @@ full-burn restriction.
 same optional configuration as a ledger case; `steps` may be omitted.
 `apply(step)` returns that step's refusal or observation, or `None` on
 unobserved success. `result()` returns a detached snapshot in the existing
-output format. Its cost grows in proportion to the ledger history.
+output format.
 Invalid input raises `ValueError`; discard the replay after such
 an exception. Rule refusals remain usable results.
 
@@ -118,13 +118,11 @@ bond = replay.bond("H", "N")
 part = replay.part("H", "N", 1)
 ```
 
-`bond(holder, node)` returns `staying_wei` and an `in_transfer` list of
-`{to, amount_wei, from_round}` for outgoing transfers still counting at
-that node. These are execution balances, not round-start snapshots.
+`bond(holder, node)` returns `staying_wei`, the execution balance remaining
+at that node, not a round-start snapshot.
 `part(holder, node, earned_round)` returns `None` until the node has claimed,
 then `{amount_wei, withdrawn}` from the stored holder pot, including zero
 parts. Both reads return detached values and compute no reward rule.
 Read a withdrawal's payment from `part(...)["amount_wei"]`.
 Use differences between `result()` snapshots for a claim's minted amount
-and rarer steps. Claimable rounds are not stored: listing them would require applying
-the earning round's delay and claim-window rules, so no such accessor is added.
+and rarer steps.
