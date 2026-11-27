@@ -15,7 +15,11 @@ time>/ (formats/README.md), whose run.json ends with the outcome.
 a record whose round lines' own sums differ from what they are summed from.
 
 Exit 0 RECONCILED, 1 any other outcome or a refused file, 2 could not run.
-LP2_DEMO_PORT_BASE moves the ports, as for the demo.
+LP2_DEMO_PORT_BASE moves the ports, as for the demo. A test fault,
+LP2_SIMULATOR_TEST_FAULT=advertise-at-price:<node>/<capability>, has that node
+advertise that offer at exactly its price, so each of its jobs settles one
+ticket more than it books; such a run ends SETTLED_OVER_BOOKED. A scenario
+file cannot set it, and run.json lists it among the stand-ins.
 """
 from __future__ import annotations
 
@@ -106,6 +110,12 @@ def live(path: Path, s: scenario.Scenario) -> int:
             line = rec.round(r, world.end_round())
             say(f"  drain, round {r} (chain round {line['chain_round']}): fees settled {line['fees_micro_usdc']:,},"
                 f" carried {line['carried_micro_usdc']:,}")
+        totals = world.chain_totals()
+        count = sum(n for n, _ in totals["by_payer_node"].values())
+        say(f"  the chain shows {count} FeeSettled, {sum(v for _, v in totals['by_payer_node'].values()):,} micro-USDC:")
+        for (payer, node), (n, v) in sorted(totals["by_payer_node"].items()):
+            say(f"    {payer} to {node}: {n} FeeSettled, {v:,} micro-USDC")
+        say(f"  settlement gas: {totals['gas']:,} in {totals['transactions']} transaction(s)")
         run["explorer"].update(world.finish())
         named = {n: run["explorer"]["names"].get(n) for n in run["accounts"]}
         say("  the explorer names " + ", ".join(f"{n} as {v!r}" for n, v in named.items()))

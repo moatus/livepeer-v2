@@ -43,6 +43,10 @@ RUNNERS = {"hello-world": ("hello-world/runner.py", "/hello")}
 RESERVED = {"deployer", "Treasury", "Keeper", "G", "Upgrader", "Pauser", "Claims", "StakeLedger"}
 ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should take to end
 EXPLORER_WAIT = 120
+# A test fault, never set by a scenario file: LP2_SIMULATOR_TEST_FAULT=advertise-at-price:<node>/<capability>
+# has that node advertise that offer at exactly its price, not one less, so a job
+# sends one ticket more than its price: the run must end SETTLED_OVER_BOOKED.
+TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
 STAND_INS = ("An earmark of one ticket face for each node, beside the budget",
              "The hello-world runner example serves every capability",
              "cost_micro_usdc, the file's assumed cost of a job",
@@ -65,6 +69,19 @@ def get_json(url: str):
             return json.loads(r.read())
     except (urllib.error.URLError, ConnectionError, OSError, ValueError):
         return None
+
+
+def test_fault(s: scenario.Scenario) -> tuple[str, str] | None:
+    """The (node, capability) LP2_SIMULATOR_TEST_FAULT names, or None when it is unset."""
+    value = os.environ.get(TEST_FAULT, "")
+    if not value:
+        return None
+    kind, _, target = value.partition(":")
+    node, _, capability = target.partition("/")
+    if kind != "advertise-at-price" or not any(o.name == node and any(x.capability == capability for x in o.offers)
+                                               for o in s.orchestrators):
+        raise scenario.ScenarioError(scenario.UNKNOWN_NAME, value, f"{TEST_FAULT} names no fault of an offer in the file")
+    return node, capability
 
 
 def usd(micro: int) -> str:
@@ -94,6 +111,7 @@ class LiveWorld:
         if s.delegators:
             raise scenario.ScenarioError(scenario.UNKNOWN_NAME, s.delegators[0].name,
                                          "the live world runs no delegators yet")
+        self.at_price = test_fault(s)
         self.loop = asyncio.new_event_loop()
         self.stack = contextlib.AsyncExitStack()
         self.engines: dict[str, tuple] = {}
@@ -186,8 +204,12 @@ class LiveWorld:
             raise c.Failed(f"chain round {c.current_round()} began before the run could start in round {first}")
         self.chain_round = self.first = first
         self.say(f"  explorer on http://127.0.0.1:{c.PORT['explorer']}/, keeper running; the file's round 1 is chain round {first}")
+        fault = [f"Test fault: {self.at_price[0]} advertises {self.at_price[1]} at exactly its price"] if self.at_price else []
         return {"first_chain_round": first, "accounts": accounts,
-                "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS),
+                "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
+                                           "advertised_micro_usdc": {x.capability: self.advertised(o.name, x) for x in o.offers}}
+                                  for o in s.orchestrators},
+                "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS) + fault,
                 "node": c.MANIFEST["node"]["commit"]}
 
     def stake(self, who: str, *argv: str) -> None:
@@ -198,6 +220,10 @@ class LiveWorld:
         if not out.splitlines() or not out.splitlines()[-1].startswith("sent:"):
             raise c.Failed(f"lp2-stake {argv[0]} as {who}: {out[-300:]}")
         c.receipt(out.splitlines()[-1].split("tx ")[-1].rstrip(")"))
+
+    def advertised(self, node: str, offer: scenario.Offer) -> int:
+        """What the node advertises for the offer: its price less one, or the price itself under the test fault."""
+        return offer.price_micro_usdc if self.at_price == (node, offer.capability) else offer.advertised_micro_usdc
 
     def start_orchestrator(self, o: scenario.Orchestrator, node_bin: Path, pw: Path) -> None:
         """The unmodified orchestrator for node o: a runner file with one entry
@@ -216,7 +242,7 @@ Capacity = {x.capacity}
 HealthURL = "http://127.0.0.1:{rport}/health"
 HealthCode = 200
 [Runners.PriceInfo]
-Price = {usd(x.advertised_micro_usdc)}
+Price = {usd(self.advertised(o.name, x))}
 Currency = "USD"
 Unit = "fixed"
 """ for x in o.offers))
@@ -233,7 +259,7 @@ Unit = "fixed"
         c.wait_up(f"orchestrator-{o.name}", metrics)
 
     def offered(self) -> set:
-        return {(o.name, x.capability, x.advertised_micro_usdc) for o in self.s.orchestrators for x in o.offers}
+        return {(o.name, x.capability, self.advertised(o.name, x)) for o in self.s.orchestrators for x in o.offers}
 
     def listed(self) -> set:
         """Each (node, capability, advertised price) the discovery service lists now."""
@@ -358,6 +384,21 @@ Unit = "fixed"
                 out["stake_wei"][name] = n.get("stake_wei")
                 out["eligible_wei"][name] = (n.get("computed") or {}).get("eligible_wei")
         return out
+
+    def chain_totals(self) -> dict:
+        """From one read of the Broker's settlements: the number of FeeSettled
+        and the settled total for each payer and node, and the gas the
+        settlement transactions used, from one receipt each."""
+        by = {}
+        txs = []
+        for x in c.settlements():
+            pair = by.setdefault((c.name(x["payer"]), c.name(x["node"])), [0, 0])
+            pair[0] += 1
+            pair[1] += x["gross"]
+            if x["tx"] not in txs:
+                txs.append(x["tx"])
+        gas = sum(int(c.receipt(tx)["gasUsed"], 16) for tx in txs)
+        return {"by_payer_node": by, "transactions": len(txs), "gas": gas}
 
     def finish(self) -> dict:
         """What the explorer showed at the end: the block its index reached
