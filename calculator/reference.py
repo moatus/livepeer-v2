@@ -1,4 +1,3 @@
-from copy import deepcopy
 """Independent integer implementation of rulebook october-main-text-v7.
 
 LPT replay models round-start stake/cuts, bonding, transfers, unbonding,
@@ -18,6 +17,7 @@ keeps v2's cumulative price, and the Buyback pokes and buys against it.
 Only parameters and inputs enter these functions; expected vector outputs do not.
 Amounts returned by calculate() are Python integers in the rulebook's units.
 """
+from copy import deepcopy
 
 from dataclasses import dataclass, replace
 from functools import cache
@@ -518,33 +518,23 @@ class Ledger:
     def __init__(self, inputs: dict, parameters: Parameters):
         inputs = dict(inputs)
         inputs.setdefault("steps", [])
-        steps = inputs["steps"]
         self.parameters = parameters
         self.settings = Settings(parameters, inputs.get("authority"), inputs.get("addresses"))
         self.operators = Operators()
         self.lpt = LptReplay(inputs, parameters, self.settings, self.operators)
         self.previous_round = 0
         self.tickets = {}
-        payers = {s["payer"] for s in steps if "payer" in s}
-        self.deposits = dict.fromkeys(payers, 0)
-        self.earmarks = {p: {} for p in payers}
-        self.paid = {s[key]: 0 for s in steps for key in ("node", "payout") if key in s}
-        self.fees = {}
-        for s in steps:
-            if s["action"] == "fund" and "node" in s:
-                self.earmarks[s["payer"]][s["node"]] = 0
-            if s["action"] == "redeem":
-                self.fees.setdefault(s["round"], {})[s["node"]] = 0
-        self.released = dict.fromkeys(payers, 0)
+        self.deposits, self.earmarks, self.paid = {}, {}, {}
+        self.fees, self.released = {}, {}
         self.payouts, self.pending = {}, {}
         self.used = set()
         self.observed, self.refused = [], []
         self.network = 0
-        self.fee_enabled = any(s["action"] in ("set_fee_share", "withdraw_fees", "release_fee_pots") for s in steps)
+        self.fee_enabled = False
         self.fee_shares, self.fee_snapshots = {}, {}
-        self.fee_pots = {r: dict(nodes) for r, nodes in self.fees.items()}
+        self.fee_pots = {}
         self.fee_drawn, self.pot_released = set(), set()
-        self.withdrawn = {s["holder"]: 0 for s in steps if s["action"] == "withdraw_fees"}
+        self.withdrawn = {}
         self.releases = {}
 
 
@@ -742,8 +732,10 @@ class Ledger:
                                 for h, old, new, due, amount in self.lpt.transfers
                                 if h == holder and old == node and amount]}
 
-    def part(self, holder: str, node: str, earned_round: int):
+    def part(self, holder: str, node: str, earned_round: int | str):
         """R-24 stored node part; None means the node has not claimed."""
+        if isinstance(earned_round, str):
+            earned_round = integer(earned_round)
         key = ('node', earned_round, node)
         if key not in self.lpt.pots:
             return None

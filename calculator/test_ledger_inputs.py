@@ -46,6 +46,7 @@ class LedgerInputs(unittest.TestCase):
             replay.apply(step)
         amount = int(case['expected']['lpt_wei']['D'])
         self.assertEqual(replay.part('D', 'N', 2), {'amount_wei': amount, 'withdrawn': False})
+        self.assertEqual(replay.part('D', 'N', '2'), replay.part('D', 'N', 2))
         before = replay.result()
         for step in case['inputs']['steps'][29:32]:
             replay.apply(step)
