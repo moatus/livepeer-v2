@@ -13,7 +13,7 @@ from pathlib import Path
 
 import figures
 import scenario
-from world import RoundRead
+from world import STAKE_ACTS, RoundRead, StakeAct
 
 RECONCILED = "RECONCILED"
 SETTLED_OVER_BOOKED = "SETTLED_OVER_BOOKED"
@@ -26,12 +26,16 @@ JOB = ("round", "who", "act", "capability", "to", "outcome", "booked_micro_usdc"
 REFUSED_JOB = ("round", "who", "act", "capability", "to", "outcome", "code", "booked_micro_usdc")
 ROUND = ("round", "chain_round", "fees_micro_usdc", "stake_wei", "capped_wei", "orchestrators", "apps",
          "carried_micro_usdc")
-NODE = ("fees", "kept", "stake_wei", "eligible_wei", "cost")
+NODE = ("fees", "kept", "stake_wei", "eligible_wei", "cost", "fee_share_millionths", "stake_share_millionths",
+        "minted_wei")
 APP = ("booked", "settled", "unserved")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
 EXPLORER = ("block", "chain_block", "names", "rounds")
-EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei")
+EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei", "fee_share_ppm", "stake_share_ppm")
+CHANGED = ("name", "value", "rulebook", "counts_from_chain_round")
+# What a stake act that succeeded carries beyond its arguments, read from its transaction.
+RESULTS = {"claim": ("minted_wei",), "withdraw-parts": ("received_wei",)}
 OUTCOME = ("code", "round", "detail")
 
 
@@ -55,11 +59,52 @@ def job_line(round_: int, act, outcome: str, code: str | None, booked: int) -> d
     return line
 
 
+def stake_line(round_: int, act: StakeAct, outcome: str, code: str | None, results: dict | None = None) -> dict:
+    """An act on stake or rewards: its arguments by STAKE_ACTS' names (wei as
+    decimal strings), its outcome, the door's code when refused, and what
+    RESULTS names when it succeeded."""
+    line = {"round": round_, "who": act.who, "act": act.act}
+    for key in STAKE_ACTS[act.act]:
+        value = act.args[key]
+        line[key] = str(value) if key.endswith("_wei") else value
+    line["outcome"] = outcome
+    if outcome != "succeeded":
+        line["code"] = code
+    else:
+        for key in RESULTS.get(act.act, ()):
+            line[key] = str((results or {})[key])
+    return line
+
+
+def share(part: int, total: int) -> int | None:
+    """A share in millionths, floored, as the explorer computes it; null when the total is 0."""
+    return part * scenario.MILLION // total if total else None
+
+
+def changed_parameters(s: scenario.Scenario, counts_from: int) -> list[dict]:
+    """run.json's changed parameters: each value [deployment] changes, the
+    rulebook's beside it, and the chain round it counts from."""
+    rulebook = scenario.rulebook_parameters() if s.deployment else {}
+    return [{"name": k, "value": v, "rulebook": rulebook[k], "counts_from_chain_round": counts_from}
+            for k, v in s.deployment.items()]
+
+
+def stand_ins(s: scenario.Scenario) -> list[str]:
+    """Each changed parameter as run.json lists it among the stand-ins."""
+    rulebook = scenario.rulebook_parameters() if s.deployment else {}
+    return [f"{k} {v}, not the rulebook's {rulebook[k]} ([deployment])" for k, v in s.deployment.items()]
+
+
+def jobs_of(acts: list[dict]) -> list[dict]:
+    return [a for a in acts if a["act"] == "job"]
+
+
 def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[dict], carried: int) -> dict:
     """A round's line of rounds.jsonl: what was read of its chain round, the
     calculator's figures for those fees and stakes, and the round's acts."""
-    calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei)
-    mine = [a for a in acts if a["round"] == round_]
+    calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei, s.deployment)
+    mine = [a for a in jobs_of(acts) if a["round"] == round_]
+    total_fees, total_stake = sum(read.fees_micro_usdc.values()), sum(read.stake_wei.values())
     orchestrators = {}
     for o in s.orchestrators:
         served = [a for a in mine if a["to"] == o.name and a["outcome"] == "succeeded"]
@@ -67,7 +112,10 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
         orchestrators[o.name] = {"fees": read.fees_micro_usdc.get(o.name, 0), "kept": calc["nodes"][o.name]["kept"],
                                  "stake_wei": str(read.stake_wei[o.name]),
                                  "eligible_wei": calc["nodes"][o.name]["eligible_wei"],
-                                 "cost": sum(costs[a["capability"]] for a in served)}
+                                 "cost": sum(costs[a["capability"]] for a in served),
+                                 "fee_share_millionths": share(read.fees_micro_usdc.get(o.name, 0), total_fees),
+                                 "stake_share_millionths": share(read.stake_wei[o.name], total_stake),
+                                 "minted_wei": str(read.minted_wei.get(o.name, 0))}
     apps = {}
     for app in s.apps:
         booked = {}
@@ -84,9 +132,29 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
 
 
 def check_act(line: dict) -> None:
-    keys("a job line", line, REFUSED_JOB if line.get("outcome") != "succeeded" else JOB)
-    if line["outcome"] not in ("succeeded", "refused") or line["act"] != "job":
-        raise RecordError(f"a job line's act or outcome: {line['act']!r}, {line['outcome']!r}")
+    if not isinstance(line, dict) or line.get("outcome") not in ("succeeded", "refused"):
+        raise RecordError(f"an act line's outcome: {line!r}")
+    act = line.get("act")
+    if act == "job":
+        keys("a job line", line, REFUSED_JOB if line["outcome"] != "succeeded" else JOB)
+        return
+    if act not in STAKE_ACTS:
+        raise RecordError(f"an act line's act: {act!r}")
+    tail = ("code",) if line["outcome"] != "succeeded" else RESULTS.get(act, ())
+    keys(f"a {act} line", line, ("round", "who", "act", *STAKE_ACTS[act], "outcome", *tail))
+    for key in (*STAKE_ACTS[act], *tail):
+        value = line[key]
+        if key.endswith("_wei"):
+            good = isinstance(value, str) and value.isdigit()
+        elif key == "earned_round":
+            good = isinstance(value, int) and not isinstance(value, bool) and value > 0
+        elif key == "earned_rounds":
+            good = isinstance(value, list) and value and all(isinstance(v, int) and not isinstance(v, bool) and v > 0
+                                                              for v in value)
+        else:
+            good = isinstance(value, str) and value != ""
+        if not good:
+            raise RecordError(f"a {act} line's {key}: {value!r}")
 
 
 def check_round(line: dict) -> None:
@@ -102,6 +170,8 @@ def check_run(run: dict) -> None:
     keys("run.json explorer", run["explorer"], EXPLORER)
     for r, figs in run["explorer"]["rounds"].items():
         keys(f"run.json explorer round {r}", figs, EXPLORER_ROUND)
+    for changed in run["changed_parameters"]:
+        keys("run.json changed parameter", changed, CHANGED)
     keys("run.json outcome", run["outcome"], OUTCOME)
 
 
@@ -146,12 +216,13 @@ def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bo
         r = line["round"]
         settled += sum(v for app in line["apps"].values() for v in app["settled"].values())
         upto = [rr for rr in by_round if rr <= r] if counted is None else range(counted + 1, r + 1)
-        booked += sum(a["booked_micro_usdc"] for rr in upto for a in by_round.get(rr, ()))
+        booked += sum(a["booked_micro_usdc"] for rr in upto for a in jobs_of(by_round.get(rr, [])))
         counted = r if counted is None else max(counted, r)
         nodes = line["orchestrators"]
         read = RoundRead(line["chain_round"], {n: o["fees"] for n, o in nodes.items()},
                          {o.name: int(nodes.get(o.name, {}).get("stake_wei", 0)) for o in s.orchestrators},
-                         {a: dict(app["settled"]) for a, app in line["apps"].items()})
+                         {a: dict(app["settled"]) for a, app in line["apps"].items()},
+                         minted_wei={n: int(o.get("minted_wei", 0)) for n, o in nodes.items()})
         want = round_line(s, r, read, by_round.get(r, []), booked - settled)
         want["capped_wei"] = line["capped_wei"]
         for n, o in want["orchestrators"].items():
@@ -205,14 +276,14 @@ class Record:
             f.write(json.dumps(line, separators=(",", ":")) + "\n")
 
     def jobs(self, round_: int) -> int:
-        return len(self.by_round.get(round_, ()))
+        return len(jobs_of(self.by_round.get(round_, [])))
 
     def round(self, round_: int, read: RoundRead) -> dict:
         """The round's line, written once its own sums are checked; each round
         costs the same however many came before."""
         last = self.rounds[-1]["round"] if self.rounds else 0
         mine = [a for r in range(last + 1, round_ + 1) for a in self.by_round.get(r, ())]
-        booked = self.booked + sum(a["booked_micro_usdc"] for a in mine)
+        booked = self.booked + sum(a["booked_micro_usdc"] for a in jobs_of(mine))
         settled = self.settled + sum(sum(v.values()) for v in read.settled_micro_usdc.values())
         line = round_line(self.s, round_, read, self.by_round.get(round_, []), booked - settled)
         check_round(line)
@@ -234,7 +305,7 @@ class Record:
 def balance(acts: list[dict], rounds: list[dict]) -> dict[tuple[str, str], int]:
     """Booked less settled to date, by app and node."""
     out: dict[tuple[str, str], int] = {}
-    for a in acts:
+    for a in jobs_of(acts):
         if a["to"] is not None and a["booked_micro_usdc"]:
             out[(a["who"], a["to"])] = out.get((a["who"], a["to"]), 0) + a["booked_micro_usdc"]
     for line in rounds:
@@ -245,6 +316,30 @@ def balance(acts: list[dict], rounds: list[dict]) -> dict[tuple[str, str], int]:
 
 
 # --- reconciliation ---------------------------------------------------------------
+
+def minted(line: dict, acts: list[dict], by_chain_round: dict[int, dict]) -> tuple[str, str] | None:
+    """A round's claims against the calculator: each claim that succeeded
+    minted its earning round's eligible_wei (every score is 10^6), and each
+    node's minted_wei, read from the chain, is what its claims of the round
+    minted. The first difference, as (code, detail), or None."""
+    want: dict[str, int] = {}
+    for a in acts:
+        if a["act"] != "claim" or a["outcome"] != "succeeded":
+            continue
+        earned = by_chain_round.get(a["earned_round"])
+        if earned is None:
+            return INCOMPLETE, f"{a['who']} claimed chain round {a['earned_round']}, which the record has no line for"
+        eligible = earned["orchestrators"][a["node"]]["eligible_wei"]
+        if a["minted_wei"] != eligible:
+            return CALCULATOR_DIFFERS, (f"{a['node']}'s claim of chain round {a['earned_round']} minted {a['minted_wei']},"
+                                        f" the calculator's eligible reward {eligible}")
+        want[a["node"]] = want.get(a["node"], 0) + int(a["minted_wei"])
+    for n, o in line["orchestrators"].items():
+        if int(o["minted_wei"]) != want.get(n, 0):
+            return CALCULATOR_DIFFERS, (f"the chain minted {o['minted_wei']} for {n}'s claims in chain round"
+                                        f" {line['chain_round']}, its claims {want.get(n, 0)}")
+    return None
+
 
 def outcome(code: str, round_: int | None = None, detail: str = "") -> dict:
     return {"code": code, "round": round_, "detail": detail}
@@ -269,7 +364,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                 return outcome(SETTLED_OVER_BOOKED, r, f"{app} settled {-v} micro-USDC more on {node} than it booked")
         fees = {n: o["fees"] for n, o in line["orchestrators"].items()}
         stake = {n: int(o["stake_wei"]) for n, o in line["orchestrators"].items()}
-        calc = figures.round_figures(line["chain_round"], fees, stake)
+        calc = figures.round_figures(line["chain_round"], fees, stake, s.deployment)
         for n, o in line["orchestrators"].items():
             for figure in ("kept", "eligible_wei"):
                 if o[figure] != calc["nodes"][n][figure]:
@@ -277,6 +372,9 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                                                           f" {calc['nodes'][n][figure]}")
         if line["capped_wei"] != calc["capped_wei"]:
             return outcome(CALCULATOR_DIFFERS, r, f"capped_wei is {line['capped_wei']}, the calculator's {calc['capped_wei']}")
+        found = minted(line, [a for a in acts if a["round"] == r], {x["chain_round"]: x for x in rounds})
+        if found:
+            return outcome(found[0], r, found[1])
         if not live:
             continue
         shown = run["explorer"]["rounds"].get(str(line["chain_round"]))
@@ -284,6 +382,11 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
             return outcome(INCOMPLETE, r, f"the explorer showed nothing for chain round {line['chain_round']}")
         for n, o in line["orchestrators"].items():
             for figure, field in (("fees", "fees_micro_usdc"), ("stake_wei", "stake_wei"), ("eligible_wei", "eligible_wei")):
+                if shown[field].get(n) != o[figure]:
+                    return outcome(CALCULATOR_DIFFERS, r, f"the explorer's {field} for {n} in chain round"
+                                                          f" {line['chain_round']} is {shown[field].get(n)}, the record's {o[figure]}")
+        for n, o in line["orchestrators"].items():
+            for figure, field in (("fee_share_millionths", "fee_share_ppm"), ("stake_share_millionths", "stake_share_ppm")):
                 if shown[field].get(n) != o[figure]:
                     return outcome(CALCULATOR_DIFFERS, r, f"the explorer's {field} for {n} in chain round"
                                                           f" {line['chain_round']} is {shown[field].get(n)}, the record's {o[figure]}")

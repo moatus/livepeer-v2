@@ -24,6 +24,17 @@ class NodeView:
     offers: dict[str, OfferView]  # by capability, as they stand
     fees_last_round_micro_usdc: int = 0
     stake_wei: int = 0
+    # The stake once every move made so far has counted: transfers arrived,
+    # unbonds and bonds counting. What a holder deciding a move reads.
+    stake_due_wei: int = 0
+    # Its fees in each ended round of the run, oldest first, the last ended
+    # round last: what a strategy that reads more than one round sums.
+    fees_by_round_micro_usdc: tuple[int, ...] = ()
+    # Earning chain rounds whose reward the node may claim now (R-12: fees
+    # and stake above zero, in the claim window, not yet claimed), and those
+    # it has claimed, oldest first.
+    claimable_rounds: tuple[int, ...] = ()
+    claimed_rounds: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -45,6 +56,30 @@ class Job:
     price_micro_usdc: int
 
 
+# A holder's or a node's act on stake and rewards, as lp2-stake spells it,
+# and its arguments by the record's names, in order. Amounts are
+# wei of LPT; rounds are chain rounds.
+STAKE_ACTS = {
+    "bond": ("node", "amount_wei"),
+    "unbond": ("node", "amount_wei"),
+    "transfer": ("from", "to", "amount_wei"),
+    "rebond": ("node", "amount_wei"),
+    "withdraw-unbonded": (),
+    "withdraw-parts": ("node", "earned_rounds"),
+    "withdraw-fees": ("node", "earned_rounds"),
+    "claim": ("node", "earned_round"),
+}
+
+
+@dataclass(frozen=True)
+class StakeAct:
+    """One act of STAKE_ACTS by `who`: `args` by the names STAKE_ACTS gives,
+    nodes by name, amounts as int."""
+    who: str
+    act: str
+    args: dict
+
+
 @dataclass(frozen=True)
 class RoundRead:
     """What a world read of a round once it ended: the chain round, and per
@@ -56,12 +91,14 @@ class RoundRead:
     stake_wei: dict[str, int]
     settled_micro_usdc: dict[str, dict[str, int]]
     explorer: dict | None = None
+    # Per node, the LPT its claims run in this round minted (Claimed: paid).
+    minted_wei: dict[str, int] = field(default_factory=dict)
 
 
 class World(Protocol):
     def view(self, name: str) -> View: ...
 
-    def apply(self, act: Job) -> dict: ...  # the act's line of acts.jsonl, less its round
+    def apply(self, act: Job | StakeAct) -> dict: ...  # what came of the act: outcome, code, and its results
 
     def end_round(self) -> RoundRead: ...
 

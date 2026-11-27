@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 SCENARIO_UNREADABLE = "SCENARIO_UNREADABLE"
@@ -18,12 +18,38 @@ UNKNOWN_FIELD = "UNKNOWN_FIELD"
 DUPLICATE_NAME = "DUPLICATE_NAME"
 UNKNOWN_NAME = "UNKNOWN_NAME"
 PRICE_NOT_ON_FACE = "PRICE_NOT_ON_FACE"
+# [deployment]'s refusals are the rulebook's own words for an announcement (R-25).
+NOT_ADJUSTABLE = "NOT_ADJUSTABLE"
+VALUE_OUT_OF_RANGE = "VALUE_OUT_OF_RANGE"
+IDENTITY_NOT_WHOLE = "IDENTITY_NOT_WHOLE"
 
 LPT_WEI = 10**18
 MILLION = 10**6
 MAX_FACES = 100  # a price is 1 to 100 whole faces of its node
 ROUTES = ("lowest_price", "stake_weighted")
-STRATEGIES = ("hold",)
+STRATEGIES = ("hold", "follow_fees", "wander")
+ORCHESTRATOR_STRATEGIES = ("hold", "claim_due")
+# Each strategy's options: keys of its entry that no other strategy takes, each required.
+OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",)}
+
+# [deployment]: the parameters a scenario may change, by their shared-examples
+# names, with R-25's group and range for each. A changed value comes into force
+# by the authority's announcement, before the file's round 1. A group named in
+# part takes the rulebook's values for the rest. R-25 lets the schedule (group 3)
+# and the buyback groups (8 to 10) change too; the simulator does not change
+# them, and refuses them UNKNOWN_NAME.
+MOST_ROUNDS = 840
+ADJUSTABLE = {
+    "node_cut_millionths": ("fee", 0, MILLION),
+    "node_emission_share_millionths": ("emission", 0, MILLION),
+    "validator_emission_share_millionths": ("emission", 0, MILLION),
+    "treasury_emission_share_millionths": ("emission", 0, MILLION),
+    "reward_delay_rounds": ("reward-delay", 1, MOST_ROUNDS),
+    "validator_set_size": ("set-size", None, 33),  # from the size in force
+    "unbonding_period_rounds": ("unbonding", 1, MOST_ROUNDS),
+}
+NOT_TAKEN = ("emission_half_life_rounds", "buyback_burn_ppm", "buyback_treasury_ppm", "buyback_validator_ppm",
+             "buyback_twap_seconds", "buyback_max_slippage_ppm", "buyback_every_rounds")
 
 
 class ScenarioError(Exception):
@@ -52,6 +78,7 @@ class Orchestrator:
     self_stake_lpt: int
     face_micro_usdc: int
     offers: tuple[Offer, ...]
+    strategy: str = "hold"
 
 
 @dataclass(frozen=True)
@@ -79,6 +106,8 @@ class Delegator:
     lpt: int
     strategy: str
     start_on: str
+    chance_millionths: int = 0  # wander's chance of moving, a round
+    fee_rounds: int = 0  # follow_fees: the ended rounds whose fees it sums
 
 
 @dataclass(frozen=True)
@@ -90,6 +119,7 @@ class Scenario:
     orchestrators: tuple[Orchestrator, ...]
     apps: tuple[App, ...]
     delegators: tuple[Delegator, ...]
+    deployment: dict[str, int] = field(default_factory=dict)  # the changed parameters, by name
 
     def draw(self, name: str, round_: int, purpose: str) -> int:
         return draw(self.seed, name, round_, purpose)
@@ -118,18 +148,20 @@ def draw(seed: int, name: str, round_: int, purpose: str) -> int:
 # --- reading ----------------------------------------------------------------
 
 TOP = {"name": str, "seed": int, "rounds": int, "capabilities": dict,
-       "orchestrators": list, "apps": list, "delegators": list}
+       "orchestrators": list, "apps": list, "delegators": list, "deployment": dict}
 TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
 CAPABILITY = {"runner": str}
-ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int}
+ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int, "strategy": str}
 OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micro_usdc": int}
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
        "demand_from": list}
 STEP = {"round": int, "demand": dict}
-DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str}
-OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from"}
+DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str, "chance_millionths": int,
+             "fee_rounds": int}
+OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from", "strategy", "chance_millionths",
+            "fee_rounds"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
-POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count"}
+POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -185,7 +217,9 @@ def parse(text: str) -> Scenario:
                 raise ScenarioError(PRICE_NOT_ON_FACE, name, f"{o['capability']} at {o['price_micro_usdc']} is not"
                                     f" 1 to {MAX_FACES} whole faces of {face}")
             checked.append(Offer(o["capability"], o["price_micro_usdc"], o["capacity"], o["cost_micro_usdc"], faces))
-        orchestrators.append(Orchestrator(name, raw["self_stake_lpt"], face, tuple(checked)))
+        strategy = raw.get("strategy", "hold")
+        known(strategy, ORCHESTRATOR_STRATEGIES, name, "orchestrator strategy")
+        orchestrators.append(Orchestrator(name, raw["self_stake_lpt"], face, tuple(checked), strategy))
 
     apps = []
     for raw in table_list(top, "apps"):
@@ -214,6 +248,7 @@ def parse(text: str) -> Scenario:
         entry(raw, DELEGATOR, raw.get("name"), required=("name", "lpt", "strategy", "start_on"))
         known(raw["strategy"], STRATEGIES, raw["name"], "strategy")
         known(raw["start_on"], nodes, raw["name"], "node")
+        options(raw, raw["strategy"])
         count = raw.get("count")
         valid(raw["name"])
         if count is None:
@@ -222,10 +257,76 @@ def parse(text: str) -> Scenario:
             width = max(2, len(str(count)))
             expanded = [f"{raw['name']}-{i:0{width}d}" for i in range(1, count + 1)]
         for name in expanded:
-            delegators.append(Delegator(claim(name), raw["lpt"], raw["strategy"], raw["start_on"]))
+            delegators.append(Delegator(claim(name), raw["lpt"], raw["strategy"], raw["start_on"],
+                                        raw.get("chance_millionths", 0), raw.get("fee_rounds", 0)))
 
     return Scenario(top["name"], top["seed"], top["rounds"], capabilities,
-                    tuple(orchestrators), tuple(apps), tuple(delegators))
+                    tuple(orchestrators), tuple(apps), tuple(delegators), deployment(top.get("deployment", {})))
+
+
+def options(raw: dict, strategy: str) -> None:
+    """A strategy's options are given with it and with no other strategy."""
+    takes = OPTIONS.get(strategy, ())
+    for option in {o for os_ in OPTIONS.values() for o in os_}:
+        if option in raw and option not in takes:
+            raise ScenarioError(UNKNOWN_FIELD, raw["name"], f"{option} is not an option of {strategy}")
+        if option in takes and option not in raw:
+            raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{strategy} needs {option}")
+    if raw.get("chance_millionths", 0) > MILLION:
+        raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], "chance_millionths is at most 1000000")
+
+
+def rulebook_parameters() -> dict[str, int]:
+    """The shared examples' parameters: the rulebook's deployment values, by name."""
+    import json
+    import figures  # names the rulebook the record's figures are read under
+    try:
+        values = json.loads((figures.ROOT / "vectors" / f"{figures.RULEBOOK}.json").read_text())["parameters"]
+    except (OSError, ValueError, KeyError) as error:
+        raise ScenarioError(SCENARIO_UNREADABLE, "[deployment]", f"the shared examples cannot be read: {error}") from None
+    return {k: int(v) for k, v in values.items()}
+
+
+def deployment(raw: dict) -> dict[str, int]:
+    """[deployment]: each changed parameter, checked as R-25 checks an
+    announcement. The default is the rulebook's; a value equal to it is no change."""
+    if not raw:
+        return {}
+    rulebook = rulebook_parameters()
+    where = "[deployment]"
+    for key, value in raw.items():
+        if key not in rulebook:
+            raise ScenarioError(UNKNOWN_FIELD, where, f"{key} is not a parameter of the shared examples")
+        whole(value, where, key, positive=False)
+        if key in NOT_TAKEN:
+            raise ScenarioError(UNKNOWN_NAME, where, f"the simulator does not change {key}")
+        if key not in ADJUSTABLE:
+            raise ScenarioError(NOT_ADJUSTABLE, where, f"{key} has no group of R-25: it is fixed at deployment")
+        _, least, most = ADJUSTABLE[key]
+        least = rulebook[key] if least is None else least
+        if not least <= value <= most:
+            raise ScenarioError(VALUE_OUT_OF_RANGE, where, f"{key} is {least} to {most}")
+    values = {**rulebook, **raw}
+    shares = [k for k, (group, _, _) in ADJUSTABLE.items() if group == "emission"]
+    if sum(values[k] for k in shares) != MILLION:
+        raise ScenarioError(IDENTITY_NOT_WHOLE, where, f"{', '.join(shares)} sum to {sum(values[k] for k in shares)},"
+                                                       f" not {MILLION}")
+    return {k: v for k, v in raw.items() if v != rulebook[k]}
+
+
+def announcements(changed: dict[str, int]) -> list[tuple[str, list[int]]]:
+    """The authority's announcements that put the changed values in force: one
+    per group, with all its values in R-25's order, the rulebook's for the rest."""
+    if not changed:
+        return []
+    values = {**rulebook_parameters(), **changed}
+    out = []
+    for group in dict.fromkeys(ADJUSTABLE[k][0] for k in changed):
+        if group == "fee":
+            out.append((group, [values["node_cut_millionths"], MILLION - values["node_cut_millionths"]]))
+        else:
+            out.append((group, [values[k] for k, (g, _, _) in ADJUSTABLE.items() if g == group]))
+    return out
 
 
 def demand(table: dict, capabilities: dict, name: str, what: str) -> None:

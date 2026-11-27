@@ -40,6 +40,16 @@ reader and the calculator. No chain, node or network; seconds.
   orchestrator is refused; an app whose
   budget runs out gets the calculator's refusal for each job it cannot pay;
   a delegator's act and a live test fault are refused.
+- formats/moving-stake.toml reads with its [deployment], strategies and
+  options, and [deployment]'s further refusals give their codes; a changed
+  fee cut reaches the calculator; deployment.json is what run.json records.
+- formats/decisions.json, each strategy's acts for one view, is recomputed
+  by the strategies' own decide functions and draws; follow_fees over one
+  ended round, two, and more than there are moves 68, 86 and 86 LPT.
+- formats/claim-round.jsonl is recomputed by the record writer, each claim
+  minted its earning round's eligible reward, and a changed digit gives
+  CALCULATOR_DIFFERS; formats/stake-acts.jsonl holds every act on stake,
+  each read by the record's reader, which refuses a broken one.
 
 Exit 0 passed, 1 failed, 2 could not run.
 """
@@ -180,7 +190,8 @@ def check_wrong(_: scenario.Scenario) -> None:
     codes = {code(path) for path in wrong}
     expect("one wrong file per scenario code", codes, {scenario.SCENARIO_UNREADABLE, scenario.UNKNOWN_FIELD,
                                                        scenario.DUPLICATE_NAME, scenario.UNKNOWN_NAME,
-                                                       scenario.PRICE_NOT_ON_FACE})
+                                                       scenario.PRICE_NOT_ON_FACE, scenario.NOT_ADJUSTABLE,
+                                                       scenario.VALUE_OUT_OF_RANGE, scenario.IDENTITY_NOT_WHOLE})
     for path in wrong:
         try:
             scenario.read(path)
@@ -305,9 +316,22 @@ def check_formats(s: scenario.Scenario) -> None:
         FAILURES.append(f"run.json: {error}")
     expect("the reader's routes are the strategies' routes", set(scenario.ROUTES), set(strategies.ROUTES))
     expect("the reader's strategies are the strategies module's", set(scenario.STRATEGIES), set(strategies.STRATEGIES))
+    expect("the reader's orchestrator strategies are the strategies module's", set(scenario.ORCHESTRATOR_STRATEGIES),
+           set(strategies.ORCHESTRATOR_STRATEGIES))
     view = world.View(2, world.offers_of(s))
     expect("a holder holding acts", [strategies.delegate(d, view, lambda purpose, n=d.name: s.draw(n, 2, purpose))
                                      for d in s.delegators], [[]] * 10)
+
+
+def explorer_of(line: dict) -> dict:
+    """What an explorer that agrees with a round line shows for its chain round."""
+    nodes = line["orchestrators"]
+    return {"fees_micro_usdc": {n: o["fees"] for n, o in nodes.items()},
+            "stake_wei": {n: o["stake_wei"] for n, o in nodes.items()},
+            "eligible_wei": {n: o["eligible_wei"] for n, o in nodes.items()},
+            "capped_wei": line["capped_wei"],
+            "fee_share_ppm": {n: o["fee_share_millionths"] for n, o in nodes.items()},
+            "stake_share_ppm": {n: o["stake_share_millionths"] for n, o in nodes.items()}}
 
 
 def check_reconcile(s: scenario.Scenario) -> None:
@@ -367,18 +391,10 @@ def check_reconcile(s: scenario.Scenario) -> None:
     unpaid_read = dataclasses.replace(read, fees_micro_usdc={**read.fees_micro_usdc, "borealis": 0})
     unpaid = {**unpaid, **{k: v for k, v in record.round_line(without, 1, unpaid_read, acts, 0).items()
                           if k in ("fees_micro_usdc", "capped_wei", "orchestrators")}}
-    shown = changed(run, ("explorer", "rounds", "3"), lambda v: {
-        "fees_micro_usdc": {n: o["fees"] for n, o in unpaid["orchestrators"].items()},
-        "stake_wei": {n: o["stake_wei"] for n, o in unpaid["orchestrators"].items()},
-        "eligible_wei": {n: o["eligible_wei"] for n, o in unpaid["orchestrators"].items()},
-        "capped_wei": unpaid["capped_wei"]})
+    shown = changed(run, ("explorer", "rounds", "3"), lambda v: explorer_of(unpaid))
     drained = [record.round_line(without, r, dataclasses.replace(quiet, chain_round=3 + r), acts, 1200000) for r in (2, 3)]
     for d in drained:
-        shown["explorer"]["rounds"][str(d["chain_round"])] = {
-            "fees_micro_usdc": {n: o["fees"] for n, o in d["orchestrators"].items()},
-            "stake_wei": {n: o["stake_wei"] for n, o in d["orchestrators"].items()},
-            "eligible_wei": {n: o["eligible_wei"] for n, o in d["orchestrators"].items()},
-            "capped_wei": d["capped_wei"]}
+        shown["explorer"]["rounds"][str(d["chain_round"])] = explorer_of(d)
     expect("booked unsettled when the drain ends", outcome(rounds=[unpaid, *drained], run=shown), record.BOOKED_UNSETTLED)
     expect("booked unsettled with the drain cut short", outcome(rounds=[unpaid, drained[0]], run=shown), record.INCOMPLETE)
 
@@ -423,11 +439,7 @@ def check_sums(s: scenario.Scenario) -> None:
         # The drain's chain rounds as an explorer behind nothing would show them.
         shown = json.loads((drained / "run.json").read_text())
         for line in record.read_lines(drained / "rounds.jsonl"):
-            shown["explorer"]["rounds"][str(line["chain_round"])] = {
-                "fees_micro_usdc": {n: o["fees"] for n, o in line["orchestrators"].items()},
-                "stake_wei": {n: o["stake_wei"] for n, o in line["orchestrators"].items()},
-                "eligible_wei": {n: o["eligible_wei"] for n, o in line["orchestrators"].items()},
-                "capped_wei": line["capped_wei"]}
+            shown["explorer"]["rounds"][str(line["chain_round"])] = explorer_of(line)
         (drained / "run.json").write_text(json.dumps(shown))
         for folder, want in ((paid, record.RECONCILED), (drained, record.BOOKED_UNSETTLED)):
             try:
@@ -571,6 +583,129 @@ def check_fast(s: scenario.Scenario) -> None:
         del os.environ[fast.TEST_FAULT]
 
 
+# --- moving stake: formats/moving-stake.toml and the examples beside it ----------
+
+def moving() -> scenario.Scenario:
+    return scenario.read(FORMATS / "moving-stake.toml")
+
+
+def check_moving(_: scenario.Scenario) -> None:
+    """moving-stake.toml reads with its deployment, strategies and options;
+    its further refusals; a changed fee cut reaches the calculator."""
+    s = moving()
+    expect("moving-stake's changed parameters", s.deployment, {"reward_delay_rounds": 1, "unbonding_period_rounds": 2})
+    expect("moving-stake's announcements", scenario.announcements(s.deployment), [("reward-delay", [1]), ("unbonding", [2])])
+    expect("moving-stake's orchestrator strategies", [o.strategy for o in s.orchestrators], ["claim_due", "claim_due"])
+    expect("moving-stake's delegators", [(d.name, d.strategy, d.chance_millionths) for d in s.delegators][7:9],
+           [("follower-08", "follow_fees", 0), ("wanderer-01", "wander", 250000)])
+    expect("more than ten delegators by count alone", len(s.delegators), 14)
+    expect("an orchestrator with no strategy holds", scenario.read(FORMATS / "first-loop.toml").orchestrators[0].strategy, "hold")
+    text = (FORMATS / "moving-stake.toml").read_text()
+    deploy = "reward_delay_rounds = 1 "
+    expect("a value equal to the rulebook's is no change",
+           scenario.parse(text.replace(deploy, "reward_delay_rounds = 7 ")).deployment, {"unbonding_period_rounds": 2})
+    refused(("a chance above a whole", text.replace("chance_millionths = 250000", "chance_millionths = 1000001")),
+            ("a value that is not a whole number", text.replace(deploy, 'reward_delay_rounds = "1" ')),
+            code=scenario.SCENARIO_UNREADABLE)
+    refused(("a set size below the one in force", text.replace(deploy, "validator_set_size = 2\n" + deploy)),
+            ("a set size of 34", text.replace(deploy, "validator_set_size = 34\n" + deploy)),
+            ("a reward delay of 841", text.replace(deploy, "reward_delay_rounds = 841 ")),
+            ("a fee cut above a whole", text.replace(deploy, "node_cut_millionths = 1000001\n" + deploy)),
+            code=scenario.VALUE_OUT_OF_RANGE)
+    refused(("a notice of 3 rounds", text.replace(deploy, "notice_rounds = 3\n" + deploy)), code=scenario.NOT_ADJUSTABLE)
+    refused(("a buyback value", text.replace(deploy, "buyback_every_rounds = 2\n" + deploy)), code=scenario.UNKNOWN_NAME)
+    shares = scenario.parse(text.replace(deploy, "node_emission_share_millionths = 900000\n"
+                                                 "treasury_emission_share_millionths = 90000\n" + deploy))
+    expect("emission shares that sum to a whole", scenario.announcements(shares.deployment)[0], ("emission", [900000, 10000, 90000]))
+    cut = scenario.parse(text.replace(deploy, "node_cut_millionths = 600000\n" + deploy))
+    expect("a changed fee cut's announcement", scenario.announcements(cut.deployment)[0], ("fee", [600000, 400000]))
+    figs = figures.round_figures(10, {"atlas": 2500000, "borealis": 0}, {"atlas": 1, "borealis": 1}, cut.deployment)
+    expect("the calculator keeps the changed fee cut", figs["nodes"]["atlas"]["kept"], 1500000)
+    shown = json.loads((FORMATS / "deployment.json").read_text())
+    expect("deployment.json's changed parameters", shown["changed_parameters"],
+           record.changed_parameters(s, shown["first_chain_round"] - 1))
+    expect("deployment.json's stand-ins", shown["stand_ins"], record.stand_ins(s))
+
+
+def check_decisions(_: scenario.Scenario) -> None:
+    """decisions.json: each strategy's acts for one view, recomputed by the
+    simulator's own decide functions with each participant's draws."""
+    s = moving()
+    doc = json.loads((FORMATS / "decisions.json").read_text())
+    nodes = {n: world.NodeView({}, **{k: (int(v) if k.endswith("_wei") else tuple(v) if isinstance(v, list) else v)
+                                      for k, v in d.items()}) for n, d in doc["nodes"].items()}
+    participants = {**{o.name: o for o in s.orchestrators}, **{d.name: d for d in s.delegators}}
+    for who, want in doc["acts"].items():
+        mine = doc["me"][who]
+        me = {"bonds_wei": {n: int(b) for n, b in mine["bonds_wei"].items()}, "parts_due": mine["parts_due"]} if mine else {}
+        p = participants[who]
+        decide = strategies.operate if isinstance(p, scenario.Orchestrator) else strategies.delegate
+        acts = decide(p, world.View(doc["round"], nodes, me), lambda purpose, n=who: s.draw(n, doc["round"], purpose))
+        got = [{k: v for k, v in record.stake_line(doc["round"], a, "refused", "-").items()
+                if k not in ("round", "who", "outcome", "code")} for a in acts]
+        expect(f"decisions.json {who} ({p.strategy})", got, want)
+        print(f"   {who} ({p.strategy}): {', '.join(a['act'] for a in got) or 'nothing'}")
+    # follow_fees sums the last fee_rounds ended rounds' fees, or all there are when fewer.
+    follower = next(d for d in s.delegators if d.strategy == "follow_fees")
+    mine = doc["me"][follower.name]
+    view = world.View(doc["round"], nodes, {"bonds_wei": {n: int(b) for n, b in mine["bonds_wei"].items()},
+                                            "parts_due": mine["parts_due"]})
+    moved = {k: [a.args["amount_wei"] // scenario.LPT_WEI for a in strategies.delegate(
+        dataclasses.replace(follower, fee_rounds=k), view, lambda purpose: 0) if a.act == "transfer"] for k in (1, 2, 5)}
+    expect("follow_fees over 1, 2 and 5 of 2 ended rounds moves", moved, {1: [68], 2: [86], 5: [86]})
+
+
+def check_claims(_: scenario.Scenario) -> None:
+    """claim-round.jsonl: two rounds of moving-stake.toml, the second with the
+    nodes' claims of the first, recomputed by the record writer; each claim
+    minted its earning round's eligible reward. A changed digit is
+    CALCULATOR_DIFFERS. stake-acts.jsonl holds every act on stake, each read."""
+    s = moving()
+    lines = record.read_lines(FORMATS / "claim-round.jsonl")
+    acts = [x for x in lines if "chain_round" not in x]
+    rounds = [x for x in lines if "chain_round" in x]
+    for x in acts:
+        record.check_act(x)
+    for line in rounds:
+        record.check_round(line)
+        nodes = line["orchestrators"]
+        read = RoundRead(line["chain_round"], {n: o["fees"] for n, o in nodes.items()},
+                         {n: int(o["stake_wei"]) for n, o in nodes.items()},
+                         {a: app["settled"] for a, app in line["apps"].items()},
+                         minted_wei={n: int(o["minted_wei"]) for n, o in nodes.items()})
+        expect(f"claim-round.jsonl round {line['round']}",
+               record.round_line(s, line["round"], read, acts, line["carried_micro_usdc"]), line)
+    by_chain = {x["chain_round"]: x for x in rounds}
+    last = rounds[-1]
+    mine = [a for a in acts if a["round"] == last["round"]]
+    expect("each claim minted its round's eligible reward", record.minted(last, mine, by_chain), None)
+    claim = next(a for a in mine if a["act"] == "claim")
+    bad = [{**a, "minted_wei": str(int(a["minted_wei"]) + 1)} if a is claim else a for a in mine]
+    expect("a claim that minted one wei more", (record.minted(last, bad, by_chain) or ("",))[0], record.CALCULATOR_DIFFERS)
+    both = copy.deepcopy(last)
+    both["orchestrators"][claim["node"]]["minted_wei"] = str(int(both["orchestrators"][claim["node"]]["minted_wei"]) + 1)
+    expect("a claim and the chain both one wei more than the calculator", (record.minted(both, bad, by_chain) or ("",))[0],
+           record.CALCULATOR_DIFFERS)
+    more = copy.deepcopy(last)
+    more["orchestrators"]["atlas"]["minted_wei"] = str(int(more["orchestrators"]["atlas"]["minted_wei"]) + 1)
+    expect("the chain minted one wei more than the claims", (record.minted(more, mine, by_chain) or ("",))[0],
+           record.CALCULATOR_DIFFERS)
+    stake = record.read_lines(FORMATS / "stake-acts.jsonl")
+    for number, x in enumerate(stake, 1):
+        try:
+            record.check_act(x)
+        except record.RecordError as error:
+            FAILURES.append(f"stake-acts.jsonl line {number}: {error}")
+    expect("stake-acts.jsonl holds every act on stake", {x["act"] for x in stake}, set(world.STAKE_ACTS))
+    for broken in ({**stake[0], "amount_wei": 1}, {k: v for k, v in stake[0].items() if k != "to"},
+                   {**stake[4], "outcome": "succeeded", "code": "CLAIM_TOO_EARLY"}):
+        try:
+            record.check_act(broken)
+        except record.RecordError:
+            continue
+        FAILURES.append(f"a broken act line was read: {broken}")
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -587,7 +722,8 @@ def main() -> int:
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
-                       ("the record's own sums", check_sums), ("the fast way", check_fast)):
+                       ("the record's own sums", check_sums), ("the fast way", check_fast), ("moving-stake.toml reads", check_moving),
+                       ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims)):
         before = len(FAILURES)
         print(f"{name}")
         step(s)

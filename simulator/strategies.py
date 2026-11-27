@@ -7,7 +7,7 @@ Standard library only; it reads nothing but the view and the draw.
 from __future__ import annotations
 
 import scenario
-from world import Job, View
+from world import Job, StakeAct, View
 
 
 def lowest_price(view: View, capability: str, job: int, draw) -> tuple[str, int] | None:
@@ -60,14 +60,97 @@ def decide(app: scenario.App, view: View, draw) -> list[Job]:
     return acts
 
 
-def hold(delegator: scenario.Delegator, view: View, draw) -> list:
-    """A delegator that keeps its starting bond: it does nothing."""
+def hold(participant, view: View, draw) -> list:
+    """A participant that keeps what it has: it does nothing."""
     return []
 
 
-STRATEGIES = {"hold": hold}
+def by_name(names) -> list[str]:
+    return sorted(names, key=str.encode)
+
+
+def parts(d: scenario.Delegator, view: View) -> list[StakeAct]:
+    """Withdraw the parts due: for each node, in byte order of its name, one
+    withdraw-parts naming every earning round whose part is due, oldest first."""
+    due = view.me.get("parts_due", {})
+    return [StakeAct(d.name, "withdraw-parts", {"node": n, "earned_rounds": sorted(due[n])})
+            for n in by_name(due) if due[n]]
+
+
+def follow_fees(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
+    """Moves stake toward the node whose fee share is above its stake share,
+    where a staked LPT earns more (R-08), a holder's share of the excess at a time.
+
+    A node's fees are its fees summed over the last fee_rounds ended rounds
+    (all the ended rounds there are, when fewer); with F the nodes' fees
+    together and S their stake due, a node's target is floor(fees × S / F)
+    and its gap the target less its stake due. The
+    destination is the node of largest gap, of equal gaps the name first in
+    byte order; with F or S zero, or no gap above zero, nothing moves. From
+    each node whose gap is below zero, in byte order, where the holder has a
+    bond b staying, it transfers floor(b × min(-gap, destination's gap) /
+    stake due), floored to whole LPT, when that is not zero. Were every
+    holder at that node to do the same, the node would lose at most its
+    excess, so a crowd seeing the same view does not overshoot; stake due
+    counts the moves in flight, so a move is not made twice."""
+    acts = parts(d, view)
+    fees = {n: sum(v.fees_by_round_micro_usdc[-d.fee_rounds:]) for n, v in view.nodes.items()}
+    due = {n: v.stake_due_wei for n, v in view.nodes.items()}
+    total_fees, total_stake = sum(fees.values()), sum(due.values())
+    if not total_fees or not total_stake:
+        return acts
+    gap = {n: fees[n] * total_stake // total_fees - due[n] for n in view.nodes}
+    to = min(view.nodes, key=lambda n: (-gap[n], n.encode()))
+    if gap[to] <= 0:
+        return acts
+    bonds = view.me.get("bonds_wei", {})
+    for frm in by_name(bonds):
+        if frm == to or gap.get(frm, 0) >= 0 or not bonds[frm]:
+            continue
+        amount = bonds[frm] * min(-gap[frm], gap[to]) // due[frm] // scenario.LPT_WEI * scenario.LPT_WEI
+        if amount:
+            acts.append(StakeAct(d.name, "transfer", {"from": frm, "to": to, "amount_wei": amount}))
+    return acts
+
+
+def wander(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
+    """Moves at random: when draw("wander") mod 10^6 is below its
+    chance_millionths, it transfers its whole bond staying at the node where
+    it has most (of equal bonds the name first in byte order) to another
+    node: of the others in byte order, the one at draw("wander/to") mod
+    their number."""
+    acts = parts(d, view)
+    if draw("wander") % scenario.MILLION >= d.chance_millionths:
+        return acts
+    bonds = {n: b for n, b in view.me.get("bonds_wei", {}).items() if b}
+    if not bonds:
+        return acts
+    frm = min(bonds, key=lambda n: (-bonds[n], n.encode()))
+    others = [n for n in by_name(view.nodes) if n != frm]
+    if others:
+        to = others[draw("wander/to") % len(others)]
+        acts.append(StakeAct(d.name, "transfer", {"from": frm, "to": to, "amount_wei": bonds[frm]}))
+    return acts
+
+
+STRATEGIES = {"hold": hold, "follow_fees": follow_fees, "wander": wander}
+
+
+def claim_due(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """Claims, as its own operator key, every earning round its node may claim
+    now, oldest first, one claim each (R-12)."""
+    return [StakeAct(o.name, "claim", {"node": o.name, "earned_round": n})
+            for n in view.nodes[o.name].claimable_rounds]
+
+
+ORCHESTRATOR_STRATEGIES = {"hold": hold, "claim_due": claim_due}
 
 
 def delegate(delegator: scenario.Delegator, view: View, draw) -> list:
     """A delegator's acts for the round, by the strategy the file names."""
     return STRATEGIES[delegator.strategy](delegator, view, draw)
+
+
+def operate(orchestrator: scenario.Orchestrator, view: View, draw) -> list:
+    """An orchestrator's acts for the round, by the strategy the file names."""
+    return ORCHESTRATOR_STRATEGIES[orchestrator.strategy](orchestrator, view, draw)

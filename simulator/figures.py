@@ -33,10 +33,24 @@ def calculator():
     return calculate, Parameters.from_strings(values), values
 
 
-def round_figures(chain_round: int, fees: dict[str, int], stake_wei: dict[str, int]) -> dict:
-    """The calculator's figures for a chain round with these fees and stakes,
-    by node: {"capped_wei": str, "nodes": {node: {"kept": int, "eligible_wei": str}}}."""
+@cache
+def changed_calculator(changed: tuple[tuple[str, int], ...]):
+    """The calculator under the rulebook's parameters with these changed."""
     calculate, parameters, values = calculator()
+    if not changed:
+        return calculate, parameters, values
+    from reference import Parameters
+    values = {**values, **{k: str(v) for k, v in changed}}
+    return calculate, Parameters.from_strings(values), values
+
+
+def round_figures(chain_round: int, fees: dict[str, int], stake_wei: dict[str, int],
+                  changed: dict[str, int] | None = None) -> dict:
+    """The calculator's figures for a chain round with these fees and stakes,
+    under the rulebook's parameters with `changed` (a scenario's [deployment],
+    in force in every round the record holds), by node:
+    {"capped_wei": str, "nodes": {node: {"kept": int, "eligible_wei": str}}}."""
+    calculate, parameters, values = changed_calculator(tuple(sorted((changed or {}).items())))
     nodes = [{"node": n, "fees_micro_usdc": str(fees.get(n, 0)), "stake_wei": str(stake_wei[n]), "score": str(SCORE)}
              for n in stake_wei]
     # R-05: a chain round's ceiling is at emission index one less than the round.
