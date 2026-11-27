@@ -79,3 +79,10 @@ def buyback(steps: list[dict], changed: dict[str, int] | None = None) -> dict:
     calculate, parameters, _ = changed_calculator(tuple(sorted((changed or {}).items())))
     out = calculate("buyback", {"lpt_supply_wei": "0", "steps": steps}, parameters, {})
     return {"bought": out["bought"], "refused": out["refused"], "held_micro_usdc": out["held_micro_usdc"]}
+
+
+def buyback_split() -> dict[str, int]:
+    """The deployment's shares of what a buy takes, in millionths: burned, to
+    the treasury, to the validators (R-16). A scenario does not change them."""
+    values = calculator()[2]
+    return {k: int(values[f"buyback_{k}_ppm"]) for k in ("burn", "treasury", "validator")}

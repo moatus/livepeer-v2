@@ -36,6 +36,7 @@ RUN_WITH_BUYBACK = RUN[:-1] + ("buyback", "outcome")
 BUYBACK = ("pool_usdc_micro_usdc", "pool_lpt_wei", "split_millionths", "held_before_micro_usdc", "steps",
            "held_after_micro_usdc")
 BUYBACK_STEP = ("action", "chain_round", "time", "refused", "bought")
+BUYBACK_ACTIONS = ("seed", "poke", "buy")  # what a live run's buyback holds, in order
 BOUGHT = ("usdc_in_micro_usdc", "lpt_out_wei", "burned_wei", "max_in_micro_usdc", "twap_x112")
 EXPLORER = ("block", "chain_block", "names", "rounds")
 EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei", "fee_share_ppm", "stake_share_ppm")
@@ -512,16 +513,30 @@ def buyback_steps(rounds: list[dict], buyback: dict) -> list[dict]:
 
 
 def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict]) -> tuple[str, str] | None:
-    """A live run's buy against the file and the calculator: the outcome code
-    and what differs, or None. The file's [buyback] must have run with its
-    seed; each step's purchase or refusal, and what the network still held,
-    must be the calculator's for the record's tickets and the chain's times."""
+    """A live run's buy against the file, the deployment and the calculator:
+    the outcome code and what differs, or None. The file's [buyback] must have
+    run with its seed, as a seed, a poke and a buy that was bought or refused
+    (else INCOMPLETE); the split recorded must be the deployment's, and each
+    step's purchase or refusal, and what the network still held, the
+    calculator's for the record's tickets and the chain's times (else
+    CALCULATOR_DIFFERS)."""
     b = run.get("buyback")
     if b is None:
         return (INCOMPLETE, "the file has [buyback] and no buy ran") if s.buyback and run["way"] == "live" else None
     if s.buyback is None or (b["pool_usdc_micro_usdc"], b["pool_lpt_wei"]) != (
             s.buyback.pool_usdc_micro_usdc, str(s.buyback.pool_lpt * scenario.LPT_WEI)):
         return INCOMPLETE, f"run.json's buyback pool is not the file's [buyback], {s.buyback}"
+    actions = [x["action"] for x in b["steps"]]
+    if actions != list(BUYBACK_ACTIONS):
+        return INCOMPLETE, f"run.json's buyback holds {actions}, not the seed, the poke and the buy"
+    for x in b["steps"]:
+        if x["bought"] is not None and (x["action"] != "buy" or x["refused"] is not None):
+            return INCOMPLETE, f"run.json's buyback {x['action']} is recorded both refused and bought, or bought and not a buy"
+    if b["steps"][-1]["refused"] is None and b["steps"][-1]["bought"] is None:
+        return INCOMPLETE, "run.json's buyback holds a buy neither refused nor bought"
+    if b["split_millionths"] != figures.buyback_split():
+        return CALCULATOR_DIFFERS, (f"run.json's buyback split is {b['split_millionths']}, the deployment's"
+                                    f" {figures.buyback_split()}")
     calc = figures.buyback(buyback_steps(rounds, b), s.deployment)
     bought = {x["step"]: {k: str(x[k]) for k in BOUGHT} for x in calc["bought"]}
     refused = {x["step"]: {"code": x["code"], **({"args": [str(a) for a in x["args"]]} if x.get("args") else {})}

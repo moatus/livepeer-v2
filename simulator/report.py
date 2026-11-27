@@ -13,7 +13,11 @@ calculator's: kept, eligible_wei and capped_wei come from figures.py for
 the record's fees, stake and tickets, and a delegator's or an operator's
 LPT from the calculator's ledger replaying the record's acts. Where the
 record's own figure differs from the calculator's, the page says so in
-that round. Nothing here computes a rule.
+that round. Nothing here computes a rule. A buy after the drain is shown
+as the chain gave it: its figures are the Bought
+event's and the Broker's balance, beside what reconciliation against the
+calculator's buyback case found, and `verify` fails a page of a buy that
+does not reconcile.
 
 A record in an older format, which today's reader refuses, still gets a
 page: it shows what the record holds and says in words what it lacks.
@@ -274,7 +278,7 @@ def figures_of(folder: Path) -> dict:
                                                  sum(int(x["stake_wei"]) for r in per for x in r["nodes"].values()))
     total["played_rounds"] = len(played)
     out["run"] = total
-    out["buyback"] = buyback(s, run, rounds, changed, total["network"])
+    out["buyback"] = buyback(s, run, rounds, total["network"])
     if refused is None and s is not None:
         out["unsettled"] = [{"app": app, "node": node, "micro_usdc": v}
                             for (app, node), v in sorted(record.balance(acts, rounds).items()) if v > 0]
@@ -331,42 +335,28 @@ def check_mints(per: list[dict], rounds: list[dict], acts: list[dict]) -> list[s
     return found
 
 
-def buyback(s, run: dict, rounds: list[dict], changed: dict, network: int) -> dict:
-    """The run's buy and burn after the drain: the calculator's figures for
-    the record's tickets and the chain's steps (R-03, R-16), beside the
-    chain's own, and the stand-in price; or that none ran."""
+def buyback(s, run: dict, rounds: list[dict], network: int) -> dict:
+    """The run's buy and burn after the drain as the chain showed it: each
+    buy's Bought figures and the network's USDC the Broker held before and
+    after, with the stand-in price; and what reconciliation against the
+    calculator's buyback case found, or None (record.buyback_differs); or
+    that none ran."""
     b = run.get("buyback")
     if not b or s is None:
         return {"ran": False, "network_micro_usdc": network}
-    calc = figures.buyback(record.buyback_steps(rounds, b), changed)
-    bought = {x["step"]: x for x in calc["bought"]}
-    refused = {x["step"]: x["code"] for x in calc["refused"]}
-    steps, differs = [], []
-    for i, x in enumerate(b["steps"], 1):
-        if x["action"] != "buy":
-            continue
-        want = bought.get(f"buy-{i}")
-        row = {"chain_round": x["chain_round"], "refused": refused.get(f"buy-{i}"),
-               **{k: (str(want[k]) if k.endswith("_wei") or k == "twap_x112" else want[k]) if want else None
-                  for k in record.BOUGHT}}
-        chain = x["bought"] or {}
-        for k in record.BOUGHT:
-            if str(chain.get(k)) != str(row[k]) and not (row[k] is None and not chain):
-                differs.append(f"the buy in chain round {x['chain_round']}: {k} on the chain {chain.get(k)},"
-                               f" the calculator's {row[k]}")
-        if (x["refused"] or {}).get("code") != row["refused"]:
-            differs.append(f"the buy in chain round {x['chain_round']}: refused on the chain"
-                           f" {(x['refused'] or {}).get('code')}, by the calculator {row['refused']}")
-        steps.append(row)
-    done = [x for x in steps if x["refused"] is None]
+    buys = [{"chain_round": x["chain_round"], "refused": (x["refused"] or {}).get("code"),
+             **{k: (x["bought"] or {}).get(k) for k in record.BOUGHT}} for x in b["steps"] if x["action"] == "buy"]
+    done = [x for x in buys if x["usdc_in_micro_usdc"] is not None]
+    found = record.buyback_differs(s, run, rounds)
     return {"ran": True, "network_micro_usdc": network, "held_before_micro_usdc": b["held_before_micro_usdc"],
             "pool_usdc_micro_usdc": b["pool_usdc_micro_usdc"], "pool_lpt_wei": b["pool_lpt_wei"],
             "price": record.price(b["pool_usdc_micro_usdc"], int(b["pool_lpt_wei"]) // LPT),
-            "split_millionths": b["split_millionths"], "buys": steps,
+            "split_millionths": b["split_millionths"], "buys": buys,
             "usdc_in_micro_usdc": sum(x["usdc_in_micro_usdc"] for x in done),
             "lpt_out_wei": str(sum(int(x["lpt_out_wei"]) for x in done)),
             "burned_wei": str(sum(int(x["burned_wei"]) for x in done)),
-            "held_after_micro_usdc": calc["held_micro_usdc"], "differs": differs}
+            "held_after_micro_usdc": b["held_after_micro_usdc"],
+            "check": None if found is None else {"code": found[0], "detail": found[1]}}
 
 
 def twap_price(twap_x112: str) -> str:
@@ -665,9 +655,10 @@ def headline(f: dict) -> str:
     ]
     b = f["buyback"]
     if b["ran"] and int(b["burned_wei"]):
-        tiles.append((f"{lpt(b['burned_wei'])} LPT burned",
+        tiles.append((f"{lpt(b['burned_wei'])} LPT burned on the chain",
                       f"against {lpt(t['minted_wei'])} LPT minted: one buy with {usdc(b['usdc_in_micro_usdc'])} of the"
-                      f" network's USDC at the test pool's stand-in price, {b['price']} USDC per LPT"))
+                      f" network's USDC, the test pool seeded at a stand-in price of {b['price']} USDC per LPT"
+                      + ("; it does not reconcile with the calculator" if b["check"] else "")))
     if f["delegators"]:
         tiles.append((", ".join(f"{x['strategy']} {pct(x['yield_mean_ppm'])}" for x in f["delegators"]["by_strategy"]),
                       "delegators' mean yield by strategy: LPT reward over the run on simulated bonded LPT,"
@@ -830,7 +821,7 @@ def buyback_section(b: dict, t: dict) -> str:
     if b["held_before_micro_usdc"] != b["network_micro_usdc"]:
         out += " That is not the network's half of the record's fees."
     if int(b["burned_wei"]):
-        out += (f" One buy, one TWAP interval later, spent {usdc(b['usdc_in_micro_usdc'])} USDC and bought"
+        out += (f" On the chain, one buy, one TWAP interval later, spent {usdc(b['usdc_in_micro_usdc'])} USDC and bought"
                 f" {lpt(b['lpt_out_wei'])} LPT, of which <b>{lpt(b['burned_wei'])} LPT was burned</b>"
                 f" (the burn share is {pct(split['burn'])}, the treasury's {pct(split['treasury'])}, the validators'"
                 f" {pct(split['validator'])}), against <b>{lpt(t['minted_wei'])} LPT minted</b> by claims"
@@ -846,9 +837,14 @@ def buyback_section(b: dict, t: dict) -> str:
              "–" if x["twap_x112"] is None else twap_price(x["twap_x112"])] for x in b["buys"]]
     out += table(["chain round", "buy", "USDC in", "LPT bought", "LPT burned", "most USDC the bound allowed",
                   "TWAP, USDC per LPT"], rows)
-    if b["differs"]:
-        out += ('<p class="bad">The chain\'s figures differ from the calculator\'s, shown above: '
-                + "; ".join(E(d) for d in b["differs"]) + ".</p>")
+    if b["check"]:
+        out += (f'<p class="bad">The buy above is what the chain showed, and it <b>does not reconcile</b> with the'
+                f" calculator's buyback case for the record's tickets and the chain's steps ({E(b['check']['code'])}):"
+                f" {E(b['check']['detail'])}.</p>")
+    else:
+        out += ('<p class="note">The figures above are the chain\'s: the Bought event and the Broker\'s balance. They'
+                " are the calculator's buyback case for every ticket the record settled and the chain's steps at"
+                " their rounds and times.</p>")
     return out
 
 
@@ -900,18 +896,9 @@ def verify(folder: Path, text: str) -> list[str]:
                 found.append(f"round {row['round']}: the report's kept for {n} {x['kept']}, the calculator's"
                              f" {calc['nodes'][n]['kept']}")
     if f["buyback"]["ran"] and s is not None:
-        calc = figures.buyback(record.buyback_steps(rounds, run["buyback"]), changed)
-        want = [{k: str(x[k]) for k in record.BOUGHT} for x in calc["bought"]]
-        got = [{k: str(x[k]) for k in record.BOUGHT} for x in f["buyback"]["buys"] if x["refused"] is None]
-        if got != want:
-            found.append(f"the report's buys {got}, the calculator's {want}")
-        for k in ("usdc_in_micro_usdc", "lpt_out_wei", "burned_wei"):
-            if str(f["buyback"][k]) != str(sum(int(x[k]) for x in calc["bought"])):
-                found.append(f"the report's {k} over the buys {f['buyback'][k]}, the calculator's"
-                             f" {sum(int(x[k]) for x in calc['bought'])}")
-        if f["buyback"]["held_after_micro_usdc"] != calc["held_micro_usdc"]:
-            found.append(f"the report's USDC held after the buy {f['buyback']['held_after_micro_usdc']}, the"
-                         f" calculator's {calc['held_micro_usdc']}")
+        found_buy = record.buyback_differs(s, run, rounds)
+        if found_buy:
+            found.append(f"the record's buy does not reconcile with the calculator: {found_buy[0]}: {found_buy[1]}")
     if len(f["per_round"]) != len(rounds):
         found.append(f"the report has {len(f['per_round'])} rounds, the record {len(rounds)}")
     again = figures_of(folder)

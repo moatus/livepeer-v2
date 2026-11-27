@@ -69,8 +69,11 @@ reader and the calculator. No chain, node or network; seconds.
 - formats/live-buyback/, a live run with [buyback], reconciles, its buy
   the calculator's buyback case for the record's tickets and the chain's
   steps; one changed digit of the burned amount gives CALCULATOR_DIFFERS,
-  in the record and in its report's figures; a file with [buyback] and no
-  buy is INCOMPLETE; the fast way refuses [buyback].
+  and a split other than the deployment's too; a file with [buyback] and
+  no buy, or a buyback missing its buy or its poke, is INCOMPLETE. Its page
+  shows the chain's figures; made again from a record whose burned digit was
+  changed, it shows that figure, says it does not reconcile, and fails its
+  check. The fast way refuses [buyback].
 
 Exit 0 passed, 1 failed, 2 could not run.
 """
@@ -1074,6 +1077,21 @@ def check_buyback(_: scenario.Scenario) -> None:
     expect("a changed burned digit", got["code"], record.CALCULATOR_DIFFERS)
     got = record.reconcile(s, {**run, "buyback": None}, acts, rounds)
     expect("a file with [buyback] and no buy", got["code"], record.INCOMPLETE)
+    # A buyback missing its buy, or its poke, with what was held left as if nothing was spent.
+    for what, drop in (("no buy", "buy"), ("no poke", "poke")):
+        cut = copy.deepcopy(run)
+        cut["buyback"]["steps"] = [x for x in cut["buyback"]["steps"] if x["action"] != drop]
+        if drop == "buy":
+            cut["buyback"]["held_after_micro_usdc"] = cut["buyback"]["held_before_micro_usdc"]
+        got = record.reconcile(s, cut, acts, rounds)
+        print(f"   a buyback with {what}: {got['code']}: {got['detail'][:100]}")
+        expect(f"a buyback with {what}", got["code"], record.INCOMPLETE)
+    # The split recorded is the deployment's: a record that says the treasury took it all is not.
+    forged = copy.deepcopy(run)
+    forged["buyback"]["split_millionths"] = {"burn": 0, "treasury": 1000000, "validator": 0}
+    got = record.reconcile(s, forged, acts, rounds)
+    print(f"   a split of 0% burned and 100% to the treasury: {got['code']}: {got['detail'][:100]}")
+    expect("a split other than the deployment's", got["code"], record.CALCULATOR_DIFFERS)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         f = report.figures_of(folder)
@@ -1085,7 +1103,20 @@ def check_buyback(_: scenario.Scenario) -> None:
         data = text.index('id="figures">')
         found = report.verify(folder, text[:data] + text[data:].replace(f'"{wei}"', f'"{one}"', 1))
         print(f"   one digit of the burned amount in the report's figures: {found[:1]}")
-        expect("a changed burned digit in the report", any("the calculator's" in x for x in found), True)
+        expect("a changed burned digit in the report", bool(found), True)
+        # A page made again from a record whose receipt was changed shows the chain's figure,
+        # marks that the calculator disagrees, and does not pass the check.
+        altered = tmp / "altered"
+        shutil.copytree(folder, altered)
+        (altered / "run.json").write_text(json.dumps(changed, indent=1) + "\n")
+        g = report.figures_of(altered)
+        page = report.write(altered, tmp / "altered.html").read_text()
+        found = report.verify(altered, page)
+        print(f"   a page made from a record with one burned digit changed: shows {g['buyback']['burned_wei']},"
+              f" check: {found[:1]}")
+        expect("the page of an altered receipt shows the chain's figure, marked, and fails its check",
+               (g["buyback"]["burned_wei"], bool(g["buyback"]["check"]), "does not reconcile" in page, bool(found)),
+               (one, True, True, True))
 
 
 def main() -> int:

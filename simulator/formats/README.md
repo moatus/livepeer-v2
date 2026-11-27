@@ -235,17 +235,18 @@ it was found at (null for `RECONCILED`) and what it found.
 | `RECONCILED` | None of the four below |
 | `SETTLED_OVER_BOOKED` | At a round's end, an app's settled to date on a node exceeds its booked to date |
 | `BOOKED_UNSETTLED` | When the drain ends, an app has booked more on a node than was settled |
-| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept`; a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after |
-| `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, or `run.json`'s pool is not the file's, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
+| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept`; a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after |
+| `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
 **The report.** A run leaves `report.html` in its folder, and
 `../report <run folder>` makes it again from a kept one: one page, with no
 script and no network, drawn from the record alone. It adds no field to
 the record. Each figure a rule defines on it is the calculator's for the
 record's fees, stake and tickets, and each round where the record's own
-figure differs is marked. A run with a buy shows the calculator's figures
-for it beside what claims minted and the stand-in price, and marks a buy
-whose chain figures differ. A delegator's **yield** is its LPT reward over
+figure differs is marked. A run with a buy shows the chain's figures for
+it, the `Bought` event's and the Broker's balance, beside what claims
+minted and the stand-in price, and whether reconciliation found them the
+calculator's; a page of a buy that does not reconcile fails its check. A delegator's **yield** is its LPT reward over
 the run divided by its average bonded stake, sampled at the start of each
 of the file's rounds the record holds, the drain left out: a return in
 simulated LPT over the run, not a yearly rate. Its
