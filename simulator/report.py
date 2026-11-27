@@ -633,7 +633,12 @@ def headline(f: dict) -> str:
     def balance(rows):
         e = sum(int(r["eligible_wei"]) for r in rows)
         return ratio(e, e + sum(int(r["capped_wei"]) for r in rows))
-    last = next((r for r in reversed(per) if r["fees"]), per[-1])
+    end = played[-1]  # the file's last round the record holds: the drain settles what is left, so it is no measure
+
+    def mean(rows, n, key):
+        """A node's mean share over these rounds, in millionths, floored; rounds where it has none left out."""
+        got = [r["nodes"][n][key] for r in rows if r["nodes"][n][key] is not None]
+        return sum(got) // len(got) if got else None
     unchecked = int(t["minted_unchecked_wei"])
     if unchecked:
         minted = (f"{lpt(t['minted_wei'])} LPT", f"minted by claims the calculator agrees with, of {lpt(t['eligible_wei'])}"
@@ -649,9 +654,11 @@ def headline(f: dict) -> str:
                             f" ({pct(balance(half))} over the last {len(half)} of the file's rounds the record holds, the drain left out);"
                             " the rest is capped_wei: the stake cap, rounding, and rounds with no fees or no stake"),
         minted,
-        (", ".join(f"{n} {pct(last['nodes'][n]['stake_share'])}" for n in nodes),
-         f"stake share in round {last['round']}, against fee share "
-         + ", ".join(f"{n} {pct(last['nodes'][n]['fee_share'])}" for n in nodes)),
+        (", ".join(f"{n} {pct(mean(half, n, 'stake_share'))} against {pct(mean(half, n, 'fee_share'))}" for n in nodes),
+         f"mean stake share against mean fee share over the last {len(half)} of the file's rounds the record holds, the"
+         f" drain left out; in round {end['round']}, the file's last it holds: "
+         + ", ".join(f"{n} {pct(end['nodes'][n]['stake_share'])} against {pct(end['nodes'][n]['fee_share'])}"
+                     for n in nodes)),
     ]
     b = f["buyback"]
     if b["ran"] and int(b["burned_wei"]):

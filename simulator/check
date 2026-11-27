@@ -74,6 +74,8 @@ reader and the calculator. No chain, node or network; seconds.
   shows the chain's figures; made again from a record whose burned digit was
   changed, it shows that figure, says it does not reconcile, and fails its
   check. The fast way refuses [buyback].
+- The headline's stake and fee shares are over the file's rounds, the
+  drain left out, on a record whose drain settles one node's fees alone.
 
 Exit 0 passed, 1 failed, 2 could not run.
 """
@@ -1119,6 +1121,48 @@ def check_buyback(_: scenario.Scenario) -> None:
                (one, True, True, True))
 
 
+def check_headline(_: scenario.Scenario) -> None:
+    """The headline's shares are over the file's rounds, the drain left out:
+    live-start cut to a file of three rounds, its fourth a drain round in
+    which only atlas settles, gives each node's mean stake share against its
+    mean fee share over the last half of the file's rounds and those of the
+    file's last round, and nothing of the drain's."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / "one-node-drain"
+        shutil.copytree(FORMATS / "live-start", folder)
+        text = (folder / "scenario.toml").read_text()
+        (folder / "scenario.toml").write_text(text.replace("rounds = 18", "rounds = 3", 1))
+        lines = record.read_lines(folder / "rounds.jsonl")
+        drain = lines[3]["orchestrators"]
+        drain["borealis"].update(fees=0, kept=0, tickets_micro_usdc={}, fee_share_millionths=0)
+        drain["atlas"]["fee_share_millionths"] = scenario.MILLION
+        gone = lines[3]["fees_micro_usdc"] - drain["atlas"]["fees"]
+        lines[3]["fees_micro_usdc"] -= gone
+        lines[3]["apps"]["studio"]["settled"].pop("borealis")
+        lines[3]["carried_micro_usdc"] += gone
+        (folder / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        run = json.loads((folder / "run.json").read_text())
+        (folder / "run.json").write_text(json.dumps({**run, "rounds": 3}))
+        f = report.figures_of(folder)
+        expect("the one-node drain record reads, its round 4 the drain", (f["refused"], [r["drain"] for r in f["per_round"]]),
+               (None, [False, False, False, True]))
+        page = report.render(f)
+        at = page.index('<div class="tiles">')
+        tiles = page[at:page.index("</div></div>", at)]
+        half = lines[1:3]  # the last half of the file's three rounds
+
+        def mean(n, key):
+            return sum(x["orchestrators"][n][key] for x in half) // len(half)
+        want = ", ".join(f"{n} {report.pct(mean(n, 'stake_share_millionths'))} against"
+                         f" {report.pct(mean(n, 'fee_share_millionths'))}" for n in ("atlas", "borealis"))
+        last = ", ".join(f"{n} {report.pct(lines[2]['orchestrators'][n]['stake_share_millionths'])} against"
+                         f" {report.pct(lines[2]['orchestrators'][n]['fee_share_millionths'])}" for n in ("atlas", "borealis"))
+        print(f"   a drain where only atlas settles: {want}; round 3: {last}")
+        expect("the headline's shares over the file's rounds, the drain left out",
+               (f"<b>{want}</b>" in tiles, report.E(f"in round 3, the file's last it holds: {last}") in tiles, "100.0%" in tiles),
+               (True, True, False))
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -1138,7 +1182,7 @@ def main() -> int:
                        ("the record's own sums", check_sums), ("the fast way", check_fast), ("moving-stake.toml reads", check_moving),
                        ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
-                       ("the buy after the drain", check_buyback)):
+                       ("the buy after the drain", check_buyback), ("the report's headline", check_headline)):
         before = len(FAILURES)
         print(f"{name}")
         step(s)
