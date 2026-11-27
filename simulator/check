@@ -280,6 +280,13 @@ def check_warnings(s: scenario.Scenario) -> None:
             page = (folder / "report.html").read_text()
             expect("the report shows each warning", page.count("<li><b>REDEMPTION_RATE</b>, studio:"), 2)
             expect("a warning does not change the outcome", run["outcome"]["code"], record.RECONCILED)
+            for bad in (None, {}, ""):
+                try:
+                    record.check_run({**run, "warnings": bad})
+                except record.RecordError:
+                    pass
+                else:
+                    FAILURES.append(f"run.json with warnings {bad!r} was read, expected a refusal")
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 

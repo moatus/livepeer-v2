@@ -313,6 +313,8 @@ def check_round(line: dict) -> None:
 
 def check_run(run: dict) -> None:
     keys("run.json", run, RUN[:-1] + tuple(k for k in LATER if k in run) + ("outcome",))
+    if not isinstance(run.get("warnings", []), list):
+        raise RecordError(f"run.json warnings: {run['warnings']!r}, expected a list")
     for warning in run.get("warnings", []):
         keys("run.json warning", warning, WARNING)
     if run.get("buyback") is not None:
