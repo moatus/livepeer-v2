@@ -59,6 +59,10 @@ reader and the calculator. No chain, node or network; seconds.
   minted its earning round's eligible reward, and a changed digit gives
   CALCULATOR_DIFFERS; formats/stake-acts.jsonl holds every act on stake,
   each read by the record's reader, which refuses a broken one.
+- The live world, against a stand-in chain, sends again each node redemption
+  out of gas while the ticket's last round is still open, once each; a
+  resend that settles, one mined and reverted, and one whose estimate is
+  refused (not counted as sent) are told apart.
 - The run fast leaves report.html beside its record, which checks. The
   report of formats/live-start/, the first four rounds of a live run, has
   every delegator's LPT from the calculator's ledger replaying its acts,
@@ -945,6 +949,85 @@ def check_mined(_: scenario.Scenario) -> None:
         expect(f"a mined act: {what}", world.mined_outcome(succeeded, trace, codes), want)
 
 
+def check_redeem_again(s: scenario.Scenario) -> None:
+    """The live world's resend of a node's redemption out of gas, against a
+    stand-in chain that mines a block at each look at the round: a round of
+    blocks 1 to 6, whose node redemptions are each in the ticket's last
+    valid round, so an estimate made after the round ended is refused, as
+    the Broker refuses an expired ticket. While the round is still open,
+    each one out of gas is sent again once: one settles, one is mined and
+    reverts, and one whose estimate is refused is not counted as sent. A
+    coded refusal and a success are left alone."""
+    import live
+    lc = live.c
+    node, redeemer, broker = "0x" + "aa" * 20, "0x" + "bb" * 20, "0x" + "cc" * 20
+    selector = "0x12345678"
+    # Each redemption: the block it is mined in, how it came out, and what
+    # the estimate and the resend do.
+    txs = {"0xa1": (3, "out_of_gas", "settles"), "0xb2": (4, "out_of_gas", "refused"),
+           "0xc3": (5, "out_of_gas", "reverts"), "0xd4": (4, "refused", None), "0xe5": (2, "succeeded", None)}
+    chain = {"head": 0, "sent": []}
+
+    def round_of(block: int) -> int:
+        return 7 if block <= 6 else 8
+
+    def current_round(block="latest"):
+        chain["head"] += 1  # a block is mined each time the round is looked at
+        return round_of(chain["head"])
+
+    def rpc_batch(calls):
+        return [{"result": {"transactions": [{"hash": h, "from": node, "to": broker, "input": selector + h[2:]}
+                                             for h, (at, _, _) in txs.items() if at == int(params[0], 16)]}}
+                for _, params in calls]
+
+    def rpc(method, params):
+        assert method == "eth_estimateGas", method
+        what = txs["0x" + params[0]["data"][10:]][2]
+        if what == "refused" or round_of(chain["head"]) > 7:
+            raise lc.Failed("eth_estimateGas: execution reverted: TICKET_EXPIRED")
+        return hex(200_000)
+
+    def send(key, to, data, gas=None):
+        h = "0x" + data[10:]
+        if round_of(chain["head"]) > 7:
+            raise lc.Failed("expired")
+        chain["sent"].append(h)
+        return {"transactionHash": "0xfeed" + h[2:], "status": "0x1" if txs[h][2] == "settles" else "0x0"}
+
+    saved = {k: getattr(lc, k) for k in ("current_round", "rpc_batch", "rpc", "send", "block_number", "receipt", "sel")}
+    saved_trace, saved_sleep = live.reverted_with, live.time.sleep
+    lc.current_round, lc.rpc_batch, lc.rpc, lc.send = current_round, rpc_batch, rpc, send
+    lc.block_number = lambda: chain["head"]
+    lc.receipt = lambda h: {"status": "0x1" if txs[h][1] == "succeeded" else "0x0"}
+    lc.sel = lambda signature: selector
+    live.reverted_with = lambda h: (txs[h][1], None, f"{h} reverted")
+    live.time.sleep = lambda seconds: None
+    saved_addr = (dict(lc.ADDR), dict(lc.KEY), dict(lc.C))
+    lc.ADDR.update({o.name: "0x%040x" % i for i, o in enumerate(s.orchestrators, 1)})
+    lc.ADDR.update({s.orchestrators[0].name: node, "Redeemer": redeemer})
+    lc.KEY["Redeemer"] = "0x01"
+    lc.C["Broker"] = broker
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.s = s
+    w.say, w.scanned, w.redeemed_again, w.redeem_settled, w.not_redeemed = (lambda line: None), 0, [], 0, []
+    try:
+        w.wait_round_end(7)
+        w.redeem_again()  # a later search of the same blocks sends nothing again
+    finally:
+        for k, v in saved.items():
+            setattr(lc, k, v)
+        live.reverted_with, live.time.sleep = saved_trace, saved_sleep
+        for kept, was in zip((lc.ADDR, lc.KEY, lc.C), saved_addr):
+            kept.clear()
+            kept.update(was)
+    expect("the redemptions out of gas sent again, each once, while the round was open", chain["sent"], ["0xa1", "0xc3"])
+    expect("sent again, and of them settled", (len(w.redeemed_again), w.redeem_settled), (2, 1))
+    expect("the resends: one settled, one mined and reverted",
+           [line.rsplit(", ", 1)[-1] for line in w.redeemed_again], ["settled", "reverted"])
+    expect("the one whose estimate was refused is not counted as sent",
+           [line.split("'s redemption ")[1].split()[0] for line in w.not_redeemed], ["0xb2"])
+
+
 def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> None:
     """claim-round.jsonl as a whole record of two rounds, its changed values
     listed as deployment.json lists them: it reconciles. A claim of a round
@@ -1308,6 +1391,7 @@ def main() -> int:
                        ("the record's own sums", check_sums), ("the fast way", check_fast),
                        ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
                        ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined),
+                       ("a node's redemption out of gas is sent again", check_redeem_again),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
                        ("the buy after the drain", check_buyback), ("the report's headline", check_headline)):
         before = len(FAILURES)

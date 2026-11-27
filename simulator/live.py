@@ -180,6 +180,8 @@ class LiveWorld:
         self.resent_total = 0
         self.scanned = 0                              # the last block searched for redemptions out of gas
         self.redeemed_again: list[str] = []           # each node's redemption the run sent again
+        self.redeem_settled = 0                       # of those, the ones whose resend settled
+        self.not_redeemed: list[str] = []             # each one not sent again: its estimate refused, or the send failed
 
     # --- setup ----------------------------------------------------------------
 
@@ -577,8 +579,7 @@ Unit = "fixed"
         """Wait for the chain round to end, then read it: the chain's
         settlements and stakes, and the explorer's figures for it."""
         r = self.chain_round
-        wait(f"chain round {r} to end", lambda: c.current_round() > r, ROUND_WAIT)
-        self.redeem_again()
+        self.wait_round_end(r)
         ended = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
         fees, settled, tickets = self.settled(r)
         stake = self.stakes(r)
@@ -590,6 +591,22 @@ Unit = "fixed"
         self.ended_block = self.round_start = ended
         self.chain_round = r + 1
         return RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets)
+
+    def wait_round_end(self, r: int) -> None:
+        """Wait for chain round r to end, searching for a node's redemption
+        out of gas at every look while the round is open, and once more
+        after it ended.
+
+        A ticket is valid until a round ends (the Broker refuses it once the
+        round is past its creation round's validity), so a redemption that
+        ran out of gas in a ticket's last round can be sent again only in
+        that round. Each block is searched once, so each failed redemption
+        is sent again at most once."""
+        def ended() -> bool:
+            self.redeem_again()
+            return c.current_round() > r
+        wait(f"chain round {r} to end", ended, ROUND_WAIT)
+        self.redeem_again()
 
     def redeem_again(self) -> None:
         """Send again, from the run's own account, each of a node's ticket
@@ -619,15 +636,24 @@ Unit = "fixed"
             outcome, _, detail = reverted_with(t["hash"])
             if outcome != "out_of_gas":
                 continue
+            node = nodes[t["from"].lower()]
             try:
                 gas = int(c.rpc("eth_estimateGas", [{"from": c.ADDR["Redeemer"], "to": c.C["Broker"], "data": t["input"]}]), 16)
-                again = c.send(c.KEY["Redeemer"], c.C["Broker"], t["input"], gas=gas + gas // 5)
-                line = (f"{nodes[t['from'].lower()]}'s redemption {detail}; sent again as {again['transactionHash']},"
-                        f" {'settled' if again['status'] == '0x1' else 'reverted'}")
             except c.Failed as refused:
-                line = f"{nodes[t['from'].lower()]}'s redemption {detail}; not sent again: {refused}"
-            self.redeemed_again.append(line)
-            self.say(f"    {line}")
+                self.not_redeemed.append(f"{node}'s redemption {detail}; not sent again, its estimate was refused: {refused}")
+                self.say(f"    {self.not_redeemed[-1]}")
+                continue
+            try:
+                again = c.send(c.KEY["Redeemer"], c.C["Broker"], t["input"], gas=gas + gas // 5)
+            except c.Failed as failed:
+                self.not_redeemed.append(f"{node}'s redemption {detail}; not sent again, the send failed: {failed}")
+                self.say(f"    {self.not_redeemed[-1]}")
+                continue
+            settled = again["status"] == "0x1"
+            self.redeem_settled += settled
+            self.redeemed_again.append(f"{node}'s redemption {detail}; sent again as {again['transactionHash']},"
+                                       f" {'settled' if settled else 'reverted'}")
+            self.say(f"    {self.redeemed_again[-1]}")
 
     def explorer_round(self, r: int, block: int) -> dict:
         """The explorer's fees, stake and eligible reward for each node in chain
