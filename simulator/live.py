@@ -90,6 +90,7 @@ VALIDATOR_PAID = "ValidatorPaid(uint256,address,address,uint256,uint256,uint256)
 VOTED = "Voted(address,address,uint256,uint256)"
 # The validator role's acts, as Scores takes them (R-11, R-13), sent as the validator's own key.
 SCORES = {"opt-in": "optIn(address)", "vote": "vote(address,address,uint256)"}
+SEND_TRIES = 5  # a vote's send, when the node's own transaction took its nonce
 MINT_WAIT = 60  # seconds: the keeper mints a round's shares once it has started the next
 # A test fault, never set by a scenario file: LP2_SIMULATOR_TEST_FAULT=advertise-at-price:<node>/<capability>
 # has that node advertise that offer at exactly its price, not one less, so a job
@@ -884,7 +885,7 @@ class LiveWorld:
             data = data if isinstance(data, str) else data.get("data", "0x")
             return {"outcome": "refused", "code": errors().get(data[:10], data), "results": {}}
         gas = int(asked["result"], 16)
-        got = c.send(c.KEY[act.who], c.C["Scores"], SCORES[act.act], *args, gas=gas + gas // 5)
+        got = self.send_own(act.who, SCORES[act.act], args, gas + gas // 5)
         if got["status"] != "0x1":
             outcome, code, detail = reverted_with(got["transactionHash"])
             if outcome == "out_of_gas":
@@ -894,6 +895,21 @@ class LiveWorld:
         if act.act == "vote":
             self.votes[act.who][a["target"]] = a["score"]
         return {"outcome": "succeeded", "code": None, "results": {}}
+
+    def send_own(self, who: str, signature: str, args: tuple, gas: int) -> dict:
+        """Send to Scores as `who`'s own key, which its node also signs its
+        redemptions with: an answer that is not a receipt (a nonce the node's
+        own transaction took) is sent again, up to SEND_TRIES times, and one
+        that names its transaction is waited for."""
+        for _ in range(SEND_TRIES):
+            got = c.send(c.KEY[who], c.C["Scores"], signature, *args, gas=gas)
+            if "status" in got:
+                return got
+            if got.get("transactionHash"):
+                return c.receipt(got["transactionHash"])
+            self.say(f"    {who}'s {signature} answered with no receipt, sent again: {json.dumps(got)[:200]}")
+            time.sleep(1)
+        raise c.Failed(f"{who}'s {signature} was not sent after {SEND_TRIES} tries: {json.dumps(got)[:300]}")
 
     def apply_all(self, acts: dict[str, list]) -> dict[str, list[dict]]:
         """Each participant's acts on stake, in its order, the participants at
