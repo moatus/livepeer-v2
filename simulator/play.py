@@ -13,10 +13,6 @@ import strategies
 QUIET_AFTER = 20  # a longer run prints every tenth of its rounds
 
 
-class NoDoor(Exception):
-    """An act the world running the file has no door for."""
-
-
 def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
     """The file's rounds, then the drain, in any world: in each round every
     app decides from what it sees and the world does its acts. The last round played."""
@@ -32,9 +28,6 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         decided.update({d.name: strategies.delegate(d, world.view(d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
                         for d in s.delegators})
         if any(decided.values()):
-            if not hasattr(world, "apply_all"):
-                who, acts = next((w, a) for w, a in decided.items() if a)
-                raise NoDoor(f"{who} acts {acts[0]!r}: this way of running has no door for it yet")
             done = world.apply_all(decided)
             for who, acts in decided.items():
                 for act, came in zip(acts, done.get(who, [])):

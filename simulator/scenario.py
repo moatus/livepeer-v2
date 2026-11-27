@@ -26,9 +26,6 @@ IDENTITY_NOT_WHOLE = "IDENTITY_NOT_WHOLE"
 LPT_WEI = 10**18
 MILLION = 10**6
 MAX_FACES = 100  # a price is 1 to 100 whole faces of its node
-ROUTES = ("lowest_price", "stake_weighted")
-STRATEGIES = ("hold", "follow_fees", "wander")
-ORCHESTRATOR_STRATEGIES = ("hold", "claim_due")
 # Each strategy's options: keys of its entry that no other strategy takes, each required.
 OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",)}
 
@@ -186,6 +183,7 @@ def read(path: str | Path) -> Scenario:
 
 
 def parse(text: str) -> Scenario:
+    import strategies  # the routes and strategies it has; strategies.py imports this module
     try:
         top = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, ValueError) as error:  # ValueError: a number past Python's digit limit
@@ -231,14 +229,14 @@ def parse(text: str) -> Scenario:
                                     f" 1 to {MAX_FACES} whole faces of {face}")
             checked.append(Offer(o["capability"], o["price_micro_usdc"], o["capacity"], o["cost_micro_usdc"], faces))
         strategy = raw.get("strategy", "hold")
-        known(strategy, ORCHESTRATOR_STRATEGIES, name, "orchestrator strategy")
+        known(strategy, strategies.ORCHESTRATOR_STRATEGIES, name, "orchestrator strategy")
         orchestrators.append(Orchestrator(name, raw["self_stake_lpt"], face, tuple(checked), strategy))
 
     apps = []
     for raw in table_list(top, "apps"):
         entry(raw, APP, raw.get("name"), required=("name", "budget_micro_usdc", "route", "demand"))
         name = claim(raw["name"])
-        known(raw["route"], ROUTES, name, "route")
+        known(raw["route"], strategies.ROUTES, name, "route")
         demand(raw["demand"], capabilities, name, "demand")
         vary = raw.get("vary_millionths", 0)
         if vary > MILLION:
@@ -259,7 +257,7 @@ def parse(text: str) -> Scenario:
     delegators = []
     for raw in table_list(top, "delegators"):
         entry(raw, DELEGATOR, raw.get("name"), required=("name", "lpt", "strategy", "start_on"))
-        known(raw["strategy"], STRATEGIES, raw["name"], "strategy")
+        known(raw["strategy"], strategies.STRATEGIES, raw["name"], "strategy")
         known(raw["start_on"], nodes, raw["name"], "node")
         options(raw, raw["strategy"])
         count = raw.get("count")

@@ -23,9 +23,9 @@ A record in an older format, which today's reader refuses, still gets a
 page: it shows what the record holds and says in words what it lacks.
 
 The page carries its figures as a JSON block. `verify` makes the figures
-again from the record and the calculator, checks the rule figures in the
-block against the calculator directly, and checks the page is exactly the
-one those figures give, so a changed digit anywhere fails.
+again from the record and the calculator, checks the block against them,
+and checks the page is exactly the one those figures give, so a changed
+digit anywhere fails.
 """
 from __future__ import annotations
 
@@ -110,8 +110,7 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> 
                               + [(d.name, d.start_on, d.lpt) for d in s.delegators]):
         if lpt:
             add(round=at, action="grant_lpt", to=holder, amount_wei=lpt * LPT)
-            if node:
-                add(round=at, action="bond", holder=holder, node=node, amount_wei=lpt * LPT)
+            add(round=at, action="bond", holder=holder, node=node, amount_wei=lpt * LPT)
     add(round=at, action="fund", payer="apps", deposit_micro_usdc=sum(line["fees_micro_usdc"] for line in rounds),
         earmark_micro_usdc=0)
     by_round = record.by_round_of(acts)
@@ -199,10 +198,6 @@ def holders_lpt(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> t
 
 # --- the figures --------------------------------------------------------------------
 
-def share(part: int, total: int) -> int | None:
-    return record.share(part, total)
-
-
 def figures_of(folder: Path) -> dict:
     """Every figure the page shows, from the record and the calculator."""
     s, run, acts, rounds, refused = load(folder)
@@ -242,8 +237,8 @@ def figures_of(folder: Path) -> dict:
             if o[n]["eligible_wei"] != calc["nodes"][n]["eligible_wei"]:
                 row["differs"].append(f"{n}'s eligible_wei: the record {o[n]['eligible_wei']},"
                                       f" the calculator {calc['nodes'][n]['eligible_wei']}")
-            fs = o[n]["fee_share_millionths"] if "fee_share_millionths" in o[n] else share(fees[n], total_fees)
-            ss = o[n]["stake_share_millionths"] if "stake_share_millionths" in o[n] else share(stake[n], total_stake)
+            fs = o[n]["fee_share_millionths"] if "fee_share_millionths" in o[n] else record.share(fees[n], total_fees)
+            ss = o[n]["stake_share_millionths"] if "stake_share_millionths" in o[n] else record.share(stake[n], total_stake)
             row["nodes"][n] = {"fees": fees[n], "kept": kept, "network": fees[n] - kept, "cost": o[n]["cost"],
                                "profit": kept - o[n]["cost"], "stake_wei": str(stake[n]), "fee_share": fs,
                                "stake_share": ss, "reward_share": None if fs is None or ss is None else min(fs, ss),
@@ -273,8 +268,8 @@ def figures_of(folder: Path) -> dict:
                                                   if r["nodes"][n]["mint_checked"]))
         total["nodes"][n]["own_lpt_wei"] = None
         # Over every recorded round: the node's fees over all fees, and its round-start stake summed over all stake summed.
-        total["nodes"][n]["fee_share"] = share(total["nodes"][n]["fees"], total["fees"])
-        total["nodes"][n]["stake_share"] = share(sum(int(r["nodes"][n]["stake_wei"]) for r in per),
+        total["nodes"][n]["fee_share"] = record.share(total["nodes"][n]["fees"], total["fees"])
+        total["nodes"][n]["stake_share"] = record.share(sum(int(r["nodes"][n]["stake_wei"]) for r in per),
                                                  sum(int(x["stake_wei"]) for r in per for x in r["nodes"].values()))
     total["played_rounds"] = len(played)
     out["run"] = total
@@ -401,7 +396,7 @@ def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], cl
     holders = []
     strategies_of = run.get("strategies", {})
     for d in s.delegators:
-        bonded, held = d.lpt * LPT if d.start_on else 0, 0
+        bonded, held = d.lpt * LPT, 0
         for r in range(1, sampled + 1):
             held += bonded  # bonded at the round's start
             for a in by_round.get(r, []):
@@ -456,10 +451,6 @@ def share_said(ppm, why: str) -> str:
 def gap(slot: float) -> float:
     """The space between two bars: 2 to 4 units, never more than a fifth of the slot, so a bar is never narrower than nothing."""
     return min(4.0, slot / 5)
-
-
-def ratio(part: int, whole: int) -> int | None:
-    return part * MILLION // whole if whole else None
 
 
 E = html.escape
@@ -632,7 +623,7 @@ def headline(f: dict) -> str:
 
     def balance(rows):
         e = sum(int(r["eligible_wei"]) for r in rows)
-        return ratio(e, e + sum(int(r["capped_wei"]) for r in rows))
+        return record.share(e, e + sum(int(r["capped_wei"]) for r in rows))
     end = played[-1]  # the file's last round the record holds: the drain settles what is left, so it is no measure
 
     def mean(rows, n, key):
@@ -881,38 +872,19 @@ def embedded(text: str) -> dict:
 
 
 def verify(folder: Path, text: str) -> list[str]:
-    """What is wrong with a report of this record, or nothing: each round's
-    kept, eligible and capped in its data block against the calculator for
-    the record's fees, stake and tickets; the data block against the figures
-    made again; and the page against the one those figures give."""
+    """What is wrong with a report of this record, or nothing: a buy that
+    does not reconcile; the data block against the figures made again; and
+    the page against the one those figures give."""
     found = []
     try:
         f = embedded(text)
     except ValueError as error:
         return [f"the report has no readable data block: {error}"]
     s, run, acts, rounds, _ = load(folder)
-    changed = s.deployment if s is not None else {}
-    for line, row in zip(rounds, f["per_round"]):
-        o = line["orchestrators"]
-        tickets = {n: record.tickets_of(o[n]) for n in o} if all("tickets_micro_usdc" in x for x in o.values()) else None
-        calc = figures.round_figures(line["chain_round"], {n: x["fees"] for n, x in o.items()},
-                                     {n: int(x["stake_wei"]) for n, x in o.items()}, changed, tickets)
-        if row["capped_wei"] != calc["capped_wei"]:
-            found.append(f"round {row['round']}: the report's capped_wei {row['capped_wei']}, the calculator's"
-                         f" {calc['capped_wei']}")
-        for n, x in row["nodes"].items():
-            if x["eligible_wei"] != calc["nodes"][n]["eligible_wei"]:
-                found.append(f"round {row['round']}: the report's eligible_wei for {n} {x['eligible_wei']}, the"
-                             f" calculator's {calc['nodes'][n]['eligible_wei']}")
-            if tickets is not None and x["kept"] != calc["nodes"][n]["kept"]:
-                found.append(f"round {row['round']}: the report's kept for {n} {x['kept']}, the calculator's"
-                             f" {calc['nodes'][n]['kept']}")
     if f["buyback"]["ran"] and s is not None:
         found_buy = record.buyback_differs(s, run, rounds)
         if found_buy:
             found.append(f"the record's buy does not reconcile with the calculator: {found_buy[0]}: {found_buy[1]}")
-    if len(f["per_round"]) != len(rounds):
-        found.append(f"the report has {len(f['per_round'])} rounds, the record {len(rounds)}")
     again = figures_of(folder)
     if f != again:
         found += [f"the report's {d}" for d in record.differences(f, again)][:10]

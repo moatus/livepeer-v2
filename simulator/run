@@ -73,9 +73,26 @@ def lp2_core() -> str:
     return head.stdout.strip() + ("-dirty" if dirty else "") if head.returncode == 0 else "unknown"
 
 
+def frame(s: scenario.Scenario, way: str, started: time.struct_time, first_chain_round: int | None, pins: dict,
+          deployment: str | None, stand_ins: list, changed_parameters: list) -> dict:
+    """run.json as a run starts, either way: its outcome INCOMPLETE until it ends."""
+    import figures
+
+    return {"name": s.name, "way": way, "seed": s.seed, "rounds": s.rounds, "first_chain_round": first_chain_round,
+            "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", started), "pins": pins, "rulebook": figures.RULEBOOK,
+            "deployment": deployment,
+            "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
+                                       "advertised_micro_usdc": {x.capability: x.advertised_micro_usdc for x in o.offers}}
+                              for o in s.orchestrators},
+            "strategies": {**{o.name: o.strategy for o in s.orchestrators}, **{a.name: a.route for a in s.apps},
+                           **{d.name: d.strategy for d in s.delegators}},
+            "stand_ins": stand_ins, "changed_parameters": changed_parameters, "accounts": {},
+            "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}, "buyback": None,
+            "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
+
+
 def fast(path: Path, s: scenario.Scenario) -> int:
     import fast as world_module
-    import figures
 
     try:
         world = world_module.FastWorld(s)
@@ -85,32 +102,22 @@ def fast(path: Path, s: scenario.Scenario) -> int:
     started = time.gmtime()
     folder = RUNS / f"{s.name}-{time.strftime('%Y%m%dT%H%M%SZ', started)}"
     start = world.run_record()
-    run = {"name": s.name, "way": "fast", "seed": s.seed, "rounds": s.rounds,
-           "first_chain_round": start["first_chain_round"], "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", started), "pins": {"lp2_core": lp2_core()},
-           "rulebook": figures.RULEBOOK, "deployment": None,
-           "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
-                                      "advertised_micro_usdc": {x.capability: x.advertised_micro_usdc for x in o.offers}}
-                             for o in s.orchestrators},
-           "strategies": {**{o.name: o.strategy for o in s.orchestrators}, **{a.name: a.route for a in s.apps},
-                          **{d.name: d.strategy for d in s.delegators}},
-           "stand_ins": start["stand_ins"], "changed_parameters": start["changed_parameters"], "accounts": {},
-           "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}, "buyback": None,
-           "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
+    run = frame(s, "fast", started, start["first_chain_round"], {"lp2_core": lp2_core()}, None,
+                start["stand_ins"], start["changed_parameters"])
     rec = record.Record(folder, s, path.read_text(), run)
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, fast")
     say(f"  the record: {folder}")
     began = time.monotonic()
-    r = 0
+    r = 1
     try:
-        r = 1  # from here an early stop names the round it stopped in
         play.play(s, world, rec, say)
         r = 2
         run["buyback"] = world.buy_back(rec.rounds)
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
     except KeyboardInterrupt:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), "the run was stopped")
-    except (world_module.FastWorldError, play.NoDoor, record.RecordError) as error:
+    except (world_module.FastWorldError, record.RecordError) as error:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), str(error))
     finally:
         rec.write_run()
@@ -137,24 +144,13 @@ def stopped_in(at: int, rec: record.Record) -> int | None:
 
 
 def live(path: Path, s: scenario.Scenario) -> int:
-    import figures
     import live as world_module
 
     started = time.gmtime()
     folder = RUNS / f"{s.name}-{time.strftime('%Y%m%dT%H%M%SZ', started)}"
     pins = {"lp2_core": lp2_core(), "node": world_module.c.MANIFEST["node"]["commit"],
             **{part: commit for part, (_, commit) in upstream.PINS.items()}}
-    run = {"name": s.name, "way": "live", "seed": s.seed, "rounds": s.rounds, "first_chain_round": None,
-           "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", started), "pins": pins, "rulebook": figures.RULEBOOK,
-           "deployment": world_module.DEPLOYMENT.removesuffix(".json"),
-           "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
-                                      "advertised_micro_usdc": {x.capability: x.advertised_micro_usdc for x in o.offers}}
-                             for o in s.orchestrators},
-           "strategies": {**{o.name: o.strategy for o in s.orchestrators}, **{a.name: a.route for a in s.apps},
-                          **{d.name: d.strategy for d in s.delegators}},
-           "stand_ins": [], "changed_parameters": [], "accounts": {},
-           "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}, "buyback": None,
-           "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
+    run = frame(s, "live", started, None, pins, world_module.DEPLOYMENT.removesuffix(".json"), [], [])
     try:
         world = world_module.LiveWorld(s, say)
     except scenario.ScenarioError as error:
@@ -184,8 +180,6 @@ def live(path: Path, s: scenario.Scenario) -> int:
         run["explorer"].update(world.finish())
         named = {n: run["explorer"]["names"].get(n) for n in run["accounts"]}
         say("  the explorer names " + ", ".join(f"{n} as {v!r}" for n, v in named.items()))
-        for changed in run["changed_parameters"]:
-            say(f"  stand-in: {changed['name']} {changed['value']} (rulebook {changed['rulebook']})")
         say(f"  node redemptions sent again after running out of gas: {len(world.redeemed_again)},"
             f" {world.redeem_settled} of them settled; not sent again: {len(world.not_redeemed)}")
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
@@ -201,7 +195,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
     except KeyboardInterrupt:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), "the run was stopped")
     except (world_module.c.Failed, world_module.c.NotRun, upstream.NotReady, scenario.ScenarioError,
-            record.RecordError, play.NoDoor) as error:
+            record.RecordError) as error:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), str(error))
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)

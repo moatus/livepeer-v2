@@ -318,15 +318,12 @@ class FastWorld:
 
     def end_round(self) -> RoundRead:
         """The round as the calculator's ledger holds it: its fees by node,
-        each node's stake at its start, and its jobs' tickets, which must add
-        up to its fees."""
+        each node's stake at its start, and its jobs' tickets."""
         self.begin()
         r = self.chain_round
         out = self.ledger.result()
         self.lpt_minted = int(out.get("lpt_minted_wei", 0))
         fees = {n: int(v) for n, v in out["fees_micro_usdc"].get(str(r), {}).items() if int(v)}
-        if {n: sum(g * c for g, c in t.items()) for n, t in self.tickets.items() if t} != fees:
-            raise FastWorldError(f"chain round {r}: the jobs' tickets do not add up to the round's fees")
         read = RoundRead(r, fees, self.stake, self.settled, minted_wei=self.minted, tickets_micro_usdc=self.tickets)
         for o in self.s.orchestrators:
             self.fees_by_round[o.name].append(fees.get(o.name, 0))

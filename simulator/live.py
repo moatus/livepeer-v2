@@ -52,7 +52,6 @@ RESERVED = {"deployer", "Treasury", "Keeper", "Redeemer", "G", "Upgrader", "Paus
 ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should take to end
 EXPLORER_WAIT = 120
 NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-25)
-CLAIM_WINDOW = 21  # rounds after the reward delay (R-12)
 MOST_ROUNDS = 840  # the longest unbonding period or reward delay (R-25)
 ACTING = 16        # participants whose acts on stake are sent at once
 REDEEM = "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"
@@ -476,7 +475,7 @@ Unit = "fixed"
         for o in names:
             mine = [(n, st, cl) for (who, n), st, cl in zip(pairs, staked, claimed) if who == o]
             claimable = tuple(n for n, st, cl in mine if not cl and st and by_round.get(n, {}).get(o)
-                              and n + self.delays[n] <= r <= n + self.delays[n] + CLAIM_WINDOW)
+                              and n + self.delays[n] <= r <= n + self.delays[n] + record.CLAIM_WINDOW)
             nodes[o] = NodeView(offers.get(o, {}), by_round.get(r - 1, {}).get(o, 0), stake[o], due[o],
                                 tuple(by_round.get(n, {}).get(o, 0) for n in earned), claimable,
                                 tuple(n for n, _, cl in mine if cl))
@@ -485,8 +484,6 @@ Unit = "fixed"
     def apply(self, act: Job) -> dict:
         """What came of one job: its outcome, Builder Core's failure kind when
         it did not succeed, and what it booked."""
-        if isinstance(act, StakeAct):
-            return self.stake_act(act)
         if act.to is None:
             return {"outcome": "refused", "code": "no_offering", "booked_micro_usdc": 0}
         return self.loop.run_until_complete(self.job(act))
@@ -513,8 +510,6 @@ Unit = "fixed"
             outcome, code, detail = reverted_with(tx)
             if outcome == "out_of_gas":
                 return {"outcome": "out_of_gas", "code": None, "results": {}, "detail": detail}
-            if outcome == "succeeded":
-                raise c.Failed(f"lp2-stake reported {tx} reverted, and its receipt succeeded")
             self.say(f"    {act.who}'s {act.act} was accepted when asked and refused when mined: {code} ({detail})")
             return {"outcome": "refused", "code": code, "results": {}}
         if not last.startswith("sent:"):

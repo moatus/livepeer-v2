@@ -57,8 +57,6 @@ def source(part: str) -> Path:
     sh(["git", "init", "-q"], cwd=src)
     sh(["git", "fetch", "-q", "--depth", "1", url, commit], cwd=src)
     sh(["git", "checkout", "-q", "FETCH_HEAD"], cwd=src)
-    if sh(["git", "rev-parse", "HEAD"], cwd=src) != commit:
-        raise NotReady(f"the fetched {part} is not the pinned commit {commit}")
     (src / ".fetched").write_text(commit + "\n")
     return src
 

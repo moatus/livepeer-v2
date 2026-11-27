@@ -2,7 +2,7 @@
 # example need, each at one version with the sha256 of each of its files on
 # PyPI: Builder Core's own lock (uv.lock) at the commit upstream.py pins,
 # exported less the gateway SDK, which upstream.py fetches at its pin.
-# simulator/run installs exactly these, with pip --require-hashes
+# upstream.py installs exactly these, with pip --require-hashes
 # --only-binary :all: --no-deps, so neither a dependency nor a file can
 # change under the pin.
 aiohappyeyeballs==2.7.1 \

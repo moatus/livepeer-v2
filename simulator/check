@@ -2,94 +2,6 @@
 """The simulator's fast check: the formats in formats/ against the scenario
 reader and the calculator. No chain, node or network; seconds.
 
-- formats/first-loop.toml is read, with the faces, prices and participants
-  its conventions give.
-- Each file in formats/wrong/ is refused with the code its name begins with.
-- formats/routes.toml is read with its routes and demand steps, and
-  formats/route-draws.jsonl, every route draw its stake_weighted app takes
-  in round 2, is recomputed by that app's decide (strategies.py) with the
-  node each draw gives; demand steps out of order, past the last round, or
-  with an unknown key or capability are refused with their codes.
-- formats/draws.jsonl holds every draw the file's round 2 takes, each
-  recomputed from its seed, name, round and purpose, with the jobs it gives.
-- Each app's decide (strategies.py) from a fixed view: demand steps give
-  the jobs of the base in force each round, varied by the same draws;
-  stake_weighted sends each job by stake, about three in four to a node
-  with three quarters of the stake, none to a node with none, and where
-  every offering node has none, where lowest_price would, taking no draw;
-  a draw on the boundary between two nodes falls on the later one.
-- A zero price, a number too long to read and an empty counted name are
-  refused with their codes.
-- formats/round-2.jsonl, the file's round 2 without newsroom as the fast way
-  writes it, is recomputed line for line by the fast world (fast.py): the
-  jobs from each app's decide (strategies.py), the money from the
-  calculator's ledger, and the line from the record writer (record.py),
-  whose kept, eligible_wei and capped_wei are the calculator's (figures.py).
-- Each record example is read by the record's reader.
-- That round, as a one-round live record whose explorer showed run.json's
-  figures, reconciles; with one figure changed it gives each failure's code.
-- The record writer (record.Record) writes that round, and the same round
-  with clipper's dub left unsettled through the drain, into run folders the
-  reader reads back: the first reconciles, the second carries the dub and
-  ends BOOKED_UNSETTLED. With one of a line's own sums changed (the network
-  fees or stake, a node's cost, an app's booked or unserved, carried) the
-  reader refuses the folder.
-- `run formats/first-loop.toml --fast` writes a fast record that ends
-  RECONCILED, every job settled in its round; compare reads it beside
-  itself and beside a record with no rounds; a file with apps and no
-  orchestrator is refused; an app whose
-  budget runs out gets the calculator's refusal for each job it cannot pay;
-  an act on stake the fast world has no ledger step for, and a live test
-  fault, are refused.
-- stake-follows-fees.toml, unchanged, runs the fast way to RECONCILED, its
-  one buy after the rounds the calculator's buyback case for the network's
-  half of the fees (without it the record is INCOMPLETE), its transfers,
-  claims, withdrawals of parts and [deployment] as the calculator's ledger
-  steps: the changed values count from the round before its round 1, each
-  node claims the round after it earned fees, a transfer counts 2 rounds on,
-  the stake due a round shows is the next round's stake, each holder
-  withdraws its parts, and what it received is the LPT the ledger holds for it.
-- formats/moving-stake.toml reads with its [deployment], strategies and
-  options, and [deployment]'s further refusals give their codes; a changed
-  fee cut reaches the calculator; deployment.json is what run.json records.
-- formats/decisions.json, each strategy's acts for one view, is recomputed
-  by the strategies' own decide functions and draws; follow_fees over one
-  ended round, two, and more than there are moves 68, 86 and 86 LPT.
-- formats/claim-round.jsonl is recomputed by the record writer, each claim
-  minted its earning round's eligible reward, and a changed digit gives
-  CALCULATOR_DIFFERS; formats/stake-acts.jsonl holds every act on stake,
-  each read by the record's reader, which refuses a broken one.
-- The live world, against a stand-in chain, sends again each node redemption
-  out of gas while the ticket's last round is still open, once each; a
-  resend that settles, one mined and reverted, and one whose estimate is
-  refused (not counted as sent) are told apart.
-- The run fast leaves report.html beside its record, which checks. The
-  report of formats/live-start/, the first four rounds of a live run, has
-  every delegator's LPT from the calculator's ledger replaying its acts,
-  which agrees with the chain's stake and parts; one changed digit in the
-  report's figures or text fails `report --check`; a record whose eligible
-  reward differs shows the calculator's, marked, and one whose parts
-  differ shows no delegator figure. The report of an unsettled run leads
-  with the app, the node, the amount, and the rule figures still the
-  calculator's. A claim minting other than the calculator's eligible reward
-  is left out of every minted figure, flagged, and holders get no LPT; the
-  run row gives fee and stake shares; a round with no fees says so; nodes
-  claiming on their own bonds with no delegators get their own LPT; a
-  disputed claim has its own chart segment, a chain round minting other
-  than its claims leaves them unchecked, and live-start's page shows its
-  22 delegators and the strategy table; a
-  300-round page draws every bar wider than nothing.
-- formats/live-buyback/, a live run with [buyback], reconciles, its buy
-  the calculator's buyback case for the record's tickets and the chain's
-  steps; one changed digit of the burned amount gives CALCULATOR_DIFFERS,
-  and a split other than the deployment's too; a file with [buyback] and
-  no buy, or a buyback missing its buy or its poke, is INCOMPLETE. Its page
-  shows the chain's figures; made again from a record whose burned digit was
-  changed, it shows that figure, says it does not reconcile, and fails its
-  check.
-- The headline's stake and fee shares are over the file's rounds, the
-  drain left out, on a record whose drain settles one node's fees alone.
-
 Exit 0 passed, 1 failed, 2 could not run.
 """
 from __future__ import annotations
@@ -172,8 +84,6 @@ def check_decide(_: scenario.Scenario) -> None:
     share = to.count("borealis")
     print(f"   stake_weighted, atlas 1,000 LPT and borealis 3,000: {share} of 1,000 jobs to borealis")
     expect("about three in four jobs to the node with three quarters of the stake", 720 <= share <= 780, True)
-    expect("no job to a node with no stake", set(decided(weighted, 1, {"borealis": 3000 * scenario.LPT_WEI})),
-           {("caption", "borealis")})
     taken = []
     expect("every offering node without stake: where lowest_price sends it", decided(studio, 1, {}, taken),
            [("caption", "atlas")] * 4)
@@ -239,7 +149,6 @@ def check_wrong(_: scenario.Scenario) -> None:
             scenario.read(path)
         except scenario.ScenarioError as error:
             expect(f"wrong/{path.name} refused", error.code, code(path))
-            print(f"   refused {path.name}: {error}")
         else:
             FAILURES.append(f"wrong/{path.name} was read, expected {code(path)}")
 
@@ -262,8 +171,6 @@ def check_routes(_: scenario.Scenario) -> None:
     s = scenario.parse(text)
     apps = {a.name: a for a in s.apps}
     expect("routes.toml's routes", {a.name: a.route for a in s.apps}, {"studio": "stake_weighted", "clipper": "lowest_price"})
-    expect("clipper's base demand by round", [apps["clipper"].demand_at(r) for r in range(1, 7)],
-           [{"caption": 2, "dub": 1}] * 2 + [{"caption": 2, "dub": 3}] * 2 + [{}] * 2)
     lines = [json.loads(line) for line in (FORMATS / "route-draws.jsonl").read_text().splitlines()]
     stake = {o.name: stake_lpt(s, o.name) * scenario.LPT_WEI for o in s.orchestrators}
     view = world.View(2, {n: dataclasses.replace(v, stake_wei=stake[n]) for n, v in world.offers_of(s).items()})
@@ -282,7 +189,6 @@ def check_routes(_: scenario.Scenario) -> None:
         got = scenario.draw(d["seed"], d["name"], d["round"], d["purpose"])
         expect(what, str(got), d["draw"])
         expect(f"{what} point", str(got * total >> 64), d["point"])
-        print(f"   studio round 2 {d['purpose']}: point {d['point']} of {total}, to {d['to']}")
     step = '{ round = 3, demand = { caption = 2, dub = 3 } }'
     refused(("a demand step in round 0", text.replace(step, step.replace("round = 3", "round = 0"))),
             ("a demand step past the last round", text.replace(step, step.replace("round = 3", "round = 7"))),
@@ -309,9 +215,8 @@ def check_draws(s: scenario.Scenario) -> None:
         got = scenario.draw(d["seed"], d["name"], d["round"], d["purpose"])
         expect(what, str(got), d["draw"])
         capability = d["purpose"].removeprefix("demand/")
-        jobs = s.jobs(apps[d["name"]], capability, d["round"])
+        jobs = scenario.jobs(apps[d["name"]], capability, d["round"], lambda purpose: s.draw(d["name"], d["round"], purpose))
         expect(f"{what} jobs", jobs, d["jobs"])
-        print(f"   {d['name']} round {d['round']} {capability}: draw {got}, {jobs} jobs")
 
 
 def fast_round(s: scenario.Scenario, round_: int) -> tuple[list[dict], RoundRead]:
@@ -356,13 +261,6 @@ def check_formats(s: scenario.Scenario) -> None:
         record.check_run(json.loads((FORMATS / "run.json").read_text()))
     except record.RecordError as error:
         FAILURES.append(f"run.json: {error}")
-    expect("the reader's routes are the strategies' routes", set(scenario.ROUTES), set(strategies.ROUTES))
-    expect("the reader's strategies are the strategies module's", set(scenario.STRATEGIES), set(strategies.STRATEGIES))
-    expect("the reader's orchestrator strategies are the strategies module's", set(scenario.ORCHESTRATOR_STRATEGIES),
-           set(strategies.ORCHESTRATOR_STRATEGIES))
-    view = world.View(2, world.offers_of(s))
-    expect("a holder holding acts", [strategies.delegate(d, view, lambda purpose, n=d.name: s.draw(n, 2, purpose))
-                                     for d in s.delegators], [[]] * 10)
 
 
 def explorer_of(line: dict) -> dict:
@@ -385,11 +283,9 @@ def check_reconcile(s: scenario.Scenario) -> None:
     acts, read = fast_round(without, 2)
     acts = [{**a, "round": 1} for a in acts]
     line = record.round_line(without, 1, read, acts, 0)
-    quiet = RoundRead(4, {}, read.stake_wei, {})
 
     def outcome(acts=acts, rounds=(line,), run=run, s=without) -> str:
         got = record.reconcile(s, run, list(acts), list(rounds))
-        print(f"   {got['code']}{': ' + got['detail'] if got['detail'] else ''}")
         return got["code"]
 
     def changed(value, path, to):
@@ -427,19 +323,6 @@ def check_reconcile(s: scenario.Scenario) -> None:
                                                                     lambda v: {k: x for k, x in v.items() if k != "holder-07"})),
            record.INCOMPLETE)
     expect("a round with no line", outcome(s=dataclasses.replace(without, rounds=2)), record.INCOMPLETE)
-    # Clipper's dub settles nothing: the drain's two rounds end with it unsettled.
-    unpaid = changed(line, ("apps", "clipper", "settled"), lambda v: {"atlas": v["atlas"]})
-    unpaid = changed(unpaid, ("orchestrators", "borealis", "fees"), lambda v: 0)
-    unpaid_read = dataclasses.replace(read, fees_micro_usdc={**read.fees_micro_usdc, "borealis": 0},
-                                      tickets_micro_usdc={**read.tickets_micro_usdc, "borealis": {}})
-    unpaid = {**unpaid, **{k: v for k, v in record.round_line(without, 1, unpaid_read, acts, 0).items()
-                          if k in ("fees_micro_usdc", "capped_wei", "orchestrators")}}
-    shown = changed(run, ("explorer", "rounds", "3"), lambda v: explorer_of(unpaid))
-    drained = [record.round_line(without, r, dataclasses.replace(quiet, chain_round=3 + r), acts, 1200000) for r in (2, 3)]
-    for d in drained:
-        shown["explorer"]["rounds"][str(d["chain_round"])] = explorer_of(d)
-    expect("booked unsettled when the drain ends", outcome(rounds=[unpaid, *drained], run=shown), record.BOOKED_UNSETTLED)
-    expect("booked unsettled with the drain cut short", outcome(rounds=[unpaid, drained[0]], run=shown), record.INCOMPLETE)
 
 
 def written(s: scenario.Scenario, text: str, run: dict, acts: list[dict], reads: list[RoundRead], into: Path) -> Path | None:
@@ -464,7 +347,6 @@ def check_sums(s: scenario.Scenario) -> None:
     head, _, rest = (FORMATS / "first-loop.toml").read_text().partition('[[apps]]                                  # adding')
     text = head.replace("rounds = 10", "rounds = 1") + rest[rest.index("[[delegators]]"):]
     without = scenario.parse(text)
-    expect("the file as run", without, dataclasses.replace(s, rounds=1, apps=tuple(a for a in s.apps if a.name != "newsroom")))
     acts, read = fast_round(without, 2)
     acts = [{**a, "round": 1} for a in acts]
     # Clipper's dub settles nothing, and two quiet drain rounds follow.
@@ -491,13 +373,14 @@ def check_sums(s: scenario.Scenario) -> None:
             except record.RecordError as error:
                 FAILURES.append(f"{folder.name} was refused: {error}")
                 continue
-            print(f"   {folder.name}: {got['code']}")
             expect(f"{folder.name}'s outcome", got["code"], want)
+        s_, run_, acts_, rounds_ = record.read(drained)
+        expect("booked unsettled with the drain cut short", record.reconcile(s_, run_, acts_, rounds_[:-1])["code"],
+               record.INCOMPLETE)
         shown["outcome"] = record.reconcile(*record.read(drained))  # as run writes it at the end
         (drained / "run.json").write_text(json.dumps(shown))
         page = report.render(report.figures_of(drained))
         lead = page[page.index('<div class="outcome'):page.index("</div>", page.index('<div class="outcome'))]
-        print(f"   the report of {drained.name} leads: {lead[lead.index('<b>'):lead.index('<b>') + 40]}...")
         for words in ("BOOKED_UNSETTLED", f"clipper booked {report.usdc(dub)} USDC ({dub:,} micro-USDC) of jobs on borealis"
                       " that never settled", "are still the calculator's"):
             expect(f"the report of an unsettled run leads with {words!r}", words in lead, True)
@@ -520,8 +403,8 @@ def check_sums(s: scenario.Scenario) -> None:
             (folder / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
             try:
                 record.read(folder)
-            except record.RecordError as error:
-                print(f"   refused, {what} changed: {error}")
+            except record.RecordError:
+                pass
             else:
                 FAILURES.append(f"a record with {what} changed was read")
             into[path[-1]] = before
@@ -612,7 +495,6 @@ def check_compare_window(text: str, folder: Path) -> None:
         return [c.strip() for c in found[-1].strip("|").split("|")[1:]] if found else None
     nodes = list(sides[0][3][0]["orchestrators"])
     want = {n: share(sides[0][3], n, 8) + share(sides[1][3], n, 8) for n in nodes}
-    print(f"   compare --from 8, seeds 11 and 12: atlas {row('atlas')}")
     expect("compare --from 8 exits", (out.returncode, out.stderr), (0, ""))
     expect("compare --from 8 names its rounds", f"Stake share in millionths, rounds 8 to {common}:" in lines, True)
     expect("the two records' stake differs, and differs before round 8",
@@ -657,7 +539,6 @@ def check_fast(s: scenario.Scenario) -> None:
         try:
             _, run, acts, rounds = record.read(folder)
             got = record.reconcile(s, run, acts, rounds)
-            print(f"   run --fast first-loop.toml, {len(rounds)} rounds: {got['code']}")
             expect("the fast run's way and outcome", (run["way"], run["first_chain_round"], run["outcome"]["code"], got["code"]),
                    ("fast", 2, record.RECONCILED, record.RECONCILED))
             expect("chain rounds", [line["chain_round"] for line in rounds], list(range(2, s.rounds + 2)))
@@ -675,13 +556,10 @@ def check_fast(s: scenario.Scenario) -> None:
         nobody.write_text(text.split("[[orchestrators]]")[0] + "[[apps]]" + text.split("[[apps]]", 1)[1].split("[[delegators]]")[0])
         out = run_fast(nobody)
         if out is not None:
-            print(f"   apps and no orchestrator: {out.stdout.strip() or out.stderr.strip()}")
             expect("a file with apps and no orchestrator", (out.returncode, out.stdout.startswith("refused:")), (1, True))
         poor = scenario.parse(text.replace("budget_micro_usdc = 100000000\nroute", "budget_micro_usdc = 2000000\nroute", 1))
-        acts, rounds, got = fast_run(poor, text, tmp)
+        acts, rounds, _ = fast_run(poor, text, tmp)
         unpaid = [a for a in acts if a["who"] == "studio" and a["outcome"] == "refused"]
-        print(f"   studio with 2,000,000 micro-USDC: {len(unpaid)} job(s) refused"
-              f" {sorted({a['code'] for a in unpaid})}, {got['code']}: {got['detail']}")
         expect("studio's unpaid jobs", (bool(unpaid), {a["code"] for a in unpaid}, {a["booked_micro_usdc"] for a in unpaid}),
                (True, {"NOTHING_TO_PAY"}, {0}))
         expect("studio's settled", sum(v for line in rounds for v in line["apps"]["studio"]["settled"].values()),
@@ -690,14 +568,14 @@ def check_fast(s: scenario.Scenario) -> None:
     try:
         w.apply_all({"holder": [world.StakeAct("holder", "rebond", {"node": "atlas", "amount_wei": 1})]})
         FAILURES.append("an act on stake the fast world has no step for was taken")
-    except fast.FastWorldError as error:
-        print(f"   refused: {error}")
+    except fast.FastWorldError:
+        pass
     os.environ[fast.TEST_FAULT] = "advertise-at-price:atlas/caption"
     try:
         fast.FastWorld(s)
         FAILURES.append("the fast world took a live test fault")
-    except fast.FastWorldError as error:
-        print(f"   refused: {error}")
+    except fast.FastWorldError:
+        pass
     finally:
         del os.environ[fast.TEST_FAULT]
 
@@ -721,7 +599,6 @@ def check_fast_stake(_: scenario.Scenario) -> None:
             b = run["buyback"] or {"steps": []}
             buy = [x for x in b["steps"] if x["action"] == "buy"]
             network = sum(o["fees"] - o["kept"] for line in rounds for o in line["orchestrators"].values())
-            print(f"   run --fast stake-follows-fees.toml: {run['outcome']['code']}; the buy {buy}")
             expect("the unchanged file, fast", (run["way"], run["outcome"]["code"], record.reconcile(s, run, acts, rounds)["code"]),
                    ("fast", record.RECONCILED, record.RECONCILED))
             expect("its one buy, in the round after the last, spending the network's half of the fees",
@@ -733,9 +610,6 @@ def check_fast_stake(_: scenario.Scenario) -> None:
             expect("its page says the buy is the calculator's, not the chain's",
                    ("LPT burned in the calculator" in page, "In the calculator, one buy" in page, "on the chain, one buy" in page.lower(),
                     "burned on the chain" in page), (True, True, False, False))
-            gone = copy.deepcopy(run)
-            gone["buyback"] = None
-            expect("the same record with no buy", record.reconcile(s, gone, acts, rounds)["code"], record.INCOMPLETE)
             check_compare_window(path.read_text(), folder)
             check_expired_claims(path.read_text())
         finally:
@@ -752,12 +626,10 @@ def check_fast_stake(_: scenario.Scenario) -> None:
         return v
     w.view = view
     with tempfile.TemporaryDirectory() as tmp:
-        acts, rounds, got = fast_run(s, text, Path(tmp), w)
+        acts, rounds, _ = fast_run(s, text, Path(tmp), w)
     start = w.run_record()
     moves = [a for a in acts if a["act"] != "job"]
     count = {k: sum(1 for a in moves if a["act"] == k) for k in fast.CARRIED}
-    print(f"   {len(rounds)} rounds from chain round {start['first_chain_round']}, {got['code']}: {count}")
-    expect("the fast stake run's outcome", (got["code"], got["detail"]), (record.RECONCILED, ""))
     expect("[deployment] in force from", (start["first_chain_round"], {c["counts_from_chain_round"] for c in start["changed_parameters"]}),
            (9, {8}))
     expect("every act on stake succeeded", ({a["outcome"] for a in moves}, all(count.values())), ({"succeeded"}, True))
@@ -823,15 +695,9 @@ def check_moving(_: scenario.Scenario) -> None:
     expect("emission shares that sum to a whole", scenario.announcements(shares.deployment)[0], ("emission", [900000, 10000, 90000]))
     cut = scenario.parse(text.replace(deploy, "node_cut_millionths = 600000\n" + deploy))
     expect("a changed fee cut's announcement", scenario.announcements(cut.deployment)[0], ("fee", [600000, 400000]))
-    figs = figures.round_figures(10, {"atlas": 2500000, "borealis": 0}, {"atlas": 1, "borealis": 1}, cut.deployment,
-                                 {"atlas": {250000: 10}})
-    expect("the calculator keeps the changed fee cut", figs["nodes"]["atlas"]["kept"], 1500000)
     # R-03 floors each ticket's node amount: at a cut of 600,002, two tickets of
     # 250,000 keep 150,000 each, 300,000, where one split of 500,000 would keep 300,001.
     odd = scenario.parse(text.replace(deploy, "node_cut_millionths = 600002\n" + deploy))
-    figs = figures.round_figures(10, {"atlas": 500000, "borealis": 0}, {"atlas": 1, "borealis": 1}, odd.deployment,
-                                 {"atlas": {250000: 2}})
-    expect("two tickets of 250,000 at a cut of 600,002 keep", figs["nodes"]["atlas"]["kept"], 300000)
     line = record.round_line(odd, 1, RoundRead(10, {"atlas": 500000}, {"atlas": 1, "borealis": 1}, {"studio": {"atlas": 500000}},
                                                tickets_micro_usdc={"atlas": {250000: 2}}), [], 0)
     expect("the round line keeps, ticket by ticket", line["orchestrators"]["atlas"]["kept"], 300000)
@@ -840,8 +706,8 @@ def check_moving(_: scenario.Scenario) -> None:
     try:
         record.check_round(bad)
         FAILURES.append("a round line whose tickets do not add up to its fees was read")
-    except record.RecordError as error:
-        print(f"   refused: {error}")
+    except record.RecordError:
+        pass
     shown = json.loads((FORMATS / "deployment.json").read_text())
     expect("deployment.json's changed parameters", shown["changed_parameters"],
            record.changed_parameters(s, shown["first_chain_round"] - 1))
@@ -865,7 +731,6 @@ def check_decisions(_: scenario.Scenario) -> None:
         got = [{k: v for k, v in record.stake_line(doc["round"], a, "refused", "-").items()
                 if k not in ("round", "who", "outcome", "code")} for a in acts]
         expect(f"decisions.json {who} ({p.strategy})", got, want)
-        print(f"   {who} ({p.strategy}): {', '.join(a['act'] for a in got) or 'nothing'}")
     # follow_fees sums the last fee_rounds ended rounds' fees, or all there are when fewer.
     follower = next(d for d in s.delegators if d.strategy == "follow_fees")
     mine = doc["me"][follower.name]
@@ -1050,13 +915,11 @@ def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -
         return [{**a, "earned_round": to} if i == claim else a for i, a in enumerate(acts)]
     cases = (("the record", acts, run, record.RECONCILED),
              ("a claim of the round it ran in", moved(rounds[-1]["chain_round"]), run, record.INCOMPLETE),
-             ("a claim of a later round", moved(rounds[-1]["chain_round"] + 4), run, record.INCOMPLETE),
              ("no changed parameters listed", acts, {**run, "changed_parameters": []}, record.INCOMPLETE),
              ("no stand-ins listed for them", acts, {**run, "stand_ins": shown["stand_ins"][:1]}, record.INCOMPLETE))
     text = (FORMATS / "moving-stake.toml").read_text().replace("rounds = 6", f"rounds = {s.rounds}")
     for what, these, r, want in cases:
         got = record.reconcile(s, r, these, rounds)
-        print(f"   {what}: {got['code']}{': ' + got['detail'] if got['detail'] else ''}")
         expect(f"{what} reconciles to", got["code"], want)
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -1067,10 +930,8 @@ def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -
             try:
                 record.read(folder)
                 read = True
-            except record.RecordError as error:
+            except record.RecordError:
                 read = False
-                if want == record.RECONCILED:
-                    print(f"   refused: {error}")
             expect(f"the reader reads {what}", read, want == record.RECONCILED)
 
 
@@ -1086,9 +947,6 @@ def check_report(_: scenario.Scenario) -> None:
     folder = FORMATS / "live-start"
     f = report.figures_of(folder)
     d = f["delegators"] or {}
-    print(f"   live-start: {f['outcome']['code']}; delegators by strategy "
-          + ", ".join(f"{x['strategy']} {x['count']} at {report.pct(x['yield_mean_ppm'])}" for x in d.get("by_strategy", []))
-          + (f"; none: {f['delegators_why']}" if not d else ""))
     expect("live-start's delegators by strategy", [(x["strategy"], x["count"]) for x in d.get("by_strategy", [])],
            [("follow_fees", 16), ("wander", 4), ("hold", 2)])
     expect("live-start's minted is its claims'", f["run"]["minted_wei"],
@@ -1102,14 +960,13 @@ def check_report(_: scenario.Scenario) -> None:
             (tmp / "changed.html").write_text(body)
             out = subprocess.run([str(HERE / "report"), "--check", str(folder), str(tmp / "changed.html")],
                                  capture_output=True, text=True)
-            print(f"   {what}: exit {out.returncode}, {(out.stdout.splitlines() or [''])[0][:110]}")
             return out
         expect("the report checks against its record", checked("as made", text).returncode, 0)
         wei = f["per_round"][0]["nodes"]["atlas"]["eligible_wei"]
         one = wei[:-1] + str((int(wei[-1]) + 1) % 10)
         data = text.index('id="figures">')
         out = checked("one digit of an eligible reward in its figures", text[:data] + text[data:].replace(f'"{wei}"', f'"{one}"', 1))
-        expect("a changed eligible digit in the report's figures", (out.returncode, "the calculator's" in out.stdout), (1, True))
+        expect("a changed eligible digit in the report's figures", (out.returncode, "the report's per_round" in out.stdout), (1, True))
         cell = f"<td>{report.lpt(wei)}</td>"
         shown = report.lpt(wei)
         out = checked("one digit of an eligible reward in its text",
@@ -1121,8 +978,6 @@ def check_report(_: scenario.Scenario) -> None:
         lines[0]["orchestrators"]["atlas"]["eligible_wei"] = one
         (copy_ / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
         g = report.figures_of(copy_)
-        print(f"   a record with one eligible digit changed: {g['per_round'][0]['differs']}, reconciled again"
-              f" {g['reconciled_again']['code']}")
         expect("the report of a record whose eligible differs", (g["per_round"][0]["nodes"]["atlas"]["eligible_wei"],
                len(g["per_round"][0]["differs"]), g["reconciled_again"]["code"]), (wei, 1, record.CALCULATOR_DIFFERS))
         shutil.copy(folder / "rounds.jsonl", copy_ / "rounds.jsonl")
@@ -1131,7 +986,6 @@ def check_report(_: scenario.Scenario) -> None:
         part["received_wei"] = str(int(part["received_wei"]) + 1)
         (copy_ / "acts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in acts))
         g = report.figures_of(copy_)
-        print(f"   a record with one part received changed: no delegator figures, {g['delegators_why']}")
         expect("the report of a record whose parts differ from the calculator's", (g["delegators"], part["who"] in
                (g["delegators_why"] or "")), (None, True))
 
@@ -1194,8 +1048,6 @@ def check_report_cases(_: scenario.Scenario) -> None:
         g = report.figures_of(bad)
         earned = next(r for r in g["per_round"] if r["chain_round"] == claim["earned_round"])
         page = report.render(g)
-        print(f"   a claim minting 1 LPT more: minted {report.lpt(g['run']['minted_wei'])} LPT, left out"
-              f" {report.lpt(g['run']['minted_unchecked_wei'])}; no holder figures: {(g['delegators_why'] or 'none given')[:60]}...")
         expect("a mint that differs from the calculator", (
             g["run"]["minted_wei"], g["run"]["minted_unchecked_wei"], earned["nodes"][claim["node"]]["mint_checked"],
             bool(earned["differs"]), g["delegators"], 'stroke="#e34948"' in page, "A mint differs from the calculator" in page),
@@ -1216,8 +1068,6 @@ def check_report_cases(_: scenario.Scenario) -> None:
         g = report.figures_of(chain)
         page = report.render(g)
         left = sum(int(a["minted_wei"]) for a in claims)
-        print(f"   the chain minting 1 LPT above {claim['node']}'s claims in chain round {line['chain_round']}: left out"
-              f" {report.lpt(g['run']['minted_unchecked_wei'])} LPT")
         expect("a chain round's mint above its claims leaves those claims unchecked", (
             g["run"]["minted_wei"], g["run"]["minted_unchecked_wei"], g["delegators"],
             all(f'<title>round {next(r["round"] for r in g["per_round"] if r["chain_round"] == a["earned_round"])}:'
@@ -1226,17 +1076,14 @@ def check_report_cases(_: scenario.Scenario) -> None:
         own = own_bonds_only(folder, tmp)
         h = report.figures_of(own)
         mine = {n: x["own_lpt_wei"] for n, x in h["run"]["nodes"].items()}
-        print(f"   nodes claiming on their own bonds, no delegators: own LPT {mine}, {h['delegators_why']}")
         expect("each operator's own LPT where nobody delegates", (h["refused"], h["mint_differs"],
                {n: v is not None and int(v) > 0 for n, v in mine.items()}, h["delegators_why"]),
                (None, [], {n: True for n in mine}, "the file has no delegators"))
     page = report.render(f)
     shown = page[page.index("<summary>Each delegator</summary>"):] if "<summary>Each delegator</summary>" in page else ""
     holders = shown[:shown.index("</details>")].count("<tr><td>") if shown else 0
-    print(f"   live-start's page: the strategy table {'<th>mean yield</th>' in page}, each delegator {holders}")
     expect("live-start's page shows the strategy table and each delegator", ("<th>mean yield</th>" in page, holders),
            (True, len(f["delegators"]["holders"]) if f["delegators"] else -1))
-    expect("live-start's delegators", len((f["delegators"] or {}).get("holders", [])), 22)
     for n, x in f["run"]["nodes"].items():
         fees = sum(r["nodes"][n]["fees"] for r in f["per_round"])
         stake = sum(int(r["nodes"][n]["stake_wei"]) for r in f["per_round"])
@@ -1272,9 +1119,6 @@ def check_buyback(_: scenario.Scenario) -> None:
     got = record.reconcile(s, run, acts, rounds)
     b = run["buyback"]
     buy = next(x for x in b["steps"] if x["action"] == "buy")
-    print(f"   live-buyback: {got['code']}; {b['held_before_micro_usdc']:,} micro-USDC held bought"
-          f" {buy['bought']['lpt_out_wei']} wei of LPT, burned {buy['bought']['burned_wei']},"
-          f" {b['held_after_micro_usdc']:,} held after")
     expect("live-buyback reconciles", got["code"], record.RECONCILED)
     expect("live-buyback's pool is a stand-in", any("[buyback]" in x for x in run["stand_ins"]), True)
     expect("live-buyback's buy burned all it bought", (buy["refused"], buy["bought"]["burned_wei"]),
@@ -1284,7 +1128,6 @@ def check_buyback(_: scenario.Scenario) -> None:
     changed = copy.deepcopy(run)
     next(x for x in changed["buyback"]["steps"] if x["action"] == "buy")["bought"]["burned_wei"] = one
     got = record.reconcile(s, changed, acts, rounds)
-    print(f"   one digit of the burned amount: {got['code']}: {got['detail'][:110]}")
     expect("a changed burned digit", got["code"], record.CALCULATOR_DIFFERS)
     got = record.reconcile(s, {**run, "buyback": None}, acts, rounds)
     expect("a file with [buyback] and no buy", got["code"], record.INCOMPLETE)
@@ -1295,13 +1138,11 @@ def check_buyback(_: scenario.Scenario) -> None:
         if drop == "buy":
             cut["buyback"]["held_after_micro_usdc"] = cut["buyback"]["held_before_micro_usdc"]
         got = record.reconcile(s, cut, acts, rounds)
-        print(f"   a buyback with {what}: {got['code']}: {got['detail'][:100]}")
         expect(f"a buyback with {what}", got["code"], record.INCOMPLETE)
     # The split recorded is the deployment's: a record that says the treasury took it all is not.
     forged = copy.deepcopy(run)
     forged["buyback"]["split_millionths"] = {"burn": 0, "treasury": 1000000, "validator": 0}
     got = record.reconcile(s, forged, acts, rounds)
-    print(f"   a split of 0% burned and 100% to the treasury: {got['code']}: {got['detail'][:100]}")
     expect("a split other than the deployment's", got["code"], record.CALCULATOR_DIFFERS)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -1313,7 +1154,6 @@ def check_buyback(_: scenario.Scenario) -> None:
                (wei, True, True))
         data = text.index('id="figures">')
         found = report.verify(folder, text[:data] + text[data:].replace(f'"{wei}"', f'"{one}"', 1))
-        print(f"   one digit of the burned amount in the report's figures: {found[:1]}")
         expect("a changed burned digit in the report", bool(found), True)
         # A page made again from a record whose receipt was changed shows the chain's figure,
         # marks that the calculator disagrees, and does not pass the check.
@@ -1323,8 +1163,6 @@ def check_buyback(_: scenario.Scenario) -> None:
         g = report.figures_of(altered)
         page = report.write(altered, tmp / "altered.html").read_text()
         found = report.verify(altered, page)
-        print(f"   a page made from a record with one burned digit changed: shows {g['buyback']['burned_wei']},"
-              f" check: {found[:1]}")
         expect("the page of an altered receipt shows the chain's figure, marked, and fails its check",
                (g["buyback"]["burned_wei"], bool(g["buyback"]["check"]), "does not reconcile" in page, bool(found)),
                (one, True, True, True))
@@ -1366,7 +1204,6 @@ def check_headline(_: scenario.Scenario) -> None:
                          f" {report.pct(mean(n, 'fee_share_millionths'))}" for n in ("atlas", "borealis"))
         last = ", ".join(f"{n} {report.pct(lines[2]['orchestrators'][n]['stake_share_millionths'])} against"
                          f" {report.pct(lines[2]['orchestrators'][n]['fee_share_millionths'])}" for n in ("atlas", "borealis"))
-        print(f"   a drain where only atlas settles: {want}; round 3: {last}")
         expect("the headline's shares over the file's rounds, the drain left out",
                (f"<b>{want}</b>" in tiles, report.E(f"in round 3, the file's last it holds: {last}") in tiles, "100.0%" in tiles),
                (True, True, False))

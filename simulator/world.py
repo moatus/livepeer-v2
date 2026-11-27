@@ -1,16 +1,15 @@
-"""The world a scenario runs in: what a participant sees, what it may do, and
-the interface every way of running implements.
+"""The world a scenario runs in: what a participant sees and what it may do.
 
-A way of running is a World: view(name) is what that participant sees at
-the round's start, apply(act) does one act and says what came of it, and
-end_round() ends the round and gives what was read of it. Standard library
-only: this module reads no chain, demo or running process, so a world
-without a chain is one more implementation of the same interface.
+Each way of running (fast.py, live.py) gives the round loop (play.py) the
+same calls: view(name) is what that participant sees at the round's start,
+apply(job) does one job and says what came of it, apply_all(acts) does each
+participant's acts on stake, and end_round() ends the round and gives what
+was read of it. Standard library only: this module reads no chain, demo or
+running process.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol
 
 
 @dataclass(frozen=True)
@@ -96,14 +95,6 @@ class RoundRead:
     # Per node, the tickets settled in this round, as {gross: count}: what
     # the round's fees are summed from, and what R-03 splits one by one.
     tickets_micro_usdc: dict[str, dict[int, int]] = field(default_factory=dict)
-
-
-class World(Protocol):
-    def view(self, name: str) -> View: ...
-
-    def apply(self, act: Job | StakeAct) -> dict: ...  # what came of the act: outcome, code, and its results
-
-    def end_round(self) -> RoundRead: ...
 
 
 def offers_of(scenario) -> dict[str, NodeView]:
