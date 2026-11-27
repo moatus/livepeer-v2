@@ -1,0 +1,11 @@
+{"round":3,"who":"follower-01","act":"transfer","from":"borealis","to":"atlas","amount_wei":"86000000000000000000","outcome":"succeeded"}
+{"round":3,"who":"wanderer-04","act":"transfer","from":"borealis","to":"atlas","amount_wei":"200000000000000000000","outcome":"refused","code":"AMOUNT_TOO_LARGE"}
+{"round":3,"who":"follower-01","act":"withdraw-parts","node":"borealis","earned_rounds":[9],"outcome":"succeeded","received_wei":"18113207547169811320"}
+{"round":3,"who":"follower-02","act":"withdraw-parts","node":"borealis","earned_rounds":[9],"outcome":"refused","code":"ALREADY_CLAIMED"}
+{"round":3,"who":"atlas","act":"claim","node":"atlas","earned_round":10,"outcome":"succeeded","minted_wei":"239242275905137243122"}
+{"round":3,"who":"atlas","act":"claim","node":"atlas","earned_round":11,"outcome":"refused","code":"CLAIM_TOO_EARLY"}
+{"round":4,"who":"holder-01","act":"bond","node":"atlas","amount_wei":"10000000000000000000","outcome":"succeeded"}
+{"round":4,"who":"holder-01","act":"unbond","node":"borealis","amount_wei":"50000000000000000000","outcome":"succeeded"}
+{"round":4,"who":"holder-01","act":"rebond","node":"borealis","amount_wei":"20000000000000000000","outcome":"succeeded"}
+{"round":4,"who":"holder-01","act":"withdraw-unbonded","outcome":"refused","code":"UNBOND_NOT_READY"}
+{"round":4,"who":"holder-01","act":"withdraw-fees","node":"borealis","earned_rounds":[11],"outcome":"refused","code":"CLAIM_TOO_EARLY"}

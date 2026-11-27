@@ -1,0 +1,137 @@
+{
+ "scenario": "moving-stake.toml",
+ "round": 3,
+ "chain_round": 11,
+ "nodes": {
+  "atlas": {
+   "fees_last_round_micro_usdc": 2000000,
+   "fees_by_round_micro_usdc": [
+    1500000,
+    2000000
+   ],
+   "stake_wei": "1000000000000000000000",
+   "stake_due_wei": "1100000000000000000000",
+   "claimable_rounds": [
+    10
+   ],
+   "claimed_rounds": [
+    9
+   ]
+  },
+  "borealis": {
+   "fees_last_round_micro_usdc": 1800000,
+   "fees_by_round_micro_usdc": [
+    600000,
+    1800000
+   ],
+   "stake_wei": "2900000000000000000000",
+   "stake_due_wei": "2800000000000000000000",
+   "claimable_rounds": [
+    10
+   ],
+   "claimed_rounds": [
+    9
+   ]
+  }
+ },
+ "me": {
+  "follower-01": {
+   "bonds_wei": {
+    "borealis": "200000000000000000000"
+   },
+   "parts_due": {
+    "borealis": [
+     9
+    ]
+   }
+  },
+  "wanderer-01": {
+   "bonds_wei": {
+    "borealis": "200000000000000000000"
+   },
+   "parts_due": {
+    "borealis": [
+     9
+    ]
+   }
+  },
+  "wanderer-04": {
+   "bonds_wei": {
+    "borealis": "200000000000000000000"
+   },
+   "parts_due": {
+    "borealis": [
+     9
+    ]
+   }
+  },
+  "holder-01": {
+   "bonds_wei": {
+    "borealis": "200000000000000000000"
+   },
+   "parts_due": {
+    "borealis": [
+     9
+    ]
+   }
+  },
+  "atlas": {},
+  "borealis": {}
+ },
+ "acts": {
+  "follower-01": [
+   {
+    "act": "withdraw-parts",
+    "node": "borealis",
+    "earned_rounds": [
+     9
+    ]
+   },
+   {
+    "act": "transfer",
+    "from": "borealis",
+    "to": "atlas",
+    "amount_wei": "86000000000000000000"
+   }
+  ],
+  "wanderer-01": [
+   {
+    "act": "withdraw-parts",
+    "node": "borealis",
+    "earned_rounds": [
+     9
+    ]
+   }
+  ],
+  "wanderer-04": [
+   {
+    "act": "withdraw-parts",
+    "node": "borealis",
+    "earned_rounds": [
+     9
+    ]
+   },
+   {
+    "act": "transfer",
+    "from": "borealis",
+    "to": "atlas",
+    "amount_wei": "200000000000000000000"
+   }
+  ],
+  "holder-01": [],
+  "atlas": [
+   {
+    "act": "claim",
+    "node": "atlas",
+    "earned_round": 10
+   }
+  ],
+  "borealis": [
+   {
+    "act": "claim",
+    "node": "borealis",
+    "earned_round": 10
+   }
+  ]
+ }
+}

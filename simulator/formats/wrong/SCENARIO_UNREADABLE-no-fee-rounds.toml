@@ -1,0 +1,62 @@
+# follow_fees without its fee_rounds.
+# Delegators that move stake, nodes that claim, and changed deployment values.
+# borealis starts with every holder's bond: its share of the stake is above
+# its share of the fees, so its reward is capped by its fees (R-08), and a
+# staked LPT earns more at atlas.
+name = "moving-stake"
+seed = 11
+rounds = 6
+
+[deployment]                              # each listed in run.json as a stand-in
+reward_delay_rounds = 1                   # the rulebook's 7: a round is claimable the next
+unbonding_period_rounds = 2               # the rulebook's 21: a transfer arrives 2 rounds on
+
+[capabilities]
+caption = { runner = "hello-world" }
+upscale = { runner = "hello-world" }
+dub     = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+strategy = "claim_due"                    # claims each round as soon as it may
+offers = [
+  { capability = "caption", price_micro_usdc = 250000,  capacity = 4, cost_micro_usdc = 60000 },
+  { capability = "upscale", price_micro_usdc = 1000000, capacity = 2, cost_micro_usdc = 400000 },
+]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 500
+strategy = "claim_due"
+offers = [
+  { capability = "dub", price_micro_usdc = 600000, capacity = 4, cost_micro_usdc = 200000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 3, upscale = 1, dub = 2 }
+
+[[delegators]]
+name = "follower"
+count = 8                                 # follower-01 to follower-08
+lpt = 200
+strategy = "follow_fees"
+start_on = "borealis"
+
+[[delegators]]
+name = "wanderer"
+count = 4
+lpt = 200
+strategy = "wander"
+chance_millionths = 250000                # moves in about one round in four
+start_on = "borealis"
+
+[[delegators]]
+name = "holder"
+count = 2
+lpt = 200
+strategy = "hold"
+start_on = "borealis"

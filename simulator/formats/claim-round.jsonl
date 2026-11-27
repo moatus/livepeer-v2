@@ -1,0 +1,16 @@
+{"round":2,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":2,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":2,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":2,"who":"studio","act":"job","capability":"upscale","to":"atlas","outcome":"succeeded","booked_micro_usdc":1000000}
+{"round":2,"who":"studio","act":"job","capability":"dub","to":"borealis","outcome":"succeeded","booked_micro_usdc":600000}
+{"round":2,"who":"studio","act":"job","capability":"dub","to":"borealis","outcome":"succeeded","booked_micro_usdc":600000}
+{"round":2,"chain_round":10,"fees_micro_usdc":2950000,"stake_wei":"3900000000000000000000","capped_wei":"314258921739798921052","orchestrators":{"atlas":{"fees":1750000,"kept":875000,"stake_wei":"1000000000000000000000","eligible_wei":"239242275905137243122","cost":580000,"fee_share_millionths":593220,"stake_share_millionths":256410,"minted_wei":"0"},"borealis":{"fees":1200000,"kept":600000,"stake_wei":"2900000000000000000000","eligible_wei":"379543678385099084004","cost":400000,"fee_share_millionths":406779,"stake_share_millionths":743589,"minted_wei":"0"}},"apps":{"studio":{"booked":{"caption":750000,"upscale":1000000,"dub":1200000},"settled":{"atlas":1750000,"borealis":1200000},"unserved":0}},"carried_micro_usdc":2950000}
+{"round":3,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":3,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":3,"who":"studio","act":"job","capability":"caption","to":"atlas","outcome":"succeeded","booked_micro_usdc":250000}
+{"round":3,"who":"studio","act":"job","capability":"upscale","to":"atlas","outcome":"succeeded","booked_micro_usdc":1000000}
+{"round":3,"who":"studio","act":"job","capability":"dub","to":"borealis","outcome":"succeeded","booked_micro_usdc":600000}
+{"round":3,"who":"studio","act":"job","capability":"dub","to":"borealis","outcome":"succeeded","booked_micro_usdc":600000}
+{"round":3,"who":"atlas","act":"claim","node":"atlas","earned_round":10,"outcome":"succeeded","minted_wei":"239242275905137243122"}
+{"round":3,"who":"borealis","act":"claim","node":"borealis","earned_round":10,"outcome":"succeeded","minted_wei":"379543678385099084004"}
+{"round":3,"chain_round":11,"fees_micro_usdc":2950000,"stake_wei":"3900000000000000000000","capped_wei":"313999710028749700749","orchestrators":{"atlas":{"fees":1750000,"kept":875000,"stake_wei":"1000000000000000000000","eligible_wei":"239044940538015901214","cost":580000,"fee_share_millionths":593220,"stake_share_millionths":256410,"minted_wei":"239242275905137243122"},"borealis":{"fees":1200000,"kept":600000,"stake_wei":"2900000000000000000000","eligible_wei":"379230617531496412774","cost":400000,"fee_share_millionths":406779,"stake_share_millionths":743589,"minted_wei":"379543678385099084004"}},"apps":{"studio":{"booked":{"caption":750000,"upscale":1000000,"dub":1200000},"settled":{"atlas":1750000,"borealis":1200000},"unserved":0}},"carried_micro_usdc":2950000}

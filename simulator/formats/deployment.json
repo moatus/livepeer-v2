@@ -1,0 +1,21 @@
+{
+ "first_chain_round": 9,
+ "changed_parameters": [
+  {
+   "name": "reward_delay_rounds",
+   "value": 1,
+   "rulebook": 7,
+   "counts_from_chain_round": 8
+  },
+  {
+   "name": "unbonding_period_rounds",
+   "value": 2,
+   "rulebook": 21,
+   "counts_from_chain_round": 8
+  }
+ ],
+ "stand_ins": [
+  "reward_delay_rounds 1, not the rulebook's 7 ([deployment])",
+  "unbonding_period_rounds 2, not the rulebook's 21 ([deployment])"
+ ]
+}

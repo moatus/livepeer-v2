@@ -10,7 +10,7 @@ never renamed.
 
 | File | Is |
 |---|---|
-| `first-loop.toml` | A scenario file. Its nodes take their faces from their smallest price; its keys, a node's `ticket_face_micro_usdc`, which `../check` reads too, and an app's `demand_from`, which `routes.toml` shows, are the whole format. Any other key is refused `UNKNOWN_FIELD` |
+| `first-loop.toml` | A scenario file. Its nodes take their faces from their smallest price; its keys, a node's `ticket_face_micro_usdc`, which `../check` reads too, an app's `demand_from`, which `routes.toml` shows, and the keys `moving-stake.toml` adds are the whole format. Any other key is refused `UNKNOWN_FIELD` |
 | `routes.toml` | A scenario file with both routes, one app on each, and an app whose demand steps up at round 3 and stops at round 5 |
 | `route-draws.jsonl` | Every route draw `routes.toml`'s `stake_weighted` app takes in round 2, with the point it gives among the nodes' stakes and the node chosen |
 | `wrong/<CODE>.toml`, `wrong/<CODE>-<what>.toml` | Files the reader refuses, each with the code its name begins with: at least one for each scenario code |
@@ -18,6 +18,11 @@ never renamed.
 | `round-2.jsonl` | `first-loop.toml`'s round 2 without `newsroom`, as a run without a chain records it in `rounds.jsonl` and `acts.jsonl`: one line per job, then the round's line |
 | `refused.jsonl` | Job lines of `acts.jsonl` that did not succeed: a job paid and then failed, one the node could not take, and demand no node offers |
 | `run.json` | A live run's `run.json`: what ran, under what, the explorer's figures for each chain round, and the outcome |
+| `moving-stake.toml` | A scenario with `[deployment]`, orchestrator strategies and delegators that move stake: every key below |
+| `decisions.json` | One round's view of `moving-stake.toml` and the acts each kind of strategy decides from it, with its draws |
+| `stake-acts.jsonl` | Lines of `acts.jsonl` for every act on stake and rewards, succeeded and refused |
+| `claim-round.jsonl` | Two rounds of `moving-stake.toml` in `acts.jsonl` and `rounds.jsonl`: the second holds the nodes' claims of the first and what they minted |
+| `deployment.json` | `run.json`'s `changed_parameters` and the stand-ins they add, for `moving-stake.toml` |
 
 Whole numbers only: micro-USDC, whole LPT, millionths; wei as decimal
 strings in the record.
@@ -64,11 +69,103 @@ Either route records a job with `to` null when no node offers the
 capability. Route draws do not change the demand draws, so one file sends
 the same jobs whatever its routes.
 
+**`[deployment]`.** A table of rulebook parameters, each by its name in the
+shared examples' `parameters` and a whole number. The default is the
+rulebook's, and a value equal to it changes nothing. A name the shared
+examples do not have is `UNKNOWN_FIELD`; one with no group in R-25, fixed
+at deployment (`round_length_blocks`, `claim_window_rounds`,
+`notice_rounds`, ...), is `NOT_ADJUSTABLE`; a value outside R-25's range
+for its group is `VALUE_OUT_OF_RANGE`; emission shares that with the
+rulebook's for those not named do not sum to 10^6 are
+`IDENTITY_NOT_WHOLE`, R-25's own words. The simulator changes
+`node_cut_millionths` (group 1, the network's cut being the rest),
+`node_emission_share_millionths`, `validator_emission_share_millionths`,
+`treasury_emission_share_millionths` (2), `reward_delay_rounds` (4, 1 to
+840), `validator_set_size` (5, 3 to 33) and `unbonding_period_rounds` (7,
+1 to 840). R-25 lets the half-life and the buyback values change too; the
+simulator does not change them, and refuses them `UNKNOWN_NAME`. No rule
+changes. The deployment cannot take them: the Parameters contract holds
+each group's deployment value in its code and its constructor takes none.
+So a live run puts each changed group in force by the authority's
+announcement (R-25), all of its values with the rulebook's for the rest,
+and mines through the 7 rounds of notice at setup, in seconds; the file's
+round 1 is the chain round after they count, so every round the record
+holds has them. The calculator takes the same values. `run.json` lists each one in
+`changed_parameters` (`name`, `value`, `rulebook`,
+`counts_from_chain_round`) and in `stand_ins`, as `deployment.json` shows,
+and a run prints them with its figures.
+
+**Strategies.** A strategy is a name; its options are keys of the entry
+that no other strategy takes, each required with it (`UNKNOWN_FIELD` on
+another strategy, `SCENARIO_UNREADABLE` missing). It decides only from the
+view and its draws. The view gives, per node, beside its offers, last
+ended round's fees and its stake: `fees_by_round_micro_usdc`, its fees in
+each ended round of the run, oldest first; `stake_due_wei`, its stake once every
+move made so far has counted (transfers arrived, bonds and unbonds
+counting); `claimable_rounds`, the earning chain rounds it may claim now
+(fees and stake above zero, in R-12's window under the reward delay in
+force for the round, not claimed); and `claimed_rounds`. A delegator's
+`me` holds `bonds_wei`, its bond staying at each node, and `parts_due`,
+each node's claimed rounds whose part is above zero and not withdrawn.
+Every participant sees the same view in the same round, read once.
+
+An orchestrator's `strategy` is `hold` (the default: it does nothing) or
+`claim_due`: each round, one `claim` of its own node for every round in
+its `claimable_rounds`, oldest first.
+
+A delegator's `strategy` is one of:
+
+- `hold`: it does nothing; its starting bond stays.
+- `follow_fees`, option `fee_rounds` (1 or more): first, for each node in
+  byte order of its name with rounds in `parts_due`, one `withdraw-parts`
+  naming them, oldest first. Then a node's fees are its fees summed over
+  the last `fee_rounds` ended rounds, or over all the ended rounds there
+  are when fewer. With F the nodes' fees together and S their
+  `stake_due_wei` together, and nothing more when either is 0: each node's
+  target is floor(fees × S / F) and its gap the target less its stake due. The
+  destination is the node of largest gap, of equal gaps the name first in
+  byte order; when that gap is not above 0 nothing moves. From each other
+  node whose gap is below 0, in byte order, where its bond b is above 0, it
+  transfers floor(b × min(−gap, the destination's gap) / that node's stake
+  due), floored to whole LPT, when that is not 0. So it moves stake to
+  where a staked LPT earns more: a node whose fee share is above its
+  stake share is capped by its stake, and every LPT there earns the most
+  any can (R-08). Each holder moves its own share of the excess, so a
+  crowd that sees one view and moves at once takes at most the excess, and
+  stake due counts what is in flight, so a move is not repeated while it
+  travels. It reads fees and stake, not the nodes' reward cuts. A node
+  redeems its tickets in batches, so the fees settled in one round are
+  lumpy: a round's jobs settle in that round or the next (a ticket is
+  redeemed no sooner than 40 blocks after its parameters, in a 50-block
+  round), so `fee_rounds = 2` sums each round's demand whole but at its
+  edges, where 1 follows the batching.
+- `wander`, option `chance_millionths` (0 to 10^6): the same
+  `withdraw-parts`; then, when draw `wander` mod 10^6 is below its chance,
+  it transfers its whole bond staying at the node where it has most (of
+  equal bonds the name first in byte order) to one of the other nodes: of
+  them in byte order, the one at draw `wander/to` mod their number.
+
+**Acts on stake and rewards.** A line of `acts.jsonl` for a delegator's or
+an orchestrator's act on stake spells it as `lp2-stake` does and gives its arguments by
+name: `bond`, `unbond` and `rebond` a `node` and an `amount_wei`;
+`transfer` `from`, `to` and `amount_wei`; `withdraw-unbonded` none;
+`withdraw-parts` and `withdraw-fees` a `node` and `earned_rounds`;
+`claim` a `node` and an `earned_round`. Nodes by name, wei as decimal
+strings, rounds as chain rounds. Then `outcome`; a refused act carries
+`code`, the contract's own refusal code (`AMOUNT_TOO_LARGE`,
+`CLAIM_TOO_EARLY`, ...); a `claim` that succeeded carries `minted_wei`,
+what it minted (`Claimed`: paid), and a `withdraw-parts` `received_wei`,
+read from its transaction.
+
 **The round line.** Fees and stake are read, never summed from the acts.
 `kept`, `eligible_wei` and `capped_wei` are the calculator's for those fees
 and that stake (R-03, R-05, R-08, R-09, R-19). `cost` is jobs served times
 the file's `cost_micro_usdc`, an assumption. `carried_micro_usdc` is what was
-booked and not yet settled. `capped_wei` is what the stake cap and rounding
+booked and not yet settled. Each node's `fee_share_millionths` and
+`stake_share_millionths` are its fees and its stake over the round's, in
+millionths, floored, as the explorer computes them, null when the total
+is 0; its `minted_wei` is what the claims run in this chain round for it
+minted, read from the chain. `capped_wei` is what the stake cap and rounding
 leave of the nodes' part, not the round's never-minted amount.
 The record's reader and writer refuse a round line whose own sums differ
 from what they are summed from: the round's fees and stake from its nodes',
@@ -96,8 +193,8 @@ each node's face and advertised prices; each participant's route or
 strategy; the stand-ins and changed parameters; each participant's
 account; `explorer`, what the explorer showed: the block its index
 reached beside the chain's last block, the name it shows for each account
-it lists, and for each chain round each node's fees, stake and eligible
-reward and the round's capped amount; and `outcome`: its `code`, the round
+it lists, and for each chain round each node's fees, stake, eligible
+reward, fee share and stake share and the round's capped amount; and `outcome`: its `code`, the round
 it was found at (null for `RECONCILED`) and what it found.
 
 | Outcome | When |
@@ -105,5 +202,5 @@ it was found at (null for `RECONCILED`) and what it found.
 | `RECONCILED` | None of the four below |
 | `SETTLED_OVER_BOOKED` | At a round's end, an app's settled to date on a node exceeds its booked to date |
 | `BOOKED_UNSETTLED` | When the drain ends, an app has booked more on a node than was settled |
-| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake, or the explorer's fees, stake, eligible reward or capped amount for that chain round is not the record's |
-| `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, or the explorer does not show a node, app or delegator by its name |
+| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's |
+| `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, or a claim names a chain round the record has no line for |

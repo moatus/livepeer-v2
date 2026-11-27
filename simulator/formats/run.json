@@ -32,6 +32,8 @@
   }
  },
  "strategies": {
+  "atlas": "hold",
+  "borealis": "hold",
   "studio": "lowest_price",
   "clipper": "lowest_price",
   "newsroom": "lowest_price",
@@ -106,7 +108,15 @@
      "atlas": "268128557145868529325",
      "borealis": "304362145949364276531"
     },
-    "capped_wei": "365959246915307046783"
+    "capped_wei": "365959246915307046783",
+    "fee_share_ppm": {
+     "atlas": 675675,
+     "borealis": 324324
+    },
+    "stake_share_ppm": {
+     "atlas": 285714,
+     "borealis": 714285
+    }
    }
   }
  },
