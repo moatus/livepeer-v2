@@ -137,7 +137,7 @@ M = [
  ("pay: cut read when the mint runs", [(CL, "uint256 cut = RewardMath.cutOf(paid, ledger.cutAt(m, round));", "uint256 cut = RewardMath.cutOf(paid, ledger.cutAt(m, clock.currentRound()));")], "test_ledger_mid_round"),
  ("pay: cut minted to the member, not its payout", [(CL, "        if (cut > 0) lpt.mint(payout, cut);\n    }", "        if (cut > 0) lpt.mint(m, cut);\n    }")], "test_ledger_validator_pot"),
  ("pay: two divisions, from the validator amount", [(RM, "return (c * share * stake) / (ONE * totalStake);", "return (c * share / ONE) * stake / totalStake;")], "test_ledger_mid_round"),
- ("pay: equal shares, not by stake", [(CL, "_payMember(members[i], round, c, shares[1], stakes[i], totalStake)", "_payMember(members[i], round, c, shares[1], totalStake == 0 ? 0 : 1, members.length)")], "test_pay_weighted"),
+ ("pay: equal shares, not by stake", [(CL, "        uint256 pots = 0;\n", "        uint256 pots = 0;\n        if (totalStake > 0) {\n            for (uint256 j = 0; j < members.length; j++) stakes[j] = 1;\n            totalStake = members.length;\n        }\n")], "test_pay_weighted"),
  ("pay: the division's remainder lost", [(CL, "lpt.mint(treasury, toTreasury + (validatorAmount - paidOut));", "lpt.mint(treasury, toTreasury);")], "test_pay_thirds"),
  ("pay: validator amount also minted whole to the treasury", [(CL, "lpt.mint(treasury, toTreasury + (validatorAmount - paidOut));", "lpt.mint(treasury, toTreasury + validatorAmount);")], "test_pay_weighted"),
  ("pay: no stake among the members divides by 0", [(RM, "        if (totalStake == 0) return 0;\n", "")], "test_pay_no_stake"),
