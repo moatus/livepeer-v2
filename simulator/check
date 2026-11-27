@@ -1907,6 +1907,28 @@ def check_live_market(_: scenario.Scenario) -> None:
         page = report.write(folder, Path(tmp) / "report.html").read_text()
         expect("live-market's report checks", report.verify(folder, page), [])
         trades_moved(folder, page)
+def check_split_groups(path: Path) -> None:
+    """Five colluders in five groups of one, and a holder that wanders: the
+    report says each group's seats, a majority of none, and the scores seen,
+    and that the comparison at 100% is not exact."""
+    text = path.read_text().replace('validator = "honest"', 'validator = "colluding"\nvalidator_group = "a"')
+    for v, g in (('"absent"', "b"), ('"late"\nlate_rounds = 1', "c")):
+        text = text.replace(f"validator = {v}", f'validator = "colluding"\nvalidator_group = "{g}"')
+    text = text.replace('validator_group = "ring"', 'validator_group = "d"', 1).replace('validator_group = "ring"',
+                                                                                          'validator_group = "e"')
+    text += ('\n[[delegators]]\nname = "wanderer"\nlpt = 100\nstrategy = "wander"\nchance_millionths = 1000000\n'
+             'start_on = "atlas"\n')
+    s = scenario.parse(text)
+    expect("the split file's validators", sorted((o.validator, o.validator_group) for o in s.orchestrators if o.validator),
+           [("colluding", g) for g in "abcde"])
+    with tempfile.TemporaryDirectory() as tmp:
+        fast_run(s, text, Path(tmp))
+        folder = next(Path(tmp).iterdir())
+        said = " ".join(report.validators_said(report.figures_of(folder)))
+    expect("the split groups' report", ("seats, a majority" in said, said.count("held 1 of the 5 seats, not a majority"),
+                                        "not exact: holders here move stake" in said), (False, 5, True))
+
+
 def check_votes(_: scenario.Scenario) -> None:
     """votes.jsonl: validators.toml's three rounds as the fast way writes them,
     recomputed: each strategy's votes from the strategies, each median, member
@@ -1957,6 +1979,39 @@ def check_votes(_: scenario.Scenario) -> None:
                                                            x["validator_pay"]["paid_wei"].pop(x["members"][0], None)))
     faulted("a vote refused that the calculator takes",
             these=[{**a, "outcome": "refused", "code": "NOT_VALIDATOR"} if i == vote else a for i, a in enumerate(acts)])
+    # The chain's own votes (run.json's voted, live): a vote missing from the
+    # record that moves no median is found only against them.
+    chain_round = {x["round"]: x["chain_round"] for x in rounds}
+    voted = [{"chain_round": chain_round[a["round"]], "node": a["node"], "target": a["target"], "score": a["score"]}
+             for a in acts if a["act"] == "vote" and a["outcome"] == "succeeded"]
+    quiet = next(i for i, a in enumerate(acts) if a["act"] == "vote" and a["who"] == "draco" and a["target"] == "atlas")
+    without = acts[:quiet] + acts[quiet + 1:]
+    expect("votes.jsonl against the chain's own votes", record.reconcile(s, {**run, "voted": voted}, acts, rounds)["code"],
+           record.RECONCILED)
+    expect("a vote missing that moves no median, with no votes from a chain", record.reconcile(s, run, without, rounds)["code"],
+           record.RECONCILED)
+    expect("a vote on the chain missing from the record, moving no median, against the chain's votes",
+           record.reconcile(s, {**run, "voted": voted}, without, rounds)["code"], record.CALCULATOR_DIFFERS)
+    expect("a vote in the record the chain did not take", record.reconcile(
+        s, {**run, "voted": [v for v in voted if (v["node"], v["target"]) != ("draco", "atlas")]}, acts, rounds)["code"],
+        record.CALCULATOR_DIFFERS)
+    names = {n: n for n in [o.name for o in s.orchestrators] + [x.name for x in s.apps]}
+    live = {**run, "way": "live", "voted": voted,
+            "explorer": {"block": 1, "chain_block": 1, "names": names,
+                         "rounds": {str(x["chain_round"]): explorer_of(x) for x in rounds}}}
+    expect("votes.jsonl as a live record with the chain's votes", record.reconcile(s, live, acts, rounds)["code"],
+           record.RECONCILED)
+    got = record.reconcile(s, {**live, "voted": None}, acts, rounds)
+    expect("a live record of validators with no votes read from the chain", (got["code"], "voted" in got["detail"]),
+           (record.INCOMPLETE, True))
+    # A file with validators records its scores, members and pay in every round line.
+    stripped = [{k: v for k, v in x.items() if k not in ("members", "validator_pay")} for x in copy.deepcopy(rounds)]
+    for x in stripped:
+        for o in x["orchestrators"].values():
+            del o["score"]
+    expect("a record of validators without its scores, members and pay",
+           record.reconcile(s, run, acts, stripped)["code"], record.INCOMPLETE)
+    check_split_groups(path)
 
     folder = cli_fast(path)
     if folder is None:
@@ -1973,7 +2028,9 @@ def check_votes(_: scenario.Scenario) -> None:
                                     for a in acts)))))
         text = (folder / report.NAME).read_text()
         expect("the report says which node served badly and what the colluders did",
-               ("fornax failed 7 of the 12 jobs" in text, "their zeros moved no median" in text), (True, True))
+               ("fornax failed 7 of the 12 jobs" in text, "draco and eridanus held 2 of the 5 seats, not a majority; every node"
+                                                        " outside their group that failed no job scored 100.0% in rounds 2 to 3" in text,
+            "The comparison keeps each round&#x27;s fees and stake as recorded, exact" in text), (True, True, True))
         out = subprocess.run([str(HERE / "report"), "--check", str(folder)], capture_output=True, text=True)
         expect("the report of validators.toml checks", out.returncode, 0)
         changed = text.replace("<td>median</td><td>100.0%</td>", "<td>median</td><td>100.1%</td>", 1)

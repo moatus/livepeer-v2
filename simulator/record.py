@@ -45,10 +45,13 @@ VALIDATED_NODE = NODE + ("score",)
 VALIDATOR_PAY = ("validators_wei", "treasury_wei", "paid_wei")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
-# After explorer, two keys a record from before them lacks: warnings, read as [] without it, and the
-# buyback after the drain (a file's [buyback]), null when none ran.
-LATER = ("warnings", "buyback")
+# After explorer, keys a record from before them lacks: warnings, read as [] without it, the
+# buyback after the drain (a file's [buyback]), null when none ran, and, in a file with validators,
+# voted: each vote the chain's Scores took (its Voted events), as {chain_round, node, target, score};
+# null without a chain.
+LATER = ("warnings", "buyback", "voted")
 WARNING = ("code", "name", "detail")
+VOTED = ("chain_round", "node", "target", "score")
 BUYBACK = ("pool_usdc_micro_usdc", "pool_lpt_wei", "split_millionths", "held_before_micro_usdc", "steps",
            "held_after_micro_usdc")
 BUYBACK_STEP = ("action", "chain_round", "time", "refused", "bought")
@@ -396,6 +399,8 @@ def check_run(run: dict) -> None:
         raise RecordError(f"run.json warnings: {run['warnings']!r}, expected a list")
     for warning in run.get("warnings", []):
         keys("run.json warning", warning, WARNING)
+    for vote in run.get("voted") or []:
+        keys("run.json voted", vote, VOTED)
     if run.get("buyback") is not None:
         keys("run.json buyback", run["buyback"], BUYBACK)
         for step in run["buyback"]["steps"]:
@@ -622,7 +627,6 @@ def validator_steps(acts: list[dict], rounds: list[dict]) -> tuple[list[tuple[in
     its chain round, in the record's order, and after the round's acts an
     observe step of every node. Also each step's label, by what it is: the
     act's index in `acts`, or ("observe", round, node)."""
-    executed = {line["round"]: line["chain_round"] for line in rounds}
     stakes = [(line["chain_round"], {n: int(o["stake_wei"]) for n, o in line["orchestrators"].items()}) for line in rounds]
     by = by_round_of([dict(a, index=i) for i, a in enumerate(acts)])
     steps, labels = [], {}
@@ -642,7 +646,7 @@ def validator_steps(acts: list[dict], rounds: list[dict]) -> tuple[list[tuple[in
     return stakes, steps, labels
 
 
-def scored(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> dict[int, str]:
+def scored(s: scenario.Scenario, acts: list[dict], rounds: list[dict], run: dict | None = None) -> dict[int, str]:
     """A record's votes against the calculator's validators case (R-11,
     R-13) for its opt-ins and votes and its lines' stakes: each act refused
     or not as the calculator says, with its code; each line's members and
@@ -650,7 +654,9 @@ def scored(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> dict[i
     its round, since a round's votes come before its claims; and each line's
     validator pay, the calculator's for its members and their stakes (R-10,
     R-14). What differs, by the file's round; empty for a record without
-    validators."""
+    validators. Live (`run["voted"]` a list), each chain round's votes that
+    succeeded are the chain's own: the votes Scores took that round (its
+    Voted events), no more and no fewer."""
     if not rounds or "members" not in rounds[0]:
         return {}
     stakes, steps, labels = validator_steps(acts, rounds)
@@ -683,6 +689,22 @@ def scored(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> dict[i
                 "paid_wei": {m: str(v) for m, v in pay["paid_wei"].items()}}
         if line["validator_pay"] != want:
             differs(r, f"chain round {line['chain_round']}'s validator pay is {line['validator_pay']}, the calculator's {want}")
+    if run is not None and run.get("voted") is not None:
+        file_round = {line["chain_round"]: line["round"] for line in rounds}
+        recorded: dict[tuple, int] = {}
+        for a in acts:
+            if a["act"] == "vote" and a["outcome"] == "succeeded" and a["round"] in lines:
+                key = (lines[a["round"]]["chain_round"], a["node"], a["target"], a["score"])
+                recorded[key] = recorded.get(key, 0) + 1
+        chain: dict[tuple, int] = {}
+        for v in run["voted"]:
+            key = (v["chain_round"], v["node"], v["target"], v["score"])
+            chain[key] = chain.get(key, 0) + 1
+        for key in sorted(set(recorded) | set(chain), key=lambda k: (k[0], k[1].encode(), k[2].encode(), k[3])):
+            if recorded.get(key, 0) != chain.get(key, 0):
+                differs(file_round.get(key[0], rounds[-1]["round"]),
+                        f"{key[1]}'s vote of {key[3]:,} on {key[2]} in chain round {key[0]}: {chain.get(key, 0)} on the"
+                        f" chain, {recorded.get(key, 0)} in the record")
     for a in acts:
         if a["act"] == "claim" and a["outcome"] == "succeeded" and a["round"] in lines:
             want = lines[a["round"]]["orchestrators"][a["node"]]["score"]
@@ -730,6 +752,11 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
         if got != want:
             return (f"round {line['round']}: the offers in force are {got}, the file's with the offers and withdrawals"
                     f" that succeeded {want}")
+    validating = any(o.validator for o in s.orchestrators)
+    for line in rounds:
+        if ("members" in line) != validating:
+            return (f"round {line['round']}'s line {'lacks' if validating else 'holds'} the scores, members and validator"
+                    f" pay a file {'with' if validating else 'without'} validators records")
     timed = [c for c in run["changed_parameters"] if "announced_chain_round" in c]
     if timed != calendar_parameters(s, run["first_chain_round"] or 0):
         return f"run.json's announced changes {timed} are not the file's [[announcements]] from its round 1"
@@ -752,7 +779,10 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
     if found:
         return outcome(INCOMPLETE, None, f"the record does not hold together: {found}")
     by_round = by_round_of(acts)
-    scored_differ = scored(s, acts, rounds)
+    if live and any(o.validator for o in s.orchestrators) and run.get("voted") is None:
+        return outcome(INCOMPLETE, None, "the record holds no votes read from the chain (run.json's voted), so its votes"
+                                         " cannot be checked against what the chain took")
+    scored_differ = scored(s, acts, rounds, run)
     left: dict[tuple[str, str], int] = {}
     for i, line in enumerate(rounds):
         r = i + 1

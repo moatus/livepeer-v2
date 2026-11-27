@@ -510,7 +510,12 @@ what it minted (`Claimed`: paid), and `score`, the score it was paid at
 (`Claimed`: score; a record from before scores has none, every score being
 10^6), and a `withdraw-parts` `received_wei`, read from its transaction.
 Without a chain, an opt-in and a vote are steps of the calculator's
-`validators` case and a claim reads that case's score.
+`validators` case and a claim reads that case's score. A record made so is
+checked against that case alone: its votes are replayed, and every member,
+score, claim's score and pay they give must be the record's, but there is
+no second account of what was voted, so a vote line taken out that moves
+no median is not found. Live, the chain's own `Voted` events are that
+second account (`run.json`'s `voted`).
 
 **The round line.** Fees and stake are read, never summed from the acts.
 `kept`, `eligible_wei` and `capped_wei` are the calculator's for those fees
@@ -559,6 +564,9 @@ its stake at the round's start (R-14), read live from the round's
 `RoundSharesMinted` and `ValidatorPaid` once the keeper has minted them,
 and the calculator's without a chain. What the division leaves goes to the
 treasury beside its own amount.
+A file with validators has this section in every round line, and a file
+without them in none; the reader refuses a record that differs, and its
+outcome is `INCOMPLETE`. A record from before validators reads as before.
 What a claim would have been paid at 10^6, against what it was paid, is the
 calculator's pay for the same fees and stake at each score; that is the
 pay at 100% only while a node's stake does not depend on its rewards, as
@@ -642,7 +650,10 @@ without blocks), and a buy `tickets_before`, the tickets settled in its chain ro
 and index, `{gross: count}`: the calculator's case places those before the buy and the round's other
 tickets after it, each at the chain round it settled in, so the cut in force is that round's (record.py,
 `market_steps`); a changed parameter of `[[announcements]]` is one entry per name it gives, with
-`announced_chain_round` added, and is not a stand-in; and `outcome`: its `code`, the round
+`announced_chain_round` added, and is not a stand-in; in a file with validators, after
+`buyback`, `voted`: live, every vote Scores took over the run, read from its `Voted` events and not from
+what the run logged, each as `chain_round`, `node`, `target` and `score`, as
+`{"chain_round":10,"node":"atlas","target":"fornax","score":333333}`; null without a chain; and `outcome`: its `code`, the round
 it was found at (null for `RECONCILED`) and what it found.
 
 **Warnings.** `run.json`'s `warnings` is a list of `{code, name, detail}`,
@@ -668,8 +679,8 @@ this limit. A strategy that changes a price during a run is not covered.
 | `RECONCILED` | None of the four below |
 | `SETTLED_OVER_BOOKED` | At a round's end, an app's settled to date on a node exceeds its booked to date |
 | `BOOKED_UNSETTLED` | When the drain ends, an app has booked more on a node than was settled |
-| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept` (read from the chain as the run ends: the record holds each ticket's gross, not the chain's split, so `run --reconcile` does not repeat this check, and says so); a claim minted other than the calculator's pay for its earning round's fees and stake at its `score` (its `eligible_wei` at 10^6); an opt-in or a vote refused, or not, other than the calculator's `validators` case for the record's opt-ins, votes and stakes, or with another code, or a round's `members`, a node's `score` or a claim's `score` not that case's, or a round's `validator_pay` not the calculator's for its members and their stakes, or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places |
-| `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
+| `CALCULATOR_DIFFERS` | Live, in a file with validators, a chain round's votes that succeeded in `acts.jsonl` are not the votes `run.json`'s `voted` shows the chain took in it, one more or one fewer; a round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept` (read from the chain as the run ends: the record holds each ticket's gross, not the chain's split, so `run --reconcile` does not repeat this check, and says so); a claim minted other than the calculator's pay for its earning round's fees and stake at its `score` (its `eligible_wei` at 10^6); an opt-in or a vote refused, or not, other than the calculator's `validators` case for the record's opt-ins, votes and stakes, or with another code, or a round's `members`, a node's `score` or a claim's `score` not that case's, or a round's `validator_pay` not the calculator's for its members and their stakes, or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places |
+| `INCOMPLETE` | The run stopped early, a live record of a file with validators has no `voted`, a round line lacks the validator section its file records or holds one its file does not, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
 **The report.** A run leaves `report.html` in its folder (`../report.py`
 says what it shows); it adds no field to the record. A delegator's

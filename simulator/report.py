@@ -397,6 +397,7 @@ def validators(s: scenario.Scenario, acts: list[dict], rounds: list[dict], per: 
             groups.setdefault(o.validator_group, []).append(o.name)
     return {"kinds": kinds, "late_rounds": {o.name: o.late_rounds for o in s.orchestrators if o.validator == "late"},
             "groups": [groups[g] for g in sorted(groups)],
+            "holders_hold": all(d.strategy == "hold" for d in s.delegators),
             "failing": {o.name: o.fail_millionths for o in s.orchestrators if o.fail_millionths},
             "by_round": by_round, "served": served,
             "paid": {n: {k: str(v) if k.endswith("_wei") else v for k, v in x.items()} for n, x in paid.items()},
@@ -1028,19 +1029,23 @@ def validators_said(f: dict) -> list[str]:
         voted = rounds[1:]  # the first round's validators only opt in
         if not clean or not voted:
             continue
+        # What was seen, not why: the group's seats and the seats in all, and the scores observed.
+        mine = max(len(set(x["members"]) & set(g)) for x in voted)
+        all_ = max(len(x["members"]) for x in voted)
         low = min(x["scores"][n] for x in voted for n in clean)
         high = max(x["scores"][n] for x in voted for n in clean)
-        what = (f"with {len(g)} colluders of {seated}, their zeros moved no median: every node outside their group that"
-                f" failed no job scored 100% in every round" if low == MILLION else
-                f"with {len(g)} colluders of {seated}, a majority, their zeros were the median: every node outside their"
-                f" group that failed no job scored {pct(high)} from round {voted[0]['round']}" if high == low else
-                f"every node outside the colluders' group that failed no job scored {pct(low)} to {pct(high)}")
-        out.append(f"The median: {what}.")
+        scored = pct(low) if low == high else f"{pct(low)} to {pct(high)}"
+        out.append(f"The median: {names(g)} held {mine} of the {all_} seats, {'a' if 2 * mine > all_ else 'not a'}"
+                   f" majority; every node outside their group that failed no job scored {scored} in rounds"
+                   f" {voted[0]['round']} to {voted[-1]['round']}.")
     if any(x["claims"] for x in v["paid"].values()):
         each = "; ".join(f"{n} {lpt(x['at_score_wei'])} of {lpt(x['at_full_wei'])} LPT"
                          f" ({pct(record.share(int(x['at_score_wei']), int(x['at_full_wei'])))})"
                          for n, x in v["paid"].items() if x["claims"])
-        out.append(f"What each node's claims were paid at the scores they read, against the same claims at 100%: {each}.")
+        exact = ("exact, since every holder holds and no stake moved with the rewards" if v["holders_hold"] else
+                 "not exact: holders here move stake, which a different reward could have moved otherwise")
+        out.append(f"What each node's claims were paid at the scores they read, against the same claims at 100%: {each}."
+                   f" The comparison keeps each round's fees and stake as recorded, {exact}.")
     out.append(f"The validators were paid by their stake, whatever they voted (R-14): "
                + ", ".join(f"{n} {lpt(w)} LPT" for n, w in v["pay_wei"].items())
                + f"; the treasury received {lpt(v['treasury_wei'])} LPT (R-10).")
@@ -1078,9 +1083,11 @@ def validators_section(f: dict) -> list[str]:
                       [[n, v["served"][n]["sent"], v["served"][n]["failed"], x["claims"], lpt(x["at_score_wei"]),
                         lpt(x["at_full_wei"]), pct(record.share(int(x["at_score_wei"]), int(x["at_full_wei"])))]
                        for n, x in v["paid"].items()]))
-    body.append('<p class="note">At 100% is the calculator\'s pay for the same claims at a score of 10^6. It is what'
-                " the node would have been paid only because its stake does not depend on its rewards: its holders"
-                " hold.</p>")
+    body.append('<p class="note">At 100% is the calculator\'s pay for the same claims at a score of 10^6, with the same'
+                " fees and stake. " + ("It is what the node would have been paid: every holder holds, so no stake"
+                                       " depended on the rewards.</p>" if v["holders_hold"] else
+                                       "It is not exactly what the node would have been paid: holders in this file move"
+                                       " stake, and might have moved it otherwise.</p>"))
     return body
 
 

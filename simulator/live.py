@@ -87,6 +87,7 @@ CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
 PARTS_WITHDRAWN = "PartsWithdrawn(address,address,uint256[],uint256)"
 SHARES_MINTED = "RoundSharesMinted(uint256,uint256,uint256)"
 VALIDATOR_PAID = "ValidatorPaid(uint256,address,address,uint256,uint256,uint256)"
+VOTED = "Voted(address,address,uint256,uint256)"
 # The validator role's acts, as Scores takes them (R-11, R-13), sent as the validator's own key.
 SCORES = {"opt-in": "optIn(address)", "vote": "vote(address,address,uint256)"}
 MINT_WAIT = 60  # seconds: the keeper mints a round's shares once it has started the next
@@ -979,6 +980,16 @@ class LiveWorld:
         if self.validating:
             read = self.validated(read, ended)
         return read
+
+    def voted(self) -> list[dict]:
+        """Every vote Scores took over the run, from its Voted events and
+        nothing the run logged: run.json's voted."""
+        out = []
+        for lg in c.logs(c.C["Scores"], VOTED):
+            score, round_ = (int(lg["data"][2 + i:66 + i], 16) for i in (0, 64))
+            out.append({"chain_round": round_, "node": c.name("0x" + lg["topics"][1][-40:]),
+                        "target": c.name("0x" + lg["topics"][2][-40:]), "score": score})
+        return out
 
     def validated(self, read: RoundRead, ended: int) -> RoundRead:
         """The round's scores, read at its last block, its members, and R-10's

@@ -103,6 +103,7 @@ def frame(s: scenario.Scenario, way: str, started: time.struct_time, first_chain
             "stand_ins": stand_ins, "changed_parameters": changed_parameters, "accounts": {},
             "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}, "warnings": record.warnings(s, way),
             "buyback": None,
+            **({"voted": None} if any(o.validator for o in s.orchestrators) else {}),
             "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
 
 
@@ -200,6 +201,8 @@ def live(path: Path, s: scenario.Scenario) -> int:
             say("  FeeSettled by chain round, gross and the network's amount: " + "; ".join(
                 f"{r}: " + ", ".join(f"{n} of {g:,} with {a:,}" for (g, a), n in sorted(x.items()))
                 for r, x in sorted(totals["network_by_round"].items())))
+        if "voted" in run:
+            run["voted"] = world.voted()
         run["explorer"].update(world.finish())
         named = {n: run["explorer"]["names"].get(n) for n in run["accounts"]}
         say("  the explorer names " + ", ".join(f"{n} as {v!r}" for n, v in named.items()))
