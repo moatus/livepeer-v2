@@ -1,35 +1,50 @@
 """The fast world: a scenario with no chain, as a loop over the calculator.
 
-It computes no rule. Each act becomes the calculator's ledger steps (a job
-is k `redeem` steps of its node's face, created and redeemed in the round it
-was sent), and every figure is read from what the calculator returns: a
-job's outcome and what it settled from a ledger call of that job alone, a
-round's fees by node and each node's stake from a ledger call of the whole
-round. The calculator replays a ledger from fresh state on every call, so
-each call starts from the state the calculator gave at the end of the
-round before (each app's deposit and earmarks, as its own figures), not
-from the run's first acts. The calculator still walks its rounds from 0 on
-each call, so a call costs more as the chain round grows.
+It computes no rule. The run is one calculator ledger (reference.Ledger),
+stepped as the run goes, and every act becomes its steps: a job is k
+`redeem` steps of its node's face, created and redeemed in the round it was
+sent; a transfer, a claim and a withdrawal of parts are the steps of the
+same names; a [deployment] value is the authority's `announce` at setup,
+and the file's round 1 is the round after the one the calculator says it
+counts from. Every figure is the calculator's:
+
+- a node's stake, from `observe_stake` at the round's start, and its stake
+  once every move has counted, from `observe_stake` as far on as the
+  longest wait, on a copy of the ledger;
+- what a ticket paid, from `observe` of its payer before and after it;
+- a round's fees by node, from the ledger's result;
+- what a claim minted, from the result's `lpt_minted_wei` after it less
+  before it (the last result read, at the round's end or after a claim:
+  nothing else mints);
+- what a withdrawal paid, from the ledger's stored parts (`part`);
+- a holder's bond staying at a node (`bond`) and the parts it may withdraw;
+- the rounds a node may claim: of its ended rounds with fees and stake, not
+  yet claimed, those whose claim the calculator takes on a copy of the
+  ledger. One the calculator refuses CLAIM_EXPIRED is not asked again.
 
 What it assumes, against a run on a chain: a job settles in the round it
 was sent; no jobs run at once, so capacity never binds; no latency, no
-gas. A delegator act is refused: the starting bonds are the only stake.
-A file whose [deployment] changes a value, that has [buyback], whose node claims, or whose
-delegator has a strategy that acts is refused UNKNOWN_NAME before anything
-starts: the fast world has no ledger steps for them yet.
+gas. An act on stake other than a transfer, a claim or a withdrawal of
+parts is refused: the fast world has no ledger step for it yet. A file
+with [buyback] is refused UNKNOWN_NAME before anything starts: the fast
+world has no pool or Buyback.
 A job its app's funds pay only in part books its whole price and keeps
 what the calculator paid of it; the rest stays carried. A live signer
 refuses such a job instead.
 """
 from __future__ import annotations
 
+import copy
 import os
 
 import figures
+import record
 import scenario
-from world import Job, NodeView, OfferView, RoundRead, View
+from world import Job, NodeView, OfferView, RoundRead, StakeAct, View
 
-FIRST_CHAIN_ROUND = 2  # bonds made in chain round 1 count from round 2: the file's round 1
+AUTHORITY = "G"  # the Parameters' authority, which announces [deployment]
+# R-25's group numbers, by the names scenario.ADJUSTABLE gives them.
+GROUPS = {"fee": 1, "emission": 2, "reward-delay": 4, "set-size": 5, "unbonding": 7}
 STAND_INS = ("Every ticket wins",
              "A job settles in the round it was sent",
              "No jobs at once: capacity never binds",
@@ -38,165 +53,255 @@ STAND_INS = ("Every ticket wins",
              "cost_micro_usdc, the file's assumed cost of a job",
              "A job its app's funds pay only in part books its whole price")
 TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
+# Acts on stake the fast world carries, as the calculator's ledger steps.
+CARRIED = ("transfer", "claim", "withdraw-parts")
 
 
 class FastWorldError(Exception):
     """An act the fast world has no ledger step for, or a calculator call it cannot use."""
 
 
-def unsupported(s: scenario.Scenario) -> None:
-    """Refuse, before anything starts, a setting the fast world would
-    otherwise ignore: a changed deployment value, a strategy that acts."""
-    if s.deployment:
-        raise scenario.ScenarioError(scenario.UNKNOWN_NAME, "[deployment]", "the fast world does not change "
-                                     + ", ".join(s.deployment) + ": run it live")
-    if s.buyback:
-        raise scenario.ScenarioError(scenario.UNKNOWN_NAME, "[buyback]", "the fast world has no pool or Buyback:"
-                                     " run it live")
-    for p in (*s.orchestrators, *s.delegators):
-        if p.strategy != "hold":
-            raise scenario.ScenarioError(scenario.UNKNOWN_NAME, p.name, f"the fast world has no strategy {p.strategy}:"
-                                         " run it live")
-
-
 class FastWorld:
     def __init__(self, s: scenario.Scenario):
         if os.environ.get(TEST_FAULT):
             raise FastWorldError(f"{TEST_FAULT} is a fault of a live node's advertised price; the fast world has none")
-        unsupported(s)
+        if s.buyback:
+            raise scenario.ScenarioError(scenario.UNKNOWN_NAME, "[buyback]", "the fast world has no pool or Buyback:"
+                                         " run it live")
         if s.apps and not s.orchestrators:
             raise FastWorldError("the file has apps and no orchestrator: the calculator funds a payer only toward a node")
         self.s = s
         self.nodes = {o.name: o for o in s.orchestrators}
-        self.apps = {a.name: a for a in s.apps}
-        self.chain_round = FIRST_CHAIN_ROUND
-        self.jobs: list[dict] = []  # the round's redeem steps, in the order its jobs were sent
-        self.settled: dict[str, dict[str, int]] = {}
-        self.tickets: dict[str, dict[int, int]] = {}  # the round's tickets by node, {gross: count}
-        file = {a.name: (a.budget_micro_usdc, {o.name: o.face_micro_usdc for o in s.orchestrators}) for a in s.apps}
-        steps = self.state(s.apps, file, FIRST_CHAIN_ROUND - 1) + self.observe(FIRST_CHAIN_ROUND)
-        out = self.ledger(steps)
-        self.funds = self.start = self.carried(out)  # each app's (deposit, earmarks by node): now, and at the round's start
-        self.stake = self.observed(steps, out, FIRST_CHAIN_ROUND)
-        self.fees_last: dict[str, int] = {}
+        calculate, parameters, _ = figures.calculator()
+        from reference import Ledger
+        self.ledger = Ledger({"authority": AUTHORITY} if s.deployment else {}, parameters)
+        self.steps = 0
+        self.counts_from = self.announce(calculate, parameters)
+        setup = self.counts_from or 1
+        self.setup(setup)
+        # A bond counts from the round after the one it was made in.
+        self.first = self.chain_round = setup + 1
+        self.fees_by_round: dict[str, list[int]] = {o.name: [] for o in s.orchestrators}
+        self.unclaimed: dict[str, list[int]] = {o.name: [] for o in s.orchestrators}
+        self.claimed: dict[str, list[int]] = {o.name: [] for o in s.orchestrators}
+        self.parts: dict[str, set[tuple[str, int]]] = {d.name: set() for d in s.delegators}
+        self.public: tuple[int, dict[str, NodeView]] | None = None
+        self.stake: dict[str, int] = {}
+        self.begun = 0
+        self.lpt_minted = 0  # the ledger's LPT minted, as its result last gave it: only a claim mints
+        self.round_jobs()
 
     # --- the calculator -------------------------------------------------------
 
-    def ledger(self, steps: list[dict]) -> dict:
-        calculate, parameters, _ = figures.calculator()
-        for i, step in enumerate(steps, 1):
-            step["step"] = str(i)
+    def step(self, round_: int, action: str, **fields) -> dict | None:
+        """One step of the run's ledger: its refusal or observation, or None."""
+        self.steps += 1
         try:
-            return calculate("ledger", {"steps": steps}, parameters, {})
+            return self.ledger.apply({"step": str(self.steps), "round": str(round_), "action": action, **fields})
         except ValueError as error:
             raise FastWorldError(f"the calculator refused the ledger: {error}") from None
 
-    def state(self, apps, funds: dict, at: int) -> list[dict]:
-        """The ledger as it stands at chain round `at`: every node registered,
-        the starting bonds, and each app's deposit and earmarks as `funds`
-        gives them (the file's at the start, the calculator's after)."""
-        steps = [{"round": str(at), "action": "register", "node": o.name} for o in self.s.orchestrators]
-        bonds = [(o.name, o.name, o.self_stake_lpt) for o in self.s.orchestrators]
-        bonds += [(d.name, d.start_on, d.lpt) for d in self.s.delegators]
+    def announce(self, calculate, parameters) -> int | None:
+        """[deployment]: the authority announces each changed group in round 1,
+        in the run's ledger. The round they count from is the calculator's,
+        read from a parameters case of the same announcements."""
+        changes = scenario.announcements(self.s.deployment)
+        if not changes:
+            return None
+        steps = [{"step": str(i), "round": "1", "action": "announce", "caller": AUTHORITY, "group": str(GROUPS[group]),
+                  "values": [str(v) for v in values]} for i, (group, values) in enumerate(changes, 1)]
+        out = calculate("parameters", {"authority": AUTHORITY, "steps": steps}, parameters, {})
+        counts_from = {a["counts_from"] for a in out["announced"]}
+        if out["refused"] or len(counts_from) != 1:
+            raise FastWorldError(f"the calculator took the announcements of {self.s.deployment} as {out}")
+        for x in steps:
+            got = self.step(1, "announce", **{k: x[k] for k in ("caller", "group", "values")})
+            if got:
+                raise FastWorldError(f"the ledger refused the announcement {x}: {got}")
+        return counts_from.pop()
+
+    def setup(self, at: int) -> None:
+        """Every node registered, the starting bonds, each app's budget as its
+        deposit and an earmark of one face toward each node, in round `at`."""
+        s = self.s
+        for o in s.orchestrators:
+            self.step(at, "register", node=o.name)
+        bonds = [(o.name, o.name, o.self_stake_lpt) for o in s.orchestrators]
+        bonds += [(d.name, d.start_on, d.lpt) for d in s.delegators]
         for holder, node, lpt in bonds:
             if lpt:
                 wei = str(lpt * scenario.LPT_WEI)
-                steps.append({"round": str(at), "action": "grant_lpt", "to": holder, "amount_wei": wei})
-                steps.append({"round": str(at), "action": "bond", "holder": holder, "node": node, "amount_wei": wei})
-        for a in apps:
-            deposit, earmarks = funds[a.name]
-            for i, o in enumerate(self.s.orchestrators):
-                steps.append({"round": str(at), "action": "fund", "payer": a.name,
-                              "deposit_micro_usdc": str(deposit if i == 0 else 0), "node": o.name,
-                              "earmark_micro_usdc": str(earmarks.get(o.name, 0))})
-        return steps
+                self.step(at, "grant_lpt", to=holder, amount_wei=wei)
+                self.step(at, "bond", holder=holder, node=node, amount_wei=wei)
+        for a in s.apps:
+            for i, o in enumerate(s.orchestrators):
+                self.step(at, "fund", payer=a.name, deposit_micro_usdc=str(a.budget_micro_usdc if i == 0 else 0),
+                          node=o.name, earmark_micro_usdc=str(o.face_micro_usdc))
 
-    def observe(self, at: int) -> list[dict]:
-        return [{"round": str(at), "action": "observe_stake", "node": o.name} for o in self.s.orchestrators]
+    def run_record(self) -> dict:
+        """What run.json records of the fast world's start."""
+        return {"first_chain_round": self.first, "stand_ins": list(STAND_INS) + record.stand_ins(self.s),
+                "changed_parameters": record.changed_parameters(self.s, self.counts_from) if self.counts_from else []}
 
-    @staticmethod
-    def observed(steps: list[dict], out: dict, at: int) -> dict[str, int]:
-        """Each node's stake at round `at`, as the calculator observed it."""
-        stake = {o["step"]: int(o["stake_wei"]) for o in out["observed"]}
-        return {x["node"]: stake[x["step"]] for x in steps
-                if x["action"] == "observe_stake" and x["round"] == str(at)}
+    def round_jobs(self) -> None:
+        self.settled: dict[str, dict[str, int]] = {}
+        self.tickets: dict[str, dict[int, int]] = {}  # the round's tickets by node, {gross: count}
+        self.minted: dict[str, int] = {}
+        self.jobs = 0
 
-    def carried(self, out: dict) -> dict[str, tuple[int, dict[str, int]]]:
-        return {a: (int(out["deposits_micro_usdc"][a]), {n: int(v) for n, v in out["earmarks_micro_usdc"][a].items()})
-                for a in out["deposits_micro_usdc"]}
+    def begin(self) -> None:
+        """The round's start: each node's stake, as the calculator observed it."""
+        r = self.chain_round
+        if self.begun == r:
+            return
+        self.begun = r
+        self.stake = {o.name: int(self.step(r, "observe_stake", node=o.name)["stake_wei"]) for o in self.s.orchestrators}
 
     # --- the world --------------------------------------------------------------
 
     def view(self, name: str) -> View:
-        nodes = {o.name: NodeView({x.capability: OfferView(x.price_micro_usdc, x.capacity) for x in o.offers},
-                                  self.fees_last.get(o.name, 0), self.stake[o.name])
-                 for o in self.s.orchestrators}
-        deposit = self.funds[name][0] if name in self.funds else 0
-        return View(self.chain_round - FIRST_CHAIN_ROUND + 1, nodes, {"deposit_micro_usdc": deposit})
+        self.begin()
+        if self.public is None or self.public[0] != self.chain_round:
+            self.public = (self.chain_round, self.read_public())
+        nodes = self.public[1]
+        if name in self.parts:
+            me = self.holder(name)
+        elif any(a.name == name for a in self.s.apps):
+            seen = self.step(self.chain_round, "observe", payer=name, node=self.s.orchestrators[0].name)
+            me = {"deposit_micro_usdc": int(seen["deposit_micro_usdc"])}
+        else:
+            me = {}
+        return View(self.chain_round - self.first + 1, nodes, me)
+
+    def read_public(self) -> dict[str, NodeView]:
+        """Every node at the round's start: its offers, its fees in each ended
+        round, its stake now and once every move has counted, and the rounds
+        it may claim and has claimed. The last two are read on a copy of the
+        ledger, so asking changes nothing; they are read only when a strategy
+        in the file acts on them."""
+        r, s = self.chain_round, self.s
+        due, claimable = dict(self.stake), {o.name: () for o in s.orchestrators}
+        moving = any(d.strategy != "hold" for d in s.delegators)
+        claiming = any(o.strategy != "hold" for o in s.orchestrators) and any(self.unclaimed.values())
+        if moving or claiming:
+            probe = copy.deepcopy(self.ledger)
+            for o in s.orchestrators if claiming else ():
+                took = []
+                for earned in self.unclaimed[o.name]:
+                    got = probe.apply({"step": "probe", "round": str(r), "action": "claim", "caller": o.name,
+                                       "node": o.name, "earned_round": str(earned), "score": str(figures.SCORE)})
+                    if got is None:
+                        took.append(earned)
+                    elif got["code"] == "CLAIM_EXPIRED":
+                        self.unclaimed[o.name].remove(earned)
+                claimable[o.name] = tuple(took)
+            if moving:
+                later = r + scenario.MOST_ROUNDS + 1
+                due = {o.name: int(probe.apply({"step": "probe", "round": str(later), "action": "observe_stake",
+                                                "node": o.name})["stake_wei"]) for o in s.orchestrators}
+        return {o.name: NodeView({x.capability: OfferView(x.price_micro_usdc, x.capacity) for x in o.offers},
+                                 (self.fees_by_round[o.name] or [0])[-1], self.stake[o.name], due[o.name],
+                                 tuple(self.fees_by_round[o.name]), claimable[o.name], tuple(self.claimed[o.name]))
+                for o in s.orchestrators}
+
+    def holder(self, name: str) -> dict:
+        """A delegator's own: its bond staying at each node, and each node's
+        claimed rounds whose part it has not withdrawn and is above zero."""
+        bonds = {n: self.ledger.bond(name, n)["staying_wei"] for n in self.nodes}
+        due: dict[str, list[int]] = {}
+        for node, earned in sorted(self.parts[name], key=lambda p: (p[0].encode(), p[1])):
+            part = self.ledger.part(name, node, earned)
+            if part["withdrawn"] or not part["amount_wei"]:
+                self.parts[name].discard((node, earned))  # a stored part does not change
+            else:
+                due.setdefault(node, []).append(earned)
+        return {"bonds_wei": {n: b for n, b in bonds.items() if b}, "parts_due": due}
 
     def apply(self, act: Job) -> dict:
-        """A job as k redeem steps of its node's face, in a ledger of this
-        app's funds alone: its outcome, the calculator's first refusal code,
-        and what it booked (its price, when anything of it was paid)."""
+        """A job as k redeem steps of its node's face: its outcome, the
+        calculator's first refusal code, and what it booked (its price, when
+        anything of it was paid). What each ticket paid is the payer's funds
+        toward the node, observed before and after it."""
         if not isinstance(act, Job):
             raise FastWorldError(f"{act!r}: the fast world has no ledger step for this act")
         if act.to is None:
             return {"outcome": "refused", "code": "no_offering", "booked_micro_usdc": 0}
+        self.begin()
         face = self.nodes[act.to].face_micro_usdc
         faces, rest = divmod(act.price_micro_usdc, face)
         if rest or not faces:
             raise FastWorldError(f"{act.who}'s job to {act.to} at {act.price_micro_usdc} is not whole faces of {face}")
         r = self.chain_round
-        redeems = [{"round": str(r), "action": "redeem", "ticket": f"{act.who}/{len(self.jobs)}", "payer": act.who,
-                    "node": act.to, "created_round": str(r), "face_micro_usdc": str(face)} for _ in range(faces)]
-        for i, x in enumerate(redeems):
-            x["ticket"] += f"/{i}"
-        self.funds_before = self.funds
-        out = self.ledger(self.state([self.apps[act.who]], self.funds, r - 1) + [dict(x) for x in redeems])
-        paid = int(out["fees_micro_usdc"].get(str(r), {}).get(act.to, 0))
-        self.funds = {**self.funds, act.who: self.carried(out)[act.who]}
-        self.jobs += redeems
+        self.jobs += 1
+
+        def funds() -> int:
+            seen = self.step(r, "observe", payer=act.who, node=act.to)
+            return int(seen["deposit_micro_usdc"]) + int(seen["claimable_micro_usdc"])
+        before, paid, code = funds(), 0, None
+        counts = self.tickets.setdefault(act.to, {})
+        for i in range(faces):
+            got = self.step(r, "redeem", ticket=f"{act.who}/{r}/{self.jobs}/{i}", payer=act.who, node=act.to,
+                            created_round=str(r), face_micro_usdc=str(face))
+            code = code or (got or {}).get("code")
+            after = funds()
+            if before - after:
+                counts[before - after] = counts.get(before - after, 0) + 1
+            paid, before = paid + before - after, after
         mine = self.settled.setdefault(act.who, {})
         mine[act.to] = mine.get(act.to, 0) + paid
-        # Each ticket's gross, which R-03 splits on its own: the face, unless the
-        # app's funds paid the job in part, when each prefix of its tickets is asked.
-        grosses = [face] * faces if paid == faces * face else self.ticket_grosses(act, redeems, r)
-        counts = self.tickets.setdefault(act.to, {})
-        for gross in grosses:
-            if gross:
-                counts[gross] = counts.get(gross, 0) + 1
-        code = out["refused"][0]["code"] if out["refused"] else None
         return {"outcome": "refused" if code else "succeeded", "code": code,
                 "booked_micro_usdc": act.price_micro_usdc if paid else 0}
 
-    def ticket_grosses(self, act: Job, redeems: list[dict], r: int) -> list[int]:
-        """What each of a job's tickets paid, from a ledger of each prefix of them."""
-        paid, out = 0, []
-        for i in range(1, len(redeems) + 1):
-            got = self.ledger(self.state([self.apps[act.who]], self.funds_before, r - 1) + [dict(x) for x in redeems[:i]])
-            now = int(got["fees_micro_usdc"].get(str(r), {}).get(act.to, 0))
-            out.append(now - paid)
-            paid = now
-        return out
+    def apply_all(self, acts: dict[str, list]) -> dict[str, list[dict]]:
+        """Each participant's acts on stake, in the order given, as ledger steps."""
+        return {who: [self.stake_act(a) for a in mine] for who, mine in acts.items() if mine}
+
+    def stake_act(self, act: StakeAct) -> dict:
+        """One act on stake as its ledger step: succeeded, or refused with the
+        calculator's code. A claim's mint is the ledger's LPT minted after it
+        less before; a withdrawal's LPT is the sum of the stored parts it names."""
+        if not isinstance(act, StakeAct) or act.act not in CARRIED:
+            raise FastWorldError(f"{act!r}: the fast world has no ledger step for this act")
+        r, a, results = self.chain_round, act.args, {}
+        if act.act == "transfer":
+            got = self.step(r, "transfer", holder=act.who, **{"from": a["from"]}, to=a["to"], amount_wei=str(a["amount_wei"]))
+        elif act.act == "claim":
+            got = self.step(r, "claim", caller=act.who, node=a["node"], earned_round=str(a["earned_round"]),
+                            score=str(figures.SCORE))
+            if got is None:
+                before, self.lpt_minted = self.lpt_minted, int(self.ledger.result()["lpt_minted_wei"])
+                results["minted_wei"] = self.lpt_minted - before
+                self.minted[a["node"]] = self.minted.get(a["node"], 0) + results["minted_wei"]
+                self.claimed[a["node"]].append(a["earned_round"])
+                self.unclaimed[a["node"]].remove(a["earned_round"])
+                for parts in self.parts.values():
+                    parts.add((a["node"], a["earned_round"]))
+        else:
+            rounds = list(a["earned_rounds"])
+            parts = [self.ledger.part(act.who, a["node"], e) for e in rounds]
+            got = self.step(r, "withdraw_parts", holder=act.who, node=a["node"], rounds=[str(e) for e in rounds])
+            if got is None:
+                results["received_wei"] = sum(p["amount_wei"] for p in parts)
+        if got is not None:
+            return {"outcome": "refused", "code": got["code"], "results": {}}
+        return {"outcome": "succeeded", "code": None, "results": results}
 
     def end_round(self) -> RoundRead:
-        """The round as one ledger from its start: its fees by node and each
-        node's stake, the calculator's. Its jobs' own ledgers must agree."""
+        """The round as the calculator's ledger holds it: its fees by node,
+        each node's stake at its start, and its jobs' tickets, which must add
+        up to its fees."""
+        self.begin()
         r = self.chain_round
-        steps = self.state(self.s.apps, self.start, r - 1) + [dict(x) for x in self.jobs]
-        steps += self.observe(r) + self.observe(r + 1)
-        out = self.ledger(steps)
+        out = self.ledger.result()
+        self.lpt_minted = int(out.get("lpt_minted_wei", 0))
         fees = {n: int(v) for n, v in out["fees_micro_usdc"].get(str(r), {}).items() if int(v)}
-        by_node: dict[str, int] = {}
-        for payer in self.settled.values():
-            for n, v in payer.items():
-                by_node[n] = by_node.get(n, 0) + v
-        if {n: v for n, v in by_node.items() if v} != fees or self.carried(out) != self.funds:
-            raise FastWorldError(f"chain round {r}: the round's ledger and its jobs' ledgers differ")
         if {n: sum(g * c for g, c in t.items()) for n, t in self.tickets.items() if t} != fees:
             raise FastWorldError(f"chain round {r}: the jobs' tickets do not add up to the round's fees")
-        read = RoundRead(r, fees, self.observed(steps, out, r), self.settled, tickets_micro_usdc=self.tickets)
-        self.stake = self.observed(steps, out, r + 1)
-        self.fees_last, self.settled, self.jobs, self.start, self.tickets = fees, {}, [], self.funds, {}
+        read = RoundRead(r, fees, self.stake, self.settled, minted_wei=self.minted, tickets_micro_usdc=self.tickets)
+        for o in self.s.orchestrators:
+            self.fees_by_round[o.name].append(fees.get(o.name, 0))
+            if fees.get(o.name) and self.stake[o.name]:
+                self.unclaimed[o.name].append(r)
+        self.round_jobs()
         self.chain_round = r + 1
         return read

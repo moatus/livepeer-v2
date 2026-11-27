@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare two run records of one scenario file, figure by figure.
 
-    simulator/compare <run folder> <run folder>
+    simulator/compare <run folder> <run folder> [--from <round>]
 
 Each folder is read by the record's own reader (record.py). For every figure
 of the round lines (each node's fees, kept, stake, eligible reward and
@@ -11,7 +11,10 @@ difference in one round and the round it fell in. It then sets the money's
 timing apart: in each round, the difference in fees settled to date against
 what each run carried, the booked and unsettled. Where the acts are the
 same, a difference in fees to date that equals the difference in carried
-is settlement timing and nothing else.
+is settlement timing and nothing else. Then each node's stake share, its
+mean, lowest and highest over the rounds both records have from round
+--from on (1 when not given), and each run's acts by kind and outcome, in
+all and in the round with most.
 
 A figure is a sum over rounds: the drain's rounds count, and a round one
 record lacks counts as zero there; a second difference is over the rounds
@@ -48,7 +51,7 @@ def figures(line: dict) -> dict[str, int]:
     return out
 
 
-def compare(one: Path, two: Path) -> list[str]:
+def compare(one: Path, two: Path, first: int = 1) -> list[str]:
     runs = []
     for folder in (one, two):
         s, run, acts, rounds = record.read(folder)
@@ -82,15 +85,39 @@ def compare(one: Path, two: Path) -> list[str]:
         carried = [side[min(r, len(side) - 1)]["carried"] if side else 0 for side in per]
         fees, held = to_date[0] - to_date[1], carried[0] - carried[1]
         out.append(f"| {r + 1} | {fees:,} | {held:,} | {fees + held:,} |")
+    out += ["", f"Stake share in millionths, rounds {first} to {common}:", "",
+            "| Node | A mean | A lowest | A highest | B mean | B lowest | B highest |", "|---|---:|---:|---:|---:|---:|---:|"]
+    for n in rounds1[0]["orchestrators"] if rounds1 and rounds2 else ():
+        cells = []
+        for rounds in (rounds1, rounds2):
+            shares = [line["orchestrators"][n]["stake_share_millionths"] for line in rounds[first - 1:common]]
+            shares = [x for x in shares if x is not None]
+            cells += [f"{sum(shares) // len(shares):,}", f"{min(shares):,}", f"{max(shares):,}"] if shares else ["—"] * 3
+        out.append(f"| {n} | {' | '.join(cells)} |")
+    out += ["", "Acts by kind and outcome: in all, and the most in one round:", "",
+            "| Act | A | A most | B | B most |", "|---|---:|---:|---:|---:|"]
+    kinds = list(dict.fromkeys(f"{x['act']} {x['outcome']}" for acts in (acts1, acts2) for x in acts))
+    for k in kinds:
+        cells = []
+        for acts in (acts1, acts2):
+            by = {}
+            for x in acts:
+                if f"{x['act']} {x['outcome']}" == k:
+                    by[x["round"]] = by.get(x["round"], 0) + 1
+            cells += [f"{sum(by.values()):,}", f"{max(by.values(), default=0):,}"]
+        out.append(f"| {k} | {' | '.join(cells)} |")
     return out
 
 
 def main(argv: list[str]) -> int:
+    first = 1
+    if len(argv) == 4 and argv[2] == "--from" and argv[3].isdigit() and int(argv[3]) >= 1:
+        first, argv = int(argv[3]), argv[:2]
     if len(argv) != 2:
         print(__doc__.strip().splitlines()[2].strip())
         return 64
     try:
-        print("\n".join(compare(Path(argv[0]), Path(argv[1]))))
+        print("\n".join(compare(Path(argv[0]), Path(argv[1]), first)))
     except (record.RecordError, scenario.ScenarioError) as error:
         print(f"refused a record: {error}")
         return 1

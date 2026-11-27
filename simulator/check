@@ -39,7 +39,15 @@ reader and the calculator. No chain, node or network; seconds.
   itself and beside a record with no rounds; a file with apps and no
   orchestrator is refused; an app whose
   budget runs out gets the calculator's refusal for each job it cannot pay;
-  a delegator's act and a live test fault are refused.
+  an act on stake the fast world has no ledger step for, and a live test
+  fault, are refused.
+- stake-follows-fees.toml, without its [buyback], runs the fast way to
+  RECONCILED, its transfers,
+  claims, withdrawals of parts and [deployment] as the calculator's ledger
+  steps: the changed values count from the round before its round 1, each
+  node claims the round after it earned fees, a transfer counts 2 rounds on,
+  the stake due a round shows is the next round's stake, each holder
+  withdraws its parts, and what it received is the LPT the ledger holds for it.
 - formats/moving-stake.toml reads with its [deployment], strategies and
   options, and [deployment]'s further refusals give their codes; a changed
   fee cut reaches the calculator; deployment.json is what run.json records.
@@ -515,13 +523,16 @@ def check_sums(s: scenario.Scenario) -> None:
             (folder / "rounds.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
 
 
-def fast_run(s: scenario.Scenario, text: str, into: Path) -> tuple[list[dict], list[dict], dict]:
-    """The file run the fast way, as `run --fast` runs it: its acts, round lines and outcome."""
+def fast_run(s: scenario.Scenario, text: str, into: Path, w: fast.FastWorld | None = None
+             ) -> tuple[list[dict], list[dict], dict]:
+    """The file run the fast way, as `run --fast` runs it, in world `w` when
+    given: its acts, round lines and outcome."""
+    w = w or fast.FastWorld(s)
     run = json.loads((FORMATS / "run.json").read_text())
-    run.update(way="fast", first_chain_round=fast.FIRST_CHAIN_ROUND, accounts={},
-               explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}})
+    run.update(way="fast", accounts={}, explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
+               **w.run_record())
     rec = record.Record(into / f"run-{len(list(into.iterdir()))}", s, text, run)
-    play.play(s, fast.FastWorld(s), rec, say=lambda _: None)
+    play.play(s, w, rec, say=lambda _: None)
     return rec.acts, rec.rounds, record.reconcile(*record.read(rec.folder)[:1], run, rec.acts, rec.rounds)
 
 
@@ -577,7 +588,7 @@ def check_fast(s: scenario.Scenario) -> None:
             got = record.reconcile(s, run, acts, rounds)
             print(f"   run --fast first-loop.toml, {len(rounds)} rounds: {got['code']}")
             expect("the fast run's way and outcome", (run["way"], run["first_chain_round"], run["outcome"]["code"], got["code"]),
-                   ("fast", fast.FIRST_CHAIN_ROUND, record.RECONCILED, record.RECONCILED))
+                   ("fast", 2, record.RECONCILED, record.RECONCILED))
             expect("chain rounds", [line["chain_round"] for line in rounds], list(range(2, s.rounds + 2)))
             expect("carried", {line["carried_micro_usdc"] for line in rounds}, {0})
             expect("each round's fees are its bookings", [line["fees_micro_usdc"] for line in rounds],
@@ -604,48 +615,24 @@ def check_fast(s: scenario.Scenario) -> None:
                (True, {"NOTHING_TO_PAY"}, {0}))
         expect("studio's settled", sum(v for line in rounds for v in line["apps"]["studio"]["settled"].values()),
                2000000 + sum(o.face_micro_usdc for o in s.orchestrators if o.name == "atlas"))
-        # Settings the fast world would otherwise ignore are refused through the
-        # command, before anything starts, so nothing is written.
-        moving = (FORMATS / "moving-stake.toml").read_text()
-        plain = moving.split("[deployment]")[0] + "[capabilities]" + moving.split("[capabilities]", 1)[1]
-        plain = plain.replace('strategy = "claim_due"', 'strategy = "hold"')
-        plain = plain.replace('strategy = "follow_fees"\nfee_rounds = 2', 'strategy = "hold"')
-        plain = plain.replace('strategy = "wander"\nchance_millionths = 250000', 'strategy = "hold"')
-        cases = (("a changed deployment value", moving.split("[capabilities]")[0] + "[capabilities]" + plain.split("[capabilities]", 1)[1]),
-                 ("a node that claims", plain.replace('strategy = "hold"', 'strategy = "claim_due"', 1)),
-                 ("a delegator that follows fees", plain.replace('name = "follower"\ncount = 8', 'name = "follower"\ncount = 8', 1)
-                  .replace('lpt = 200\nstrategy = "hold"', 'lpt = 200\nstrategy = "follow_fees"\nfee_rounds = 2', 1)),
-                 ("a delegator that wanders", plain.replace('strategy = "hold"\n                # moves', 'x')
-                  .replace('name = "wanderer"\ncount = 4\nlpt = 200\nstrategy = "hold"',
-                           'name = "wanderer"\ncount = 4\nlpt = 200\nstrategy = "wander"\nchance_millionths = 250000')),
-                 ("a buyback", plain + "\n[buyback]\npool_usdc_micro_usdc = 500000000000\npool_lpt = 100000\n"))
-        for what, case in (("every setting held", plain), *cases):
-            scenario.parse(case)  # each reads: the refusal is the fast world's
-            path = tmp / "fast-case.toml"
-            path.write_text(case)
-            before = set(RUNS.iterdir()) if RUNS.exists() else set()
-            out = run_fast(path)
-            if out is None:
-                continue
+        # [buyback] is refused through the command, before anything starts, so nothing is written.
+        path = tmp / "fast-buyback.toml"
+        path.write_text((FORMATS / "moving-stake.toml").read_text() + "\n[buyback]\npool_usdc_micro_usdc = 500000000000\npool_lpt = 100000\n")
+        before = set(RUNS.iterdir()) if RUNS.exists() else set()
+        out = run_fast(path)
+        if out is not None:
             made = (set(RUNS.iterdir()) if RUNS.exists() else set()) - before
             for folder in made:
                 shutil.rmtree(folder)
-            if what == "every setting held":
-                expect("the moving-stake file with every setting held runs fast", out.returncode, 0)
-                continue
-            print(f"   {what}: {out.stdout.strip()}")
-            expect(f"run --fast refuses {what} before anything starts",
+            print(f"   a buyback: {out.stdout.strip()}")
+            expect("run --fast refuses a buyback before anything starts",
                    (out.returncode, out.stdout.startswith(f"refused: {scenario.UNKNOWN_NAME}"), bool(made)), (1, True, False))
-    hold = strategies.STRATEGIES["hold"]
-    strategies.STRATEGIES["hold"] = lambda d, view, draw: ["bond"]
+    w = fast.FastWorld(s)
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            fast_run(s, text, Path(tmp))
-        FAILURES.append("a delegator's act was not refused")
-    except play.NoDoor as error:
+        w.apply_all({"holder": [world.StakeAct("holder", "rebond", {"node": "atlas", "amount_wei": 1})]})
+        FAILURES.append("an act on stake the fast world has no step for was taken")
+    except fast.FastWorldError as error:
         print(f"   refused: {error}")
-    finally:
-        strategies.STRATEGIES["hold"] = hold
     os.environ[fast.TEST_FAULT] = "advertise-at-price:atlas/caption"
     try:
         fast.FastWorld(s)
@@ -654,6 +641,67 @@ def check_fast(s: scenario.Scenario) -> None:
         print(f"   refused: {error}")
     finally:
         del os.environ[fast.TEST_FAULT]
+
+
+def without_buyback(text: str) -> str:
+    """A scenario file without its [buyback] table, which the fast way refuses."""
+    head, _, rest = text.partition("\n[buyback]")
+    return head + ("\n[" + rest.split("\n[", 1)[1] if rest else "")
+
+
+def check_fast_stake(_: scenario.Scenario) -> None:
+    """stake-follows-fees.toml, without its [buyback], runs the fast way to RECONCILED, its acts on
+    stake as the calculator's ledger steps: [deployment] counts from the
+    round before the file's round 1; each node claims every round it earned
+    fees in the round after; a transfer counts at its new node 2 rounds on;
+    the stake due a round shows is the next round's stake; each holder
+    withdraws every part above zero of each claim made before the last
+    round, and what its withdrawals received, of one round's part or two,
+    is the LPT the ledger holds for it."""
+    text = without_buyback((HERE / "stake-follows-fees.toml").read_text())
+    s = scenario.parse(text)
+    w = fast.FastWorld(s)
+    due: dict[int, dict[str, int]] = {}
+    shown = w.view
+
+    def view(name: str) -> world.View:
+        v = shown(name)
+        due.setdefault(v.round, {n: x.stake_due_wei for n, x in v.nodes.items()})
+        return v
+    w.view = view
+    with tempfile.TemporaryDirectory() as tmp:
+        acts, rounds, got = fast_run(s, text, Path(tmp), w)
+    start = w.run_record()
+    moves = [a for a in acts if a["act"] != "job"]
+    count = {k: sum(1 for a in moves if a["act"] == k) for k in fast.CARRIED}
+    print(f"   {len(rounds)} rounds from chain round {start['first_chain_round']}, {got['code']}: {count}")
+    expect("the fast stake run's outcome", (got["code"], got["detail"]), (record.RECONCILED, ""))
+    expect("[deployment] in force from", (start["first_chain_round"], {c["counts_from_chain_round"] for c in start["changed_parameters"]}),
+           (9, {8}))
+    expect("every act on stake succeeded", ({a["outcome"] for a in moves}, all(count.values())), ({"succeeded"}, True))
+    line = {x["round"]: x for x in rounds}
+    claims = [(a["round"], a["node"], a["earned_round"]) for a in moves if a["act"] == "claim"]
+    expect("each node claims each round it earned fees in, the round after", claims,
+           [(r + 1, n, line[r]["chain_round"]) for r in range(1, s.rounds) for n, o in line[r]["orchestrators"].items() if o["fees"]])
+    stake = {r: {n: int(o["stake_wei"]) for n, o in x["orchestrators"].items()} for r, x in line.items()}
+    for r in range(1, len(rounds) - 1):
+        sent = {n: sum(int(a["amount_wei"]) * ((a["to"] == n) - (a["from"] == n)) for a in moves
+                       if a["act"] == "transfer" and a["round"] == r) for n in stake[r]}
+        expect(f"round {r}'s transfers counted 2 rounds on", {n: stake[r + 2][n] - stake[r + 1][n] for n in sent}, sent)
+        expect(f"round {r}'s stake due", due[r], stake[r + 1])
+    lpt = w.ledger.result()["lpt_wei"]
+    for d in s.delegators:
+        mine = [a for a in moves if a["who"] == d.name and a["act"] == "withdraw-parts"]
+        expect(f"{d.name}'s parts received", sum(int(a["received_wei"]) for a in mine), lpt[d.name])
+        if d.strategy == "hold":
+            continue
+        expect(f"{d.name}'s parts withdrawn", sorted((a["node"], e) for a in mine for e in a["earned_rounds"]),
+               sorted((n, e) for r, n, e in claims if r < s.rounds and w.ledger.part(d.name, n, e)["amount_wei"]))
+    held = next(d.name for d in s.delegators if d.strategy == "hold")
+    two = [e for _, n, e in claims if n == "borealis"][:2]
+    came = w.apply_all({held: [world.StakeAct(held, "withdraw-parts", {"node": "borealis", "earned_rounds": two})]})
+    expect(f"{held}'s withdrawal of two rounds' parts received", int(came[held][0]["results"]["received_wei"]),
+           w.ledger.result()["lpt_wei"][held])
 
 
 # --- moving stake: formats/moving-stake.toml and the examples beside it ----------
@@ -1179,7 +1227,8 @@ def main() -> int:
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
-                       ("the record's own sums", check_sums), ("the fast way", check_fast), ("moving-stake.toml reads", check_moving),
+                       ("the record's own sums", check_sums), ("the fast way", check_fast),
+                       ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
                        ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims), ("what came of a mined act", check_mined),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
                        ("the buy after the drain", check_buyback), ("the report's headline", check_headline)):
