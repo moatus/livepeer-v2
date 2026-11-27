@@ -553,7 +553,12 @@ def cmd_review(args) -> int:
         else:
             who = "It follows its approved spec. The owner reads it afterwards and keeps or changes it."
         out(f"**Freeze change.** It alters what is being built: {', '.join(frozen)}. {who}")
-        if other:
+        if other and set(frozen) == {"simulation formats"}:
+            # This seam's own rule (simulator/formats/README.md): a format
+            # lands with the reader and the code that acts on it.
+            out(f"It also changes {', '.join(other)}. A format change lands with the reader"
+                " and the code that acts on it, in one change.")
+        elif other:
             out(f"It also changes {', '.join(other)}. A freeze and the code that implements it should be separate changes.")
     else:
         out("**Implements the frozen rules.** No rule, shared example or contract interface changed.")

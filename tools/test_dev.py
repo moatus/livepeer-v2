@@ -288,6 +288,15 @@ class Review(Fixture):
         _, out = self.dev("review", "--base", "HEAD~1")
         self.assertIn("should be separate changes", out)
 
+    def test_a_format_change_with_its_reader_is_not_told_to_split(self):
+        self.add("simulator/formats/scenario.md", "a key\n")
+        self.add("simulator/check", PASS, executable=True)
+        self.commit("A key and its reader together")
+        _, out = self.dev("review", "--base", "HEAD~1")
+        self.assertIn("**Freeze change.**", out)
+        self.assertIn("lands with the reader and the code that acts on it, in one change", out)
+        self.assertNotIn("should be separate changes", out)
+
     def test_money_seam_work_is_reported_to_the_owner_without_being_a_freeze(self):
         self.add("contracts/check", PASS, executable=True)
         self.add("contracts/src/money/Minter.sol", "contract Minter {}\n")
