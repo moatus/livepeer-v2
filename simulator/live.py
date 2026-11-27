@@ -61,6 +61,7 @@ NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-
 MOST_ROUNDS = 840  # the longest unbonding period or reward delay (R-25)
 FIRST_PORT = 100   # the run's own ports start this far above the base, past the demo's
 PORT_LIMIT = 32768  # the first port of the machine's ephemeral range: every port lies below it
+SETUP_AT_ONCE = 32  # accounts whose setup is sent at once, and the deployer's sends in flight
 ACTING = 16        # participants whose acts on stake are sent at once
 REDEEM = "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"
 CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
@@ -173,6 +174,43 @@ def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
         raise c.NotRun(f"the file needs {last + 1 - base} ports from LP2_DEMO_PORT_BASE {base}, to {last}: a port at"
                        f" {PORT_LIMIT} or above may be taken by an outgoing connection; set a lower base")
     return ports
+
+
+def at_once(do, items) -> None:
+    """`do` for each item, SETUP_AT_ONCE at a time: for items that are each
+    one account's, whose transactions do not depend on one another."""
+    with ThreadPoolExecutor(SETUP_AT_ONCE) as pool:
+        list(pool.map(do, items))
+
+
+def send_in_order(who: str, sends: list[tuple[str, str, tuple]]) -> None:
+    """One account's transactions in the order given, without waiting for
+    each to be mined: each takes the next nonce, they are sent at once, and
+    then every receipt is read. Each fee is well above the chain's price, so
+    blocks filled by them cannot leave one behind."""
+    if not sends:
+        return
+    nonce = int(c.rpc("eth_getTransactionCount", [c.ADDR[who], "pending"]), 16)
+    price = str(10 * int(c.rpc("eth_gasPrice", []), 16))
+
+    def one(item: tuple[int, tuple[str, str, tuple]]) -> str:
+        i, (to, signature, args) = item
+        out = c.sh(["cast", "send", "--async", "--rpc-url", c.RPC, "--private-key", c.KEY[who], "--nonce", str(nonce + i),
+                    "--gas-price", price, to, signature, *map(str, args)])
+        return out.strip().splitlines()[-1]
+    with ThreadPoolExecutor(SETUP_AT_ONCE) as pool:
+        txs = list(pool.map(one, enumerate(sends)))
+    for tx, (_, signature, _) in zip(txs, sends):
+        if c.receipt(tx, timeout=ROUND_WAIT)["status"] != "0x1":
+            raise c.Failed(f"{who}'s {signature} {tx} reverted")
+
+
+def fund(payer: str, deposit: int, earmark: int, node: str) -> None:
+    """lp2-fund as the payer: a deposit and an earmark for the node from the
+    mock USDC it holds (as the demo's fund does, without its mint)."""
+    c.sh([str(c.RUN / "bin" / "lp2-fund"), "--rpc-url", c.RPC, "--keystore-file", str(c.RUN / "keys" / payer / payer),
+          "--keystore-password-file", str(c.RUN / "pw"), "--controller-address", c.C["Controller"],
+          "--usdc-address", c.C["MockUSDC"], "--deposit", str(deposit), "--earmark", str(earmark), "--node", c.ADDR[node]])
 
 
 def usd(micro: int) -> str:
@@ -316,19 +354,7 @@ class LiveWorld:
         self.say(f"  local chain {c.RPC}; contracts deployed ({DEPLOYMENT})")
         counts_from = self.change_parameters(pw)
 
-        for o in s.orchestrators:
-            c.send(c.KEY[o.name], c.C["Registry"], "register()")
-            wei = o.self_stake_lpt * scenario.LPT_WEI
-            if wei:
-                c.send(c.KEY["deployer"], c.C["TestLPT"], "transfer(address,uint256)", c.ADDR[o.name], wei)
-                self.stake(o.name, "bond", c.ADDR[o.name], str(wei))
-        for d in s.delegators:
-            wei = d.lpt * scenario.LPT_WEI
-            c.send(c.KEY["deployer"], c.C["TestLPT"], "transfer(address,uint256)", c.ADDR[d.name], wei)
-            self.stake(d.name, "bond", c.ADDR[d.start_on], str(wei))
-        for a in s.apps:
-            for i, o in enumerate(s.orchestrators):
-                c.fund(a.name, a.budget_micro_usdc if i == 0 else 0, o.face_micro_usdc, o.name)
+        self.set_up()
         self.bb = self.seed_market() if s.on_schedule else None
         setup_round = c.current_round()
         held = f"; {len(s.delegators)} delegator(s) bonded" if s.delegators else ""
@@ -385,6 +411,41 @@ class LiveWorld:
                 "changed_parameters": (record.changed_parameters(s, counts_from) if counts_from else [])
                 + record.calendar_parameters(s, first),
                 "node": c.MANIFEST["node"]["commit"]}
+
+    def set_up(self) -> None:
+        """Every participant's starting money and stake, each account's own
+        transactions in their order and different accounts' at once: the
+        deployer's LPT to each node and delegator and mock USDC to each app,
+        for each node a budget (the first) or nothing and an earmark of the
+        node's face; then each node registers and bonds its own stake; then
+        each delegator bonds to the node it starts on, and each app funds its
+        account at the Broker for each node in turn."""
+        s = self.s
+        funds = [(a, o, a.budget_micro_usdc if i == 0 else 0, o.face_micro_usdc)
+                 for a in s.apps for i, o in enumerate(s.orchestrators)]
+        lpt = [(x.name, x.self_stake_lpt * scenario.LPT_WEI) for x in s.orchestrators if x.self_stake_lpt] + \
+              [(d.name, d.lpt * scenario.LPT_WEI) for d in s.delegators]
+        send_in_order("deployer",
+                      [(c.C["TestLPT"], "transfer(address,uint256)", (c.ADDR[n], wei)) for n, wei in lpt]
+                      + [(c.C["MockUSDC"], "mint(address,uint256)", (c.ADDR[a.name], deposit + earmark))
+                         for a, _, deposit, earmark in funds])
+
+        def node(o: scenario.Orchestrator) -> None:
+            c.send(c.KEY[o.name], c.C["Registry"], "register()")
+            if o.self_stake_lpt:
+                self.stake(o.name, "bond", c.ADDR[o.name], str(o.self_stake_lpt * scenario.LPT_WEI))
+
+        def delegator(d: scenario.Delegator) -> None:
+            self.stake(d.name, "bond", c.ADDR[d.start_on], str(d.lpt * scenario.LPT_WEI))
+
+        def app(a: scenario.App) -> None:
+            for _, o, deposit, earmark in (f for f in funds if f[0] is a):
+                fund(a.name, deposit, earmark, o.name)
+            if c.call(c.C["MockUSDC"], "balanceOf(address)", c.ADDR[a.name]) != 0:
+                raise c.Failed(f"{a.name}'s wallet is not empty after funding, so it cannot stand for what was released")
+
+        at_once(node, s.orchestrators)
+        at_once(lambda x: x[0](x[1]), [(delegator, d) for d in s.delegators] + [(app, a) for a in s.apps])
 
     def change_parameters(self, pw: Path) -> int | None:
         """[deployment]: the authority announces each changed group in this

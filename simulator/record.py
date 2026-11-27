@@ -21,6 +21,11 @@ BOOKED_UNSETTLED = "BOOKED_UNSETTLED"
 CALCULATOR_DIFFERS = "CALCULATOR_DIFFERS"
 INCOMPLETE = "INCOMPLETE"
 DRAIN_ROUNDS = 2  # a ticket is valid in its creation round and the two after (R-22)
+REDEMPTION_RATE = "REDEMPTION_RATE"
+# The winning tickets one app may send one node in a round before the
+# warning: the unmodified node redeems one a pass, about 10 a round, and
+# loses those it falls behind on to expiry.
+TICKETS_A_ROUND = 8
 
 JOB = ("round", "who", "act", "capability", "to", "outcome", "booked_micro_usdc")
 # A refused job's codes for which the node took no payment, so it books 0: Builder
@@ -34,8 +39,10 @@ NODE = ("fees", "kept", "stake_wei", "eligible_wei", "cost", "fee_share_milliont
 APP = ("booked", "settled", "unserved")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
-# run.json's buyback, after the drain (a file's [buyback]): null when none ran; a record from before it has no key.
-RUN_WITH_BUYBACK = RUN[:-1] + ("buyback", "outcome")
+# After explorer, two keys a record from before them lacks: warnings, read as [] without it, and the
+# buyback after the drain (a file's [buyback]), null when none ran.
+LATER = ("warnings", "buyback")
+WARNING = ("code", "name", "detail")
 BUYBACK = ("pool_usdc_micro_usdc", "pool_lpt_wei", "split_millionths", "held_before_micro_usdc", "steps",
            "held_after_micro_usdc")
 BUYBACK_STEP = ("action", "chain_round", "time", "refused", "bought")
@@ -157,6 +164,45 @@ def stand_ins(s: scenario.Scenario) -> list[str]:
     return out
 
 
+def warnings(s: scenario.Scenario, way: str) -> list[dict]:
+    """run.json's warnings, from the file before round 1; a warning never
+    changes the outcome. REDEMPTION_RATE: for each app and node, at its worst
+    round, the most winning tickets the file's demand could send that node,
+    above TICKETS_A_ROUND. In each round each capability's most jobs, its
+    base plus v, are times the offer's whole faces: on the node lowest_price
+    names, or for any other route on every node offering it, the whole
+    demand on each (an upper bound: one round's draws may send every job to
+    one). From the starting offers, at the deployment's near-certain odds."""
+    import strategies
+    import world
+    view = world.View(1, world.offers_of(s))
+    faces = {o.name: {x.capability: x.faces for x in o.offers} for o in s.orchestrators}
+    worst: dict[tuple[str, str], tuple[int, int]] = {}
+    for r in range(1, s.rounds + 1):
+        for app in s.apps:
+            load: dict[str, int] = {}
+            for capability, base in app.demand_at(r).items():
+                most = base + base * app.vary_millionths // scenario.MILLION
+                if app.route == "lowest_price":
+                    named = strategies.lowest_price(view, capability, 1, None)
+                    nodes = [named[0]] if named else []
+                else:
+                    nodes = [n for n in faces if capability in faces[n]]
+                for n in nodes:
+                    load[n] = load.get(n, 0) + most * faces[n][capability]
+            for n, tickets in load.items():
+                if tickets > worst.get((app.name, n), (0, 0))[0]:
+                    worst[(app.name, n)] = (tickets, r)
+    fast = " The fast way does not apply this limit: it settles every ticket." if way == "fast" else ""
+    return [{"code": REDEMPTION_RATE, "name": app.name,
+             "detail": f"up to {tickets} winning tickets to {n} in round {r}, above {TICKETS_A_ROUND} a round: a potential"
+                       " load from the file's starting offers and demand, under the deployment's near-certain odds. The"
+                       " unmodified node redeems about 10 a round from one payer and loses those above it to expiry."
+                       + fast}
+            for app in s.apps for n in faces for tickets, r in [worst.get((app.name, n), (0, 0))]
+            if tickets > TICKETS_A_ROUND]
+
+
 def price(micro_usdc: int, lpt: int) -> str:
     """USDC per whole LPT, to the millionth, floored."""
     v = micro_usdc // lpt
@@ -266,7 +312,9 @@ def check_round(line: dict) -> None:
 
 
 def check_run(run: dict) -> None:
-    keys("run.json", run, RUN_WITH_BUYBACK if "buyback" in run else RUN)
+    keys("run.json", run, RUN[:-1] + tuple(k for k in LATER if k in run) + ("outcome",))
+    for warning in run.get("warnings", []):
+        keys("run.json warning", warning, WARNING)
     if run.get("buyback") is not None:
         keys("run.json buyback", run["buyback"], BUYBACK)
         for step in run["buyback"]["steps"]:

@@ -406,7 +406,7 @@ strategy; the stand-ins and changed parameters; each participant's
 account; `explorer`, what the explorer showed: the block its index
 reached beside the chain's last block, the name it shows for each account
 it lists, and for each chain round each node's fees, stake, eligible
-reward, fee share and stake share and the round's capped amount; `buyback`, null when no buy ran (a
+reward, fee share and stake share and the round's capped amount; `warnings`, below; `buyback`, null when no buy ran (a
 record from before it has no key), else the pool's seed (`pool_usdc_micro_usdc`, `pool_lpt_wei`), the
 deployment's `split_millionths` of what is bought (`burn`, `treasury`, `validator`), the network's USDC
 the Broker held before and after (`held_before_micro_usdc`, `held_after_micro_usdc`), and each `step`
@@ -422,12 +422,30 @@ tickets after it, each at the chain round it settled in, so the cut in force is 
 `announced_chain_round` added, and is not a stand-in; and `outcome`: its `code`, the round
 it was found at (null for `RECONCILED`) and what it found.
 
+**Warnings.** `run.json`'s `warnings` is a list of `{code, name, detail}`,
+empty when there are none; a record from before it has no key and reads as
+`[]`. Both ways write it from the file before round 1 and print each
+warning as the run starts, and `report.html` shows each one. A warning
+never changes the outcome. Its one code, `REDEMPTION_RATE`, names an app:
+for each app and node, at the round where it is highest, the most winning
+tickets the file's demand could send that node in a round is above 8. In
+each of the file's rounds, a capability's most jobs, base + v of its demand
+in force, are times the offer's whole faces, on the node `lowest_price`
+names from the starting offers or, for any other route, on every node
+offering it with the whole demand (an upper bound: one round's draws may
+send every job to one node), summed per app and node. `detail` names the
+node, the round and the estimate, says it is a potential load under the
+deployment's near-certain odds from the file's starting offers, and that the
+unmodified node redeems about 10 tickets a round from one payer and loses
+those above it to expiry; on a fast record, that the fast way does not apply
+this limit. A strategy that changes a price during a run is not covered.
+
 | Outcome | When |
 |---|---|
 | `RECONCILED` | None of the four below |
 | `SETTLED_OVER_BOOKED` | At a round's end, an app's settled to date on a node exceeds its booked to date |
 | `BOOKED_UNSETTLED` | When the drain ends, an app has booked more on a node than was settled |
-| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept`; a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places |
+| `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept` (read from the chain as the run ends: the record holds each ticket's gross, not the chain's split, so `run --reconcile` does not repeat this check, and says so); a claim minted other than its earning round's `eligible_wei` (every score is 10^6), or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places |
 | `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
 **The report.** A run leaves `report.html` in its folder (`../report.py`

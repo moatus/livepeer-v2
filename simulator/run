@@ -16,7 +16,10 @@ report.html beside it, the page of what the run showed (report.py;
 simulator/report makes it again from a kept folder).
 --fast runs the same file and the same decisions with no chain, as a loop
 over the calculator (fast.py), in seconds, and leaves the same record.
---reconcile reads a kept folder and gives its outcome again; the reader refuses
+--reconcile reads a kept folder and gives its outcome again from the record
+alone: every check of formats/README.md but one, a live run's node amounts in
+FeeSettled against the record's kept, which the live run reads from the chain
+as it ends and the record does not hold; for a live record it says so. The reader refuses
 a record whose round lines' own sums differ from what they are summed from.
 
 Exit 0 RECONCILED, 1 any other outcome or a refused file, 2 could not run.
@@ -47,10 +50,17 @@ import upstream  # noqa: E402
 
 RUNS = upstream.CACHE / "runs"
 INSIDE = "LP2_SIMULATOR_ENVIRONMENT"
+# The one check of a live run --reconcile cannot repeat: it reads the chain.
+NOT_REPEATED = "each node's node amounts in FeeSettled against the record's kept, read from the chain by the live run"
 
 
 def say(text: str = "") -> None:
     print(text, flush=True)
+
+
+def warn(run: dict) -> None:
+    for w in run["warnings"]:
+        say(f"  warning {w['code']}: {w['name']}: {w['detail']}")
 
 
 def show(outcome: dict) -> int:
@@ -65,6 +75,8 @@ def reconcile_again(folder: str) -> int:
     except (record.RecordError, scenario.ScenarioError) as error:
         say(f"refused the record: {error}")
         return 1
+    if run["way"] == "live":
+        say(f"  not repeated: {NOT_REPEATED}; the run gave {run['outcome']['code']}")
     return show(record.reconcile(s, run, acts, rounds))
 
 
@@ -89,7 +101,8 @@ def frame(s: scenario.Scenario, way: str, started: time.struct_time, first_chain
             "strategies": {**{o.name: o.strategy for o in s.orchestrators}, **{a.name: a.route for a in s.apps},
                            **{d.name: d.strategy for d in s.delegators}},
             "stand_ins": stand_ins, "changed_parameters": changed_parameters, "accounts": {},
-            "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}, "buyback": None,
+            "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}, "warnings": record.warnings(s, way),
+            "buyback": None,
             "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
 
 
@@ -110,6 +123,8 @@ def fast(path: Path, s: scenario.Scenario) -> int:
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, fast")
     say(f"  the record: {folder}")
+    warn(run)
+    rec.write_run()  # the warnings in run.json before round 1
     began = time.monotonic()
     r = 1
     try:
@@ -162,6 +177,8 @@ def live(path: Path, s: scenario.Scenario) -> int:
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, live")
     say(f"  the record: {folder}")
+    warn(run)
+    rec.write_run()  # the warnings in run.json before round 1
     r = 0
     try:
         run.update({k: v for k, v in world.start().items() if k in run})

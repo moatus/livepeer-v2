@@ -236,7 +236,8 @@ def figures_of(folder: Path) -> dict:
            "reconciled_again": None, "refused": refused, "lacks": lacks(rounds, run) if refused else [],
            "nodes": [], "per_round": [], "run": None, "unsettled": [], "never_minted": None,
            "buyback": None, "market": None, "changes": [], "delegators": None, "delegators_why": None,
-           "delegators_usdc": None, "mint_differs": [], "stand_ins": run.get("stand_ins", [])}
+           "delegators_usdc": None, "mint_differs": [], "stand_ins": run.get("stand_ins", []),
+           "warnings": run.get("warnings", [])}
     if s is not None and refused is None:
         out["reconciled_again"] = record.reconcile(s, run, acts, rounds)
     if not rounds:
@@ -979,6 +980,10 @@ def render(f: dict) -> str:
     else:
         sub = f"{f['rounds']} rounds from chain round {f['first_chain_round']}; {nodes_said(len(f['nodes']))}."
     body = [f"<h1>{E(title)}</h1>", f'<p class="sub">{E(sub)}</p>', outcome_block(f)]
+    if f["warnings"]:
+        body.append('<div class="warnings"><h2>Warnings the run gave before round 1</h2><ul>'
+                    + "".join(f"<li><b>{E(w['code'])}</b>, {E(w['name'])}: {E(w['detail'])}</li>" for w in f["warnings"])
+                    + "</ul><p class=\"note\">A warning does not change the outcome.</p></div>")
     if not f["per_round"]:
         body.append("<p>The record has no round lines, so there are no figures to show.</p>")
         return page(title, body, f)

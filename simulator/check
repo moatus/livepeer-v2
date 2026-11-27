@@ -237,6 +237,64 @@ def check_ports(_: scenario.Scenario) -> None:
         FAILURES.append("a layout reaching 32768 was laid out, expected a refusal")
 
 
+def check_warnings(s: scenario.Scenario) -> None:
+    """REDEMPTION_RATE: the most winning tickets an app's demand could send a
+    node in a round, per app and node at its worst round, warned above 8; in
+    run.json from either way, printed at start and on the report page."""
+    text = (FORMATS / "first-loop.toml").read_text()
+
+    def warned(changed: str, way: str = "live") -> list[tuple[str, str]]:
+        return [(w["name"], w["detail"].split(":")[0]) for w in record.warnings(scenario.parse(changed), way)]
+    expect("first-loop.toml, either way", (record.warnings(s, "live"), record.warnings(s, "fast")), ([], []))
+    studio = 'demand = { caption = 3, upscale = 1 }'
+    expect("studio's 8 tickets to atlas, 4 caption and 1 upscale of 4 faces", warned(text.replace(studio,
+           'demand = { caption = 4, upscale = 1 }')), [])
+    expect("9 tickets to atlas", warned(text.replace(studio, 'demand = { caption = 5, upscale = 1 }')),
+           [("studio", "up to 9 winning tickets to atlas in round 1, above 8 a round")])
+    expect("the most a varied demand gives, base plus v", warned(text.replace('demand = { caption = 2, dub = 2 }',
+           'demand = { caption = 6, dub = 2 }')), [("clipper", "up to 9 winning tickets to atlas in round 1, above 8 a round")])
+    expect("a step's worst round", warned(text.replace(studio, studio + '\ndemand_from = [{ round = 4, demand = { caption = 9 } }]')),
+           [("studio", "up to 9 winning tickets to atlas in round 4, above 8 a round")])
+    weighted = text.replace('route = "lowest_price"\ndemand = { caption = 3', 'route = "stake_weighted"\ndemand = { caption = 9')
+    expect("stake_weighted charges every offering node with the whole demand", warned(weighted),
+           [("studio", "up to 13 winning tickets to atlas in round 1, above 8 a round"),
+            ("studio", "up to 9 winning tickets to borealis in round 1, above 8 a round")])
+    fast_said = [w["detail"].endswith("The fast way does not apply this limit: it settles every ticket.")
+                 for way in ("live", "fast") for w in record.warnings(scenario.parse(weighted), way)[:1]]
+    expect("only a fast record says the fast way does not apply the limit", fast_said, [False, True])
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "warned.toml"
+        path.write_text(weighted)
+        out = run_fast(path)
+        named = [line.split("the record: ", 1)[1] for line in out.stdout.splitlines() if "the record: " in line] if out else []
+        if not named:
+            FAILURES.append("run warned.toml --fast named no record")
+            return
+        folder = Path(named[0])
+        try:
+            run = json.loads((folder / "run.json").read_text())
+            expect("run.json's warnings, after explorer and before buyback", (list(run)[-4:-1], [w["name"] for w in run["warnings"]]),
+                   (["explorer", "warnings", "buyback"], ["studio", "studio"]))
+            expect("printed at start", [line.split(":")[0] for line in out.stdout.splitlines()[2:4]],
+                   ["  warning REDEMPTION_RATE"] * 2)
+            page = (folder / "report.html").read_text()
+            expect("the report shows each warning", page.count("<li><b>REDEMPTION_RATE</b>, studio:"), 2)
+            expect("a warning does not change the outcome", run["outcome"]["code"], record.RECONCILED)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def check_reconcile_again(_: scenario.Scenario) -> None:
+    """run --reconcile on a kept live record says the one check it does not
+    repeat, as the formats' outcome table says."""
+    out = subprocess.run([str(HERE / "run"), "--reconcile", str(FORMATS / "live-start")], capture_output=True, text=True)
+    expect("--reconcile names the live check it does not repeat", out.stdout.splitlines()[:1],
+           ["  not repeated: each node's node amounts in FeeSettled against the record's kept, read from the chain by the"
+            f" live run; the run gave {json.loads((FORMATS / 'live-start' / 'run.json').read_text())['outcome']['code']}"])
+    expect("the outcome table says so", "so `run --reconcile` does not repeat this check, and says so"
+           in (FORMATS / "README.md").read_text(), True)
+
+
 def check_routes(_: scenario.Scenario) -> None:
     """formats/routes.toml: a stake_weighted route's draws and the nodes they
     give, and an app's demand steps as the reader reads them."""
@@ -1758,7 +1816,7 @@ def main() -> int:
                        ("jobs at once, and what a refused job books", check_at_once),
                        ("the launcher holds a job", check_hold),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
-                       ("counted.toml reads", check_counted), ("the live port layout", check_ports),
+                       ("counted.toml reads", check_counted), ("the live port layout", check_ports), ("warnings", check_warnings), ("--reconcile again", check_reconcile_again),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("the fast way", check_fast),
