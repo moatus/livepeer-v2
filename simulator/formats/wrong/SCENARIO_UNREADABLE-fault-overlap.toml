@@ -1,0 +1,24 @@
+# Two faults of one node whose down rounds overlap.
+name = "faults"
+seed = 7
+rounds = 6
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[faults]]
+service = "orchestrator"
+node = "atlas"
+from_round = 2
+back_round = 4
+
+[[faults]]
+service = "orchestrator"
+node = "atlas"
+from_round = 3
+back_round = 5

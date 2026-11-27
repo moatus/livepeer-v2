@@ -12,7 +12,13 @@ announced in its round's chain round, and its notice is real. With
 [buyback] buys = "on_schedule", the pool is seeded and poked at setup and
 each round's market step (play.py) moves the chain's clock one TWAP
 interval, sends each trader's trades and calls buy(), and poke() when the
-buy was refused, from the run's own account. Each round, orchestrators and
+buy was refused, from the run's own account. A fault of [[faults]] kills a
+node's process (SIGKILL, as the demo's restart does) at step 1 of its first
+down round, reads the tickets its redeemer database still held unredeemed,
+and starts it again with the same keys, ports, data directory and runner
+file at step 1 of its round back, each time until discovery has dropped or
+listed its offers again; or stops the keeper once its round has started and
+starts it again once the round has lasted 50 + late_blocks blocks. Each round, orchestrators and
 delegators act on stake through lp2-stake, as their own keys, and the
 round's view is read once for them all. Each app
 is Builder Core embedded, with no usage source and a selection policy that
@@ -333,6 +339,8 @@ async def on_node(url: str, run):
 
 
 class LiveWorld:
+    keeper_due: tuple[int, int] | None = None  # a stopped keeper: (its fault's index, the block it starts at)
+
     def __init__(self, s: scenario.Scenario, say=print):
         self.s, self.say = s, say
         for name in self.names():
@@ -360,6 +368,7 @@ class LiveWorld:
         self.node_jobs: dict[str, int] = {}           # each node's jobs so far this round, for its failure draws
         self.validating = any(o.validator for o in s.orchestrators)
         self.votes: dict[str, dict[str, int]] = {o.name: {} for o in s.orchestrators if o.validator}
+        self.down: dict[int, dict] = {}               # each fault's index in the file: what was seen of it
 
     # --- setup ----------------------------------------------------------------
 
@@ -394,6 +403,7 @@ class LiveWorld:
             c.new_key(who)
             if who not in ("deployer", "Treasury", "Redeemer"):
                 self.keys[who] = c.keystore(who, pw)
+        self.node_bin, self.pw = node_bin, pw
         c.deploy_system(c.FULL)
         self.say(f"  local chain {c.RPC}; contracts deployed ({DEPLOYMENT})")
         counts_from = self.change_parameters(pw)
@@ -435,9 +445,10 @@ class LiveWorld:
                              "--labels", str(labels), "--requests-per-second", "500"])
         self.loop.run_until_complete(self.open_engines())
         self.seen()
-        c.start("keeper", [str(c.RUN / "bin" / "lp2-keeper"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys["Keeper"]),
-                           "--keystore-password-file", str(pw), "--controller-address", c.C["Controller"],
-                           "--claims-address", c.C["Claims"], "--poll", "1s"])
+        self.keeper = [str(c.RUN / "bin" / "lp2-keeper"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys["Keeper"]),
+                       "--keystore-password-file", str(pw), "--controller-address", c.C["Controller"],
+                       "--claims-address", c.C["Claims"], "--poll", "1s"]
+        c.start("keeper", self.keeper)
         # A bond counts from the round after the one it was made in: the file's
         # round 1 is the first in which every starting bond counts.
         first = setup_round + 1
@@ -982,6 +993,10 @@ class LiveWorld:
         r = self.chain_round
         self.wait_round_end(r)
         ended = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
+        for seen in self.down.values():
+            if seen.get("service") == scenario.KEEPER_SERVICE and seen["stopped_chain_round"] == r:
+                seen["length_blocks"] = ended - self.round_start
+                self.say(f"    the keeper's round, chain round {r}, lasted {seen['length_blocks']} blocks")
         fees, settled, tickets = self.settled(r)
         stake = self.stakes(r)
         minted: dict[str, int] = {}
@@ -1043,8 +1058,10 @@ class LiveWorld:
         is sent again at most once."""
         def ended() -> bool:
             self.redeem_again()
+            self.keeper_back()
             return c.current_round() > r
-        wait(f"chain round {r} to end", ended, ROUND_WAIT)
+        late = self.s.faults[self.keeper_due[0]].late_blocks if self.keeper_due else 0
+        wait(f"chain round {r} to end", ended, ROUND_WAIT + 2 * late)
         if c.current_round() != r + 1:
             raise c.Failed(f"chain round {r + 1} also ended before chain round {r}'s end was read: the next round's"
                            " work would run in a later chain round")
@@ -1096,6 +1113,154 @@ class LiveWorld:
             self.redeemed_again.append(f"{node}'s redemption {detail}; sent again as {again['transactionHash']},"
                                        f" {'settled' if settled else 'reverted'}")
             self.say(f"    {self.redeemed_again[-1]}")
+
+    # --- faults ---------------------------------------------------------------------
+
+    def fault(self, r: int, f: scenario.Fault, act: str) -> None:
+        """Step 1 of file round r: f's node killed or started again, or the
+        keeper stopped. A wait that reaches the end of the chain round stops
+        the run, naming the fault."""
+        i = self.s.faults.index(f)
+        here = self.chain_round
+        name = f"the fault of {f.node or 'the keeper'} from round {f.from_round}"
+
+        def before_the_round_ends(what: str, ready) -> None:
+            def done():
+                if c.current_round() > here:
+                    raise c.Failed(f"{name}: chain round {here} ended before {what}")
+                return ready()
+            try:
+                wait(what, done, ROUND_WAIT)
+            except c.Failed as failed:
+                raise c.Failed(f"{name}: {failed}") from None
+        if f.service == scenario.KEEPER_SERVICE:
+            c.stop("keeper")
+            self.down[i] = {"service": f.service, "stopped_chain_round": here, "stopped_block": c.block_number(),
+                            "started_block": None, "length_blocks": None}
+            self.keeper_due = (i, self.round_start + scenario.ROUND_BLOCKS + f.late_blocks)
+            self.say(f"    the keeper stopped in chain round {here}, at block {self.down[i]['stopped_block']};"
+                     f" it starts again at block {self.keeper_due[1]}")
+            return
+        node = f.node
+        offers = {x for x in self.offered() if x[0] == node}
+        if act == "stop":
+            self.down[i] = self.kill(node, here)
+            before_the_round_ends(f"discovery to drop {node}'s offers", lambda: not (self.listed() & offers))
+            self.refresh_engines()
+            self.say(f"    {node} stopped in chain round {here} at block {self.down[i]['stopped_block']}, holding"
+                     f" {len(self.down[i]['candidates'])} unredeemed ticket(s); discovery no longer lists it")
+            return
+        seen = self.down[i]
+        seen["started_block"], seen["started_chain_round"] = c.block_number(), here
+        o = next(o for o in self.s.orchestrators if o.name == node)
+        self.start_orchestrator(o, self.node_bin, self.pw)
+        before_the_round_ends(f"discovery to list {node}'s offers again", lambda: offers <= self.listed())
+        url = self.url(node)
+        apps = {x.capability for x in o.offers}
+
+        def engines_see() -> bool:
+            self.refresh_engines()
+            return all(any(r.orchestrator_url == url for a in apps for r in engine.discovery.candidates(a))
+                       for engine, _, _ in self.engines.values())
+        before_the_round_ends(f"every app to see {node} again", engines_see)
+        self.say(f"    {node} started again in chain round {here}, after block {seen['started_block']}; listed again")
+
+    def kill(self, node: str, here: int) -> dict:
+        """Kill node's process as the demo's restart does (SIGKILL), wait for
+        it to be gone, then read the stop block: no transaction the node sent
+        is mined after it unless it was sent before. Its redeemer database is
+        copied, read-only, beside the run's logs, and its unredeemed tickets
+        read from the copy: each one's payer, face, creation round and
+        signature."""
+        import shutil
+        import signal
+        import sqlite3
+        p = c.PROCS.pop(f"orchestrator-{node}")
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        stopped = c.block_number()
+        at = c.RUN / "logs" / f"orchestrator-{node}-at-stop-{here}"
+        at.mkdir(parents=True, exist_ok=True)
+        for part in (c.RUN / f"orchestrator-{node}").glob("payments.sqlite*"):
+            shutil.copy2(part, at / part.name)
+        db = sqlite3.connect(f"file:{at / 'payments.sqlite'}?mode=ro", uri=True)
+        try:
+            rows = db.execute("SELECT payer_address, face_value, creation_round, sig FROM winning_tickets"
+                              " WHERE redeemed_at IS NULL ORDER BY seq").fetchall()
+        finally:
+            db.close()
+        payers = {c.ADDR[a.name].lower(): a.name for a in self.s.apps}
+        held = [{"app": payers.get(payer.lower(), payer), "sig": bytes(sig).hex(),
+                 "face_micro_usdc": int.from_bytes(face, "big") if isinstance(face, bytes) else int(face),
+                 "created_chain_round": int(created)} for payer, face, created, sig in rows]
+        return {"service": scenario.NODE_SERVICE, "stopped_chain_round": here, "stopped_block": stopped,
+                "started_block": None, "started_chain_round": None, "candidates": held}
+
+    def refresh_engines(self) -> None:
+        """Each app's Builder Core reads discovery again now."""
+        async def all_of():
+            for engine, _, _ in self.engines.values():
+                await engine.discovery.refresh()
+        self.loop.run_until_complete(all_of())
+
+    def keeper_back(self) -> None:
+        """Start a stopped keeper again once its round has lasted 50 + late_blocks blocks."""
+        if self.keeper_due and c.block_number() >= self.keeper_due[1]:
+            i, _ = self.keeper_due
+            self.keeper_due = None
+            self.down[i]["started_block"] = c.block_number()
+            c.start("keeper", self.keeper)
+            self.say(f"    the keeper started again at block {self.down[i]['started_block']}")
+
+    def fault_record(self) -> list[dict]:
+        """run.json's faults, in the file's order, once the drain has ended:
+        each node's stop and start, its candidates, and its cohort with each
+        ticket's end, from every FeeSettled matched by the signature in its
+        redemption (record.cohort); a ticket in an earlier fault's cohort is in
+        no later one. Each keeper fault's round length, measured."""
+        every = c.settlements()
+        redeemer = c.ADDR["Redeemer"].lower()
+        out, taken = [], set()
+        for i, f in enumerate(self.s.faults):
+            seen = self.down.get(i, {})
+            first = self.first
+            if f.service == scenario.KEEPER_SERVICE:
+                length = seen.get("length_blocks")
+                out.append({"service": f.service, "from_round": f.from_round,
+                            "stopped_chain_round": seen.get("stopped_chain_round", first + f.from_round - 1),
+                            "stopped_block": seen.get("stopped_block"), "started_block": seen.get("started_block"),
+                            "length_blocks": length, "late_blocks": None if length is None else length - scenario.ROUND_BLOCKS})
+                continue
+            mine = {x["sig"]: {"block": x["block"], "by": "run" if x["from"].lower() == redeemer else "node"}
+                    for x in every if c.name(x["node"]) == f.node}
+            candidates = [x for x in seen.get("candidates", []) if x["sig"] not in taken]
+            dropped, tickets = ([], []) if seen.get("started_block") is None else record.cohort(
+                candidates, mine, seen["stopped_block"], seen["started_block"], seen["started_chain_round"])
+            taken |= {x["sig"] for x in tickets}
+            out.append({"service": f.service, "node": f.node, "from_round": f.from_round, "back_round": f.back_round,
+                        "stopped_chain_round": seen.get("stopped_chain_round", first + f.from_round - 1),
+                        "started_chain_round": seen.get("started_chain_round") or first + f.back_round - 1,
+                        "stopped_block": seen.get("stopped_block"), "started_block": seen.get("started_block"),
+                        "candidates": len(dropped) + len(tickets), "dropped": dropped, "cohort": tickets,
+                        "by_state": record.by_state(tickets)})
+        return out
+
+    @staticmethod
+    def faults_said(faults: list[dict]) -> list[str]:
+        out = []
+        for f in faults:
+            if f["service"] == scenario.KEEPER_SERVICE:
+                out.append(f"  the keeper's fault of round {f['from_round']}: the round lasted {f['length_blocks']} blocks,"
+                           f" {f['late_blocks']} late")
+                continue
+            states = ", ".join(f"{k} {len([x for x in f['cohort'] if x['state'] == k])}" for k in record.STATES)
+            down = (f"round {f['from_round']}" if f["back_round"] == f["from_round"] + 1 else
+                    f"rounds {f['from_round']} to {f['back_round'] - 1}")
+            out.append(f"  {f['node']} down in {down}, back in round {f['back_round']}: stopped at block"
+                       f" {f['stopped_block']}, started after block {f['started_block']}; {f['candidates']} unredeemed at"
+                       f" the stop, {len(f['dropped'])} of them settled by then; cohort {states}")
+        return out
 
     def explorer_round(self, r: int, block: int) -> dict:
         """The explorer's fees, stake and eligible reward for each node in chain

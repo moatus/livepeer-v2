@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import html
 import dataclasses
 import json
 import os
@@ -2146,6 +2147,295 @@ def check_operators(_: scenario.Scenario) -> None:
         pass
 
 
+# --- faults ---------------------------------------------------------------------
+
+FAULTED = """name = "faulted"
+seed = 7
+rounds = 5
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }
+
+[[faults]]
+service = "orchestrator"
+node = "atlas"
+from_round = 3
+back_round = 4
+"""
+
+
+def with_faults(run: dict, faults: list[dict]) -> dict:
+    """run.json with `faults` in its place, before the outcome."""
+    out = {k: v for k, v in run.items() if k not in ("buyback", "faults", "outcome")}
+    return {**out, "buyback": run.get("buyback"), "faults": faults, "outcome": run["outcome"]}
+
+
+def fault_run(text: str, into: Path, w: fast.FastWorld | None = None) -> tuple[scenario.Scenario, Path]:
+    """The file run the fast way into a folder, with run.json's faults, its outcome reconciled."""
+    s = scenario.parse(text)
+    w = w or fast.FastWorld(s)
+    run = json.loads((FORMATS / "run.json").read_text())
+    run.update(way="fast", accounts={}, explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
+               **w.run_record())
+    run = with_faults(run, None)
+    rec = record.Record(into / f"run-{len(list(into.iterdir()))}", s, text, run)
+    play.play(s, w, rec, say=lambda _: None)
+    run["buyback"] = w.buy_back(rec.rounds)
+    run["faults"] = w.fault_record()
+    run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
+    rec.write_run()
+    return s, rec.folder
+
+
+def check_fault_format(_: scenario.Scenario) -> None:
+    """The fault example reads; the fast way keeps a down node out of every
+    view, sends its jobs elsewhere, idles its operator, records its fault
+    with no blocks and an empty cohort, and says why it cannot show a
+    stopped keeper."""
+    s = scenario.read(FORMATS / "market-calendar-faults.toml")
+    expect("market-calendar-faults.toml's fault", s.faults,
+           (scenario.Fault("orchestrator", 5, node="atlas", back_round=7),))
+    expect("atlas is down in rounds 5 and 6 only", [r for r in range(1, 13) if s.down("atlas", r)], [5, 6])
+    folder = cli_fast(FORMATS / "market-calendar-faults.toml")
+    if folder is None:
+        return
+    s, run, acts, rounds = record.read(folder)
+    expect("market-calendar-faults.toml, the fast way", run["outcome"]["code"], record.RECONCILED)
+    jobs = [a for a in acts if a["act"] == "job"]
+    down = [a for a in jobs if a["round"] in (5, 6)]
+    expect("rounds 5 and 6: every job to borealis, booking 300,000", {(a["to"], a["booked_micro_usdc"]) for a in down},
+           {("borealis", 300000)})
+    expect("rounds 5 and 6: 10 jobs", len(down), 10)
+    expect("the other rounds: every job to atlas", {a["to"] for a in jobs if a["round"] not in (5, 6)}, {"atlas"})
+    expect("the fault's lines", [(a["round"], a["who"], a["act"]) for a in acts if a["act"] in record.FAULT_ACTS],
+           [(5, "atlas", "stop"), (7, "atlas", "start")])
+    f = run["faults"][0]
+    expect("the fast way's fault: chain rounds, no blocks, an empty cohort",
+           (f["stopped_chain_round"], f["started_chain_round"], f["stopped_block"], f["started_block"], f["cohort"]),
+           (run["first_chain_round"] + 4, run["first_chain_round"] + 6, None, None, []))
+    expect("run.json lists the down node's stand-in", record.DOWN_STAND_IN in run["stand_ins"], True)
+    w = fast.FastWorld(s)
+    for r in range(1, 6):
+        for f_, act in record.fault_lines(s, r):
+            w.fault(r, f_, act)
+        seen = w.view("studio").nodes
+        expect(f"the fast view of round {r}: atlas's offers", bool(seen["atlas"].offers), r != 5)
+        expect(f"the fast view of round {r}: borealis's offers", bool(seen["borealis"].offers), True)
+        w.end_round()
+    # The operator of a down node decides nothing: atlas claims every round it can, except while down.
+    claiming = FAULTED.replace('self_stake_lpt = 1000\noffers = [{ capability = "caption", price_micro_usdc = 250000',
+                               'self_stake_lpt = 1000\nstrategy = "claim_due"\noffers = [{ capability = "caption",'
+                               ' price_micro_usdc = 250000') + "\n[deployment]\nreward_delay_rounds = 1\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        _, folder = fault_run(claiming, Path(tmp))
+        _, run, acts, _ = record.read(folder)
+        expect("a down node's operator decides nothing: atlas's claims by round",
+               sorted({a["round"] for a in acts if a["act"] == "claim" and a["who"] == "atlas"}), [2, 4, 5])
+        keeper = FAULTED.replace('service = "orchestrator"\nnode = "atlas"\nfrom_round = 3\nback_round = 4',
+                                 'service = "keeper"\nfrom_round = 2\nlate_blocks = 100')
+        _, folder = fault_run(keeper, Path(tmp))
+        _, run, acts, _ = record.read(folder)
+        expect("a keeper fault, the fast way: its line", [a for a in acts if a["act"] in record.FAULT_ACTS],
+               [{"round": 2, "who": "Keeper", "act": "stop", "service": "keeper", "from_round": 2, "late_blocks": 100,
+                 "outcome": "succeeded"}])
+        expect("a keeper fault, the fast way: no length", (run["faults"][0]["length_blocks"], run["faults"][0]["late_blocks"]),
+               (None, None))
+        expect("a keeper fault, the fast way: its stand-in", fast.KEEPER_STAND_IN in run["stand_ins"], True)
+        expect("a keeper fault, the fast way", run["outcome"]["code"], record.RECONCILED)
+        page = report.render(report.figures_of(folder))
+        expect("the fast page says why it cannot show a stopped keeper",
+               "which the fast model cannot show: it has no blocks" in page, True)
+
+
+def check_stop_moment(_: scenario.Scenario) -> None:
+    """The cohort is fixed at the stop block, the block read once the killed
+    node is gone: a candidate whose FeeSettled is at or before it, though the
+    database still showed it unredeemed, is dropped; one just after it is
+    settled while down; after the start block, settled late; with none, lost
+    when it had expired by the restart, else unresolved."""
+    stop, start, back = 100, 160, 9
+    cands = [{"app": "studio", "sig": s_, "face_micro_usdc": 250000, "created_chain_round": c_}
+             for s_, c_ in (("aa", 8), ("ab", 8), ("ac", 8), ("ad", 8), ("ae", 6), ("af", 7), ("ag", 8))]
+    settled = {"aa": {"block": stop - 1, "by": "node"}, "ab": {"block": stop, "by": "node"},
+               "ac": {"block": stop + 1, "by": "node"}, "ad": {"block": start + 1, "by": "run"},
+               "ag": {"block": start, "by": "node"}}
+    dropped, cohort = record.cohort(cands, settled, stop, start, back)
+    expect("dropped: settled just before and at the stop block", dropped, ["aa", "ab"])
+    expect("each cohort ticket's end", [(x["sig"], x["state"], x["settled_by"]) for x in cohort],
+           [("ac", "settled_down", "node"), ("ad", "settled_late", "run"), ("ae", "lost", None),
+            ("af", "unresolved", None), ("ag", "settled_down", "node")])
+    f = {"service": "orchestrator", "node": "atlas", "from_round": 3, "back_round": 4, "stopped_chain_round": 7,
+         "started_chain_round": back, "stopped_block": stop, "started_block": start, "candidates": len(cands),
+         "dropped": dropped, "cohort": cohort, "by_state": record.by_state(cohort)}
+    record.check_fault(f)
+    for what, change in (("a ticket settled at the stop block, in the cohort",
+                          lambda g: g["cohort"].append({**g["cohort"][0], "sig": "ab", "settled_block": stop})),
+                         ("a lost ticket still valid at the restart", lambda g: g["cohort"][2].update(created_chain_round=7)),
+                         ("by_state not its cohort's", lambda g: g["by_state"]["lost"].update(studio=1))):
+        g = copy.deepcopy(f)
+        change(g)
+        try:
+            record.check_fault(g)
+            FAILURES.append(f"the reader took a fault with {what}")
+        except record.RecordError:
+            pass
+
+
+def drained(s: scenario.Scenario, rounds: list[dict]) -> list[dict]:
+    """The rounds with two drain rounds after them, nothing settled."""
+    last = rounds[-1]
+    out = list(rounds)
+    for i in (1, 2):
+        offers = {n: {c: (x["price_micro_usdc"], x["capacity"]) for c, x in o["offers"].items()}
+                  for n, o in last["orchestrators"].items()} if "offers" in next(iter(last["orchestrators"].values())) else None
+        read = RoundRead(last["chain_round"] + i, {}, {n: int(o["stake_wei"]) for n, o in last["orchestrators"].items()}, {},
+                         offers=offers)
+        out.append(record.round_line(s, s.rounds + i, read, [], last["carried_micro_usdc"]))
+    return out
+
+
+def check_fault_reconcile(_: scenario.Scenario) -> None:
+    """When the drain ends an app's unsettled amount on a node may be its lost
+    cohort tickets there and nothing more: an unsettled ticket booked after
+    the restart, or an unresolved cohort ticket, is BOOKED_UNSETTLED although
+    the pair has lost tickets. A job sent to a down node does not hold
+    together. A live keeper round shorter than 50 + late_blocks is INCOMPLETE."""
+    with tempfile.TemporaryDirectory() as tmp:
+        s, folder = fault_run(FAULTED, Path(tmp))
+        _, run, acts, rounds = record.read(folder)
+    expect("the faulted file, the fast way", run["outcome"]["code"], record.RECONCILED)
+    first = run["first_chain_round"]
+    rounds = drained(s, rounds)
+
+    def job(r: int, to: str = "atlas") -> dict:
+        return {"round": r, "who": "studio", "act": "job", "capability": "caption", "to": to, "outcome": "succeeded",
+                "booked_micro_usdc": 250000}
+
+    def ticket(sig: str, created: int) -> dict:
+        return {"app": "studio", "sig": sig, "face_micro_usdc": 250000, "created_chain_round": first + created - 1}
+
+    def outcome(extra: list[dict], cands: list[dict]) -> dict:
+        r = copy.deepcopy(run)
+        f = r["faults"][0]
+        f.update(stopped_block=300, started_block=360)
+        f["dropped"], f["cohort"] = record.cohort(cands, {}, 300, 360, f["started_chain_round"])
+        f["candidates"], f["by_state"] = len(cands), record.by_state(f["cohort"])
+        record.check_fault(f)
+        return record.reconcile(s, r, acts + extra, rounds)
+    lost = ticket("01", 1)
+    got = outcome([job(1)], [lost])
+    expect("a lost cohort ticket, booked and never settled", got["code"], record.RECONCILED)
+    got = outcome([job(1), job(4)], [lost])
+    expect("a lost ticket and one booked after the restart", (got["code"], "of which 250000 is its lost" in got["detail"]),
+           (record.BOOKED_UNSETTLED, True))
+    got = outcome([job(1), job(2)], [lost, ticket("02", 2)])
+    expect("a lost ticket and an unresolved one", got["code"], record.BOOKED_UNSETTLED)
+    expect("the unresolved one's state", record.cohort([ticket("02", 2)], {}, 300, 360, first + 3)[1][0]["state"],
+           "unresolved")
+    found = record.holds_together(s, run, acts + [job(3)], rounds)
+    expect("a job sent to a down node does not hold together", bool(found and "down" in found), True)
+    expect("a job sent to a down node", record.reconcile(s, run, acts + [job(3)], rounds)["code"], record.INCOMPLETE)
+    moved = [dict(a, round=5) if a["act"] == "start" else a for a in acts]
+    expect("a fault line not the file's does not hold together", "fault lines" in (record.holds_together(s, run, moved, rounds) or ""),
+           True)
+    keeper = scenario.parse(FAULTED.replace('service = "orchestrator"\nnode = "atlas"\nfrom_round = 3\nback_round = 4',
+                                            'service = "keeper"\nfrom_round = 2\nlate_blocks = 10'))
+    for length, want in ((59, True), (60, False)):
+        r = {"faults": [{"service": "keeper", "from_round": 2, "stopped_chain_round": first + 1, "stopped_block": 80,
+                         "started_block": 120, "length_blocks": length, "late_blocks": length - 50}]}
+        expect(f"a live keeper round of {length} blocks, late_blocks 10, did not happen as written",
+               bool(record.fault_happened(keeper, r)), want)
+
+
+def live_shaped(folder: Path, into: Path, back: int | None = None) -> Path:
+    """A fast record made to look as a live one would: its atlas fault with
+    stop and start blocks and a cohort (one ticket settled while down, two
+    late, one of them sent again by the run's own account). With `back`, the
+    fault's back round, in the file and the record, is that one."""
+    out = into / f"live-{len(list(into.iterdir()))}"
+    shutil.copytree(folder, out)
+    run = json.loads((out / "run.json").read_text())
+    run["way"] = "live"
+    f = run["faults"][0]
+    cands = [{"app": a, "sig": s_, "face_micro_usdc": 250000, "created_chain_round": f["stopped_chain_round"] - 1}
+             for a, s_ in (("studio", "0a"), ("clipper", "0b"), ("studio", "0c"))]
+    settled = {"0a": {"block": 305, "by": "node"}, "0b": {"block": 370, "by": "node"}, "0c": {"block": 371, "by": "run"}}
+    f.update(stopped_block=300, started_block=360)
+    f["dropped"], f["cohort"] = record.cohort(cands, settled, 300, 360, f["started_chain_round"])
+    f["candidates"], f["by_state"] = len(cands), record.by_state(f["cohort"])
+    if back is not None:
+        text = (out / "scenario.toml").read_text().replace(f"back_round = {f['back_round']}", f"back_round = {back}")
+        (out / "scenario.toml").write_text(text)
+        acts = record.read_lines(out / "acts.jsonl")
+        for a in acts:
+            if a["act"] in record.FAULT_ACTS:
+                a["back_round"] = back
+                if a["act"] == "start":
+                    a["round"] = back
+        (out / "acts.jsonl").write_text("".join(json.dumps(a, separators=(",", ":")) + "\n" for a in acts))
+        f["started_chain_round"] += back - f["back_round"]
+        f["back_round"] = back
+    (out / "run.json").write_text(json.dumps(run, indent=1) + "\n")
+    return out
+
+
+def check_fault_compare(_: scenario.Scenario) -> None:
+    """compare on a live-shaped record against the fast run of the fault
+    example: the cohort's rows printed with their difference, exit 0; with
+    the fault's back round changed, the exact projections differ, exit 2.
+    The report page gives the cohort by state and does not credit the
+    restarted node with a ticket the run sent again."""
+    folder = cli_fast(FORMATS / "market-calendar-faults.toml")
+    if folder is None:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        live = live_shaped(folder, Path(tmp))
+        out = subprocess.run([str(HERE / "compare"), str(live), str(folder)], capture_output=True, text=True)
+        expect("compare of a live-shaped record and the fast run exits", (out.returncode, out.stderr), (0, ""))
+        for row in ("| atlas down, rounds 5 to 6 | settled_late, tickets | 2 | 0 | 2 |",
+                    "| atlas down, rounds 5 to 6 | settled_down, micro-USDC | 250,000 | 0 | 250,000 |",
+                    "| atlas down, rounds 5 to 6 | sent again by the run | 1 | 0 | 1 |",
+                    "| atlas down, rounds 5 to 6 | stopped at block | 300 | — | — |"):
+            expect(f"compare prints {row}", row in out.stdout, True)
+        changed = live_shaped(folder, Path(tmp), back=6)
+        out = subprocess.run([str(HERE / "compare"), str(changed), str(folder)], capture_output=True, text=True)
+        expect("compare with the fault's back round changed exits", (out.returncode, out.stderr), (2, ""))
+        expect("compare names the fault line that differs", "'start'" in out.stdout and "exact projection: it differs" in out.stdout,
+               True)
+        page = report.render(report.figures_of(live))
+        text = re.sub(r"<[^>]+>", " ", page)
+        for said in ("atlas was down in rounds 5 to 6 and back in round 7: stopped at block 300 and started again after"
+                     " block 360.",
+                     "the 10 job(s) of its capabilities in those rounds went elsewhere: 10 to borealis (3.00 USDC booked)",
+                     "held 3 unredeemed ticket(s): 1 settled while down (0.25 USDC), 2 settled late (0.50 USDC),"
+                     " 0 lost (0.00 USDC), 0 unresolved (0.00 USDC).",
+                     "1 of the settled ones were sent again by the run's own account"):
+            expect(f"the page says: {said[:60]}...", html.unescape(said) in html.unescape(text), True)
+        expect("the share chart shades atlas's down rounds", page.count("<title>atlas down</title>") >= 3, True)
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -2177,7 +2467,11 @@ def main() -> int:
                        ("two-apps.toml buys once after the drain", check_after_drain),
                        ("the market on a chain", check_live_market),
                        ("what is held just after a buy", check_held_at_buy),
-                       ("orchestrators that act", check_operators)):
+                       ("orchestrators that act", check_operators),
+                       ("faults: the example and the fast way", check_fault_format),
+                       ("faults: the stop's moment and the cohort", check_stop_moment),
+                       ("faults: what a fault excuses", check_fault_reconcile),
+                       ("faults: compare and the page", check_fault_compare)):
         before = len(FAILURES)
         print(f"{name}")
         try:

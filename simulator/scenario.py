@@ -194,6 +194,23 @@ class Announcement:
 
 
 @dataclass(frozen=True)
+class Fault:
+    """A service down for a while: an orchestrator's node stopped at step 1
+    of `from_round` and started again at step 1 of `back_round`; or the
+    keeper stopped once `from_round` has started and started again once
+    that round has lasted 50 + `late_blocks` blocks."""
+    service: str  # "orchestrator" or "keeper"
+    from_round: int
+    node: str | None = None
+    back_round: int | None = None
+    late_blocks: int | None = None
+
+    def down(self, round_: int) -> bool:
+        """The node is down in the file's round."""
+        return self.service == NODE_SERVICE and self.from_round <= round_ < self.back_round
+
+
+@dataclass(frozen=True)
 class Scenario:
     name: str
     seed: int
@@ -207,6 +224,15 @@ class Scenario:
     hold_ms: dict[str, int] = field(default_factory=dict)  # capability: how long its runner holds a job, when named
     traders: tuple[Trader, ...] = ()
     announcements: tuple[Announcement, ...] = ()  # in the order they are sent
+    faults: tuple[Fault, ...] = ()  # in the file's order
+
+    def down(self, node: str, round_: int) -> bool:
+        """The node is stopped by a fault in the file's round."""
+        return any(f.node == node and f.down(round_) for f in self.faults)
+
+    def faults_at(self, round_: int) -> list[Fault]:
+        """The faults that begin or end at the file's round, in the file's order."""
+        return [f for f in self.faults if round_ in (f.from_round, f.back_round)]
 
     def in_force(self, round_: int) -> dict[str, int]:
         """The values other than the rulebook's in force in the file's round:
@@ -252,7 +278,7 @@ def draw(seed: int, name: str, round_: int, purpose: str) -> int:
 
 TOP = {"name": str, "seed": int, "rounds": int, "capabilities": dict,
        "orchestrators": list, "apps": list, "delegators": list, "deployment": dict,
-       "buyback": dict, "traders": list, "announcements": list}
+       "buyback": dict, "traders": list, "announcements": list, "faults": list}
 TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
 CAPABILITY = {"runner": str, "hold_ms": int}
 # An orchestrator's or app's `count` is read by members(), before its entry.
@@ -276,6 +302,13 @@ TRADER_STRATEGIES = ("path",)
 TRADES = {("usdc_in_micro_usdc",): "swap", ("lpt_in",): "swap", ("add_usdc_micro_usdc", "add_lpt"): "mint"}
 TRADE = {"round": int, "usdc_in_micro_usdc": int, "lpt_in": int, "add_usdc_micro_usdc": int, "add_lpt": int}
 ANNOUNCEMENT = {"round": int, "values": dict}
+# [[faults]]: each service's keys, beside `service`, each required with it and
+# refused on another service, as a strategy's options are.
+NODE_SERVICE, KEEPER_SERVICE = "orchestrator", "keeper"
+FAULT_KEYS = {NODE_SERVICE: ("node", "from_round", "back_round"), KEEPER_SERVICE: ("from_round", "late_blocks")}
+FAULT = {"service": str, "node": str, "from_round": int, "back_round": int, "late_blocks": int}
+ROUND_BLOCKS = 50  # a round's length in blocks (R-18): a stopped keeper's round lasts this and its late blocks
+MOST_LATE_BLOCKS = 500
 NOTICE_ROUNDS = 7  # a change announced in round r counts from r + 7 (R-25)
 # R-25's group numbers, by the names lp2-params spells them.
 GROUP_NUMBERS = {"fee": 1, "emission": 2, "reward-delay": 4, "set-size": 5, "unbonding": 7}
@@ -441,7 +474,48 @@ def parse(text: str) -> Scenario:
     changed = deployment(top.get("deployment", {}))
     return Scenario(top["name"], top["seed"], top["rounds"], capabilities,
                     tuple(orchestrators), tuple(apps), tuple(delegators), changed, pool, hold_ms, tuple(traders),
-                    calendar(table_list(top, "announcements"), changed, top["rounds"]))
+                    calendar(table_list(top, "announcements"), changed, top["rounds"]),
+                    faults(table_list(top, "faults"), nodes, top["rounds"]))
+
+
+def faults(raw: list[dict], nodes: list[str], rounds: int) -> tuple[Fault, ...]:
+    """[[faults]]: each a `service` with its own keys. An orchestrator's node
+    is down from `from_round` to before `back_round`, 1 <= from < back <=
+    rounds; the keeper is stopped in `from_round` (1 to rounds) for
+    `late_blocks` (1 to 500) blocks past the round's 50. Two faults of one
+    node may not overlap, nor two of the keeper."""
+    out: list[Fault] = []
+    for item in raw:
+        where = f"the fault of {item.get('node') or item.get('service')}" if isinstance(item.get("service"), str) else "a fault"
+        if "service" not in item:
+            raise ScenarioError(SCENARIO_UNREADABLE, where, "service is missing")
+        entry(item, FAULT, where, required=("service",))
+        service = item["service"]
+        known(service, FAULT_KEYS, where, "faulted service")
+        takes = FAULT_KEYS[service]
+        for key in item:
+            if key != "service" and key not in takes:
+                raise ScenarioError(UNKNOWN_FIELD, where, f"{key} is not a key of a fault of the {service}")
+        for key in takes:
+            if key not in item:
+                raise ScenarioError(SCENARIO_UNREADABLE, where, f"a fault of the {service} needs {key}")
+        if service == NODE_SERVICE:
+            known(item["node"], nodes, where, "node")
+            if not 1 <= item["from_round"] < item["back_round"] <= rounds:
+                raise ScenarioError(SCENARIO_UNREADABLE, where, f"from_round < back_round, both from 1 to {rounds}")
+            f = Fault(service, item["from_round"], node=item["node"], back_round=item["back_round"])
+            if any(g.node == f.node and g.from_round < f.back_round and f.from_round < g.back_round for g in out):
+                raise ScenarioError(SCENARIO_UNREADABLE, where, f"two faults of {f.node} overlap")
+        else:
+            if not 1 <= item["from_round"] <= rounds:
+                raise ScenarioError(SCENARIO_UNREADABLE, where, f"from_round is 1 to {rounds}")
+            if not 1 <= item["late_blocks"] <= MOST_LATE_BLOCKS:
+                raise ScenarioError(SCENARIO_UNREADABLE, where, f"late_blocks is 1 to {MOST_LATE_BLOCKS}")
+            f = Fault(service, item["from_round"], late_blocks=item["late_blocks"])
+            if any(g.service == KEEPER_SERVICE and g.from_round == f.from_round for g in out):
+                raise ScenarioError(SCENARIO_UNREADABLE, where, "two faults of the keeper overlap")
+        out.append(f)
+    return tuple(out)
 
 
 def path(raw: list, name: str, rounds: int) -> tuple[Trade, ...]:

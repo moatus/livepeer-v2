@@ -35,6 +35,14 @@ each refused buy's reason in plain words. Each change announced in
 [[announcements]] is a mark at the round it counts from on the share and
 reward charts, with a sentence.
 
+Each fault of [[faults]] is shaded rounds on the share and reward charts,
+with sentences: a down node's fees before and during the fault, where its
+jobs went and what they would have paid it at its own price, its cohort
+(the tickets it held at the stop: settled while down, settled late, lost or
+unresolved, with amounts, and those the run's own account sent again), and
+what the stake cap left in those rounds; a stopped keeper's round length in
+blocks against 50. A fast run says why it cannot show a stopped keeper.
+
 A fast run's page speaks of the fast model and its rounds, never of a
 chain; text the record carries for a live run is put in those words.
 
@@ -235,7 +243,7 @@ def figures_of(folder: Path) -> dict:
            "first_chain_round": run.get("first_chain_round"), "outcome": run.get("outcome"),
            "reconciled_again": None, "refused": refused, "lacks": lacks(rounds, run) if refused else [],
            "nodes": [], "per_round": [], "run": None, "unsettled": [], "never_minted": None,
-           "buyback": None, "market": None, "changes": [], "delegators": None, "delegators_why": None,
+           "buyback": None, "market": None, "changes": [], "faults": [], "delegators": None, "delegators_why": None,
            "delegators_usdc": None, "mint_differs": [], "stand_ins": run.get("stand_ins", []),
            "warnings": run.get("warnings", []), "offers": None,
            "validators": None}
@@ -307,6 +315,7 @@ def figures_of(folder: Path) -> dict:
     out["buyback"] = buyback(s, run, acts, rounds, total["network"])
     out["market"] = market(s, run, acts, rounds, per, total["network"])
     out["changes"] = changes(s, run, rounds)
+    out["faults"] = faults(s, run, acts, rounds, per)
     if refused is None and s is not None:
         out["unsettled"] = [{"app": app, "node": node, "micro_usdc": v}
                             for (app, node), v in sorted(record.balance(acts, rounds).items()) if v > 0]
@@ -573,6 +582,99 @@ def changes(s, run: dict, rounds: list[dict]) -> list[dict]:
     return out
 
 
+def faults(s, run: dict, acts: list[dict], rounds: list[dict], per: list[dict]) -> list[dict]:
+    """What each fault cost, from the record: for a down node, its fees in
+    the rounds before and during it, where the jobs of its down rounds went
+    and what they would have paid it at its own price, the capped LPT of
+    those rounds, and its cohort by state; for a stopped keeper, its round's
+    length in blocks."""
+    if s is None or not s.faults or not run.get("faults"):
+        return []
+    out = []
+    for f, got in zip(s.faults, run["faults"]):
+        x = {"service": f.service, "from_round": f.from_round, "stopped_block": got["stopped_block"],
+             "started_block": got["started_block"]}
+        if f.service == scenario.KEEPER_SERVICE:
+            x.update(length_blocks=got["length_blocks"], late_blocks=got["late_blocks"], round_blocks=scenario.ROUND_BLOCKS)
+            out.append(x)
+            continue
+        down = range(f.from_round, f.back_round)
+        node = next(o for o in s.orchestrators if o.name == f.node)
+        price = {o.capability: o.price_micro_usdc for o in node.offers}
+        went: dict[str, dict] = {}
+        own = 0
+        for a in acts:
+            if a["act"] == "job" and a["round"] in down and a["capability"] in price:
+                to = a["to"] or "no node"
+                mine = went.setdefault(to, {"jobs": 0, "booked_micro_usdc": 0})
+                mine["jobs"] += 1
+                mine["booked_micro_usdc"] += a["booked_micro_usdc"]
+                own += price[a["capability"]]
+        before = [r for r in per if r["round"] < f.from_round]
+        cohort = {k: {"tickets": sum(1 for c in got["cohort"] if c["state"] == k),
+                      "micro_usdc": sum(got["by_state"].get(k, {}).values())} for k in record.STATES}
+        x.update(node=f.node, back_round=f.back_round, fees_before=sum(r["nodes"][f.node]["fees"] for r in before),
+                 rounds_before=len(before), fees_during=sum(r["nodes"][f.node]["fees"] for r in per if r["round"] in down),
+                 went=dict(sorted(went.items())), own_price_micro_usdc=own,
+                 capped_wei=str(sum(int(r["capped_wei"]) for r in per if r["round"] in down)),
+                 candidates=got["candidates"], dropped=len(got["dropped"]), cohort=cohort,
+                 resent=sum(1 for c in got["cohort"] if c["settled_by"] == "run"))
+        out.append(x)
+    return out
+
+
+def fault_said(x: dict, fast: bool) -> str:
+    """A fault and what it cost, in sentences."""
+    if x["service"] == scenario.KEEPER_SERVICE:
+        if fast:
+            return (f"The keeper is stopped in round {x['from_round']}, which the fast model cannot show: it has no"
+                    " blocks, and every rule counts rounds started (R-18), so a late round changes no figure.")
+        return (f"The keeper was stopped in round {x['from_round']}, at block {x['stopped_block']}, and started again"
+                f" at block {x['started_block']}: the round lasted {x['length_blocks']} blocks against"
+                f" {x['round_blocks']}, {x['late_blocks']} late. No rule counts blocks within a round (R-18), so no"
+                " round's figure moves by it.")
+    rounds = (f"round {x['from_round']}" if x["back_round"] == x["from_round"] + 1 else
+              f"rounds {x['from_round']} to {x['back_round'] - 1}")
+    said = [f"{x['node']} was down in {rounds} and back in round {x['back_round']}" + (
+        "." if fast else f": stopped at block {x['stopped_block']} and started again after block {x['started_block']}.")]
+    said.append(f"Before it, {x['node']} settled {usdc(x['fees_before'])} USDC in {x['rounds_before']} round(s); in its"
+                f" down rounds, {usdc(x['fees_during'])} USDC.")
+    went = [f"{v['jobs']} to {n} ({usdc(v['booked_micro_usdc'])} USDC booked)" if n != "no node" else
+            f"{v['jobs']} found no node offering it" for n, v in x["went"].items()]
+    if went:
+        jobs = sum(v["jobs"] for v in x["went"].values())
+        said.append(f"Its offers were in no view, so the {jobs} job(s) of its capabilities in those rounds went elsewhere:"
+                    f" {', '.join(went)}. At its own price they would have paid it {usdc(x['own_price_micro_usdc'])} USDC.")
+    said.append(f"The stake cap left {lpt(x['capped_wei'])} LPT of those rounds' reward unpaid.")
+    if fast:
+        said.append("The fast model settles every job in the round it was sent, so the node held no ticket when it stopped.")
+    else:
+        c = x["cohort"]
+        parts = [f"{c[k]['tickets']} {k.replace('_', ' ').replace('settled down', 'settled while down')}"
+                 f" ({usdc(c[k]['micro_usdc'])} USDC)" for k in record.STATES]
+        said.append(f"When it stopped its database held {x['candidates']} unredeemed ticket(s)"
+                    + (f", {x['dropped']} of them already settled and left out" if x["dropped"] else "")
+                    + f": {', '.join(parts)}."
+                    + (f" {x['resent']} of the settled ones were sent again by the run's own account after the node's"
+                       " redemption ran out of gas, so they are not the restarted node's." if x["resent"] else ""))
+    return " ".join(said)
+
+
+def shade(per: list[dict], xs: list[float], bw: float, top: float, bottom: float, faults: list[dict]) -> str:
+    """Each fault's rounds shaded behind a chart, labelled."""
+    out = []
+    for x in faults:
+        rounds = range(x["from_round"], x.get("back_round") or x["from_round"] + 1)
+        idx = [i for i, row in enumerate(per) if row["round"] in rounds]
+        if idx:
+            label = f"{x['node']} down" if x["service"] == scenario.NODE_SERVICE else "keeper stopped"
+            x0 = xs[idx[0]] - bw / 2
+            out.append(f'<rect x="{x0:.1f}" y="{top}" width="{bw * len(idx):.1f}" height="{bottom - top:.1f}"'
+                       f' fill="{FAULT}" fill-opacity="0.35"><title>{E(label)}</title></rect>'
+                       f'<text x="{x0 + 3:.1f}" y="{bottom - 4:.1f}">{E(label)}</text>')
+    return "".join(out)
+
+
 def change_said(x: dict) -> str:
     """A change in a sentence, as the page gives it under the charts."""
     head = f"announced in round {x['announced_round']}, in force from round {x['counts_from_round']}: "
@@ -724,6 +826,7 @@ STAKE, FEE, REWARD, MINTED, UNMINTED, CAPPED = "#2a78d6", "#eb6834", "#c9c7bf", 
 DISPUTED = "#f2a7a6"  # a claimed entitlement whose mint the calculator does not agree with
 DISPUTED_LABEL = "disputed: not checked"
 SPOT, TWAP, BURNED, MARK = "#2a78d6", "#eb6834", "#e34948", "#7a5af5"
+FAULT = "#c9c6bd"  # a fault's rounds, shaded
 
 
 def line_chart(rows: list[dict], series: list[tuple[str, str, str]], label: str, unit, said) -> str:
@@ -773,7 +876,7 @@ def marks(per: list[dict], xs: list[float], top: float, bottom: float, changes: 
     return "".join(out)
 
 
-def share_chart(node: str, per: list[dict], changes: list[dict] | None = None) -> str:
+def share_chart(node: str, per: list[dict], changes: list[dict] | None = None, faults: list[dict] | None = None) -> str:
     """A node's stake share and fee share by round on one 0 to 100% axis,
     the reward share, the smaller of the two, shaded beneath."""
     w, h, left, top, bottom = 520, 220, 40, 10, 30
@@ -793,6 +896,7 @@ def share_chart(node: str, per: list[dict], changes: list[dict] | None = None) -
             parts.append(f'<text x="{xs[i]:.1f}" y="{h - 12}" text-anchor="middle">{r["round"]}</text>')
     parts.append(f'<text x="{(w + left) / 2:.0f}" y="{h - 1}" text-anchor="middle">round</text>')
     bw = (w - left - 10) / n
+    parts.append(shade(per, xs, bw, top, y(0), faults or []))
     for i, r in enumerate(per):
         x = r["nodes"][node]
         if x["reward_share"] is not None and x["reward_share"] > 0:
@@ -825,7 +929,7 @@ def share_chart(node: str, per: list[dict], changes: list[dict] | None = None) -
     return "".join(parts)
 
 
-def reward_chart(per: list[dict], changes: list[dict] | None = None) -> str:
+def reward_chart(per: list[dict], changes: list[dict] | None = None, faults: list[dict] | None = None) -> str:
     """Each round's node emission as the calculator divides it: minted by
     claims, eligible and not minted, and capped by the stake rule."""
     w, h, left, top, bottom = 1040, 240, 70, 10, 30
@@ -864,6 +968,7 @@ def reward_chart(per: list[dict], changes: list[dict] | None = None) -> str:
                          " shown as minted</title></rect>")
         if i % step == 0 or i == n - 1:
             parts.append(f'<text x="{x0 + width / 2:.1f}" y="{h - 12}" text-anchor="middle">{r["round"]}</text>')
+    parts.append(shade(per, [left + i * bw + bw / 2 for i in range(n)], bw, top, y(0), faults or []))
     parts.append(marks(per, [left + i * bw + bw / 2 for i in range(n)], top, y(0), changes or []))
     parts.append(f'<text x="{(w + left) / 2:.0f}" y="{h - 1}" text-anchor="middle">round (earning)</text>')
     parts.append(f'<text x="12" y="{h / 2:.0f}" transform="rotate(-90 12 {h / 2:.0f})" text-anchor="middle">LPT</text>')
@@ -1198,7 +1303,7 @@ def render(f: dict) -> str:
     body.append(f'<p class="legend"><span><i class="sw" style="background:{STAKE}"></i>stake share</span>'
                 f'<span><i class="sw" style="background:{FEE}"></i>fee share</span>'
                 f'<span><i class="sw" style="background:{REWARD};height:10px"></i>reward share, the smaller</span></p>')
-    body.append('<div class="charts">' + "".join(f"<div><h3>{E(n)}</h3>{share_chart(n, per, f['changes'])}</div>" for n in nodes)
+    body.append('<div class="charts">' + "".join(f"<div><h3>{E(n)}</h3>{share_chart(n, per, f['changes'], f['faults'])}</div>" for n in nodes)
                 + "</div>")
     body.append("<h2>Reward: eligible, minted and capped</h2>")
     body.append('<p class="note">Each bar is one round\'s reward for the nodes, as the calculator divides it: minted by'
@@ -1209,7 +1314,7 @@ def render(f: dict) -> str:
                 + (f'<span><i class="sw" style="background:{DISPUTED};height:10px"></i>{DISPUTED_LABEL}: claimed, its mint'
                    " not the calculator's</span>" if f["mint_differs"] else "")
                 + f'<span><i class="sw" style="background:{CAPPED};height:10px"></i>capped</span></p>')
-    body.append(reward_chart(per, f["changes"]))
+    body.append(reward_chart(per, f["changes"], f["faults"]))
     nm = f["never_minted"]
     if not nm["final_rounds"]:
         final = "so no round's amount is final yet"
@@ -1232,6 +1337,10 @@ def render(f: dict) -> str:
         body.append('<p class="note">A change is a mark at the round it counts from on the share and reward charts above.'
                     " The announcement waits R-25's seven rounds of notice; each round's figures are the calculator's under"
                     " the values in force in that round.</p>")
+    if f["faults"]:
+        body.append("<h2>Faults</h2>")
+        body.append("<p>" + "</p><p>".join(E(fault_said(x, fast)) for x in f["faults"]) + "</p>")
+        body.append('<p class="note">A fault\'s rounds are shaded on the share and reward charts above.</p>')
     if f["market"]:
         body.append(market_section(f))
     if f["validators"]:

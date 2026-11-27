@@ -51,6 +51,13 @@ drain: the calculator's `buyback` case for every ticket the record settled,
 then the file's seed of the pool, a poke and, one TWAP interval later, the
 buy, all in the round after the last. What the case bought or refused, and
 what the network held before and after, is run.json's `buyback`.
+A fault of [[faults]] changes no ledger step. A down node's offers are in
+no view in its down rounds, so every route chooses among the other nodes,
+and its operator decides nothing; since every job here settles in the round
+it was sent, a stopped node holds no ticket and its cohort is empty. A
+stopped keeper cannot be shown: there are no blocks, and every rule counts
+rounds started (R-18), so a late round changes no figure; its fault is
+recorded with its length in blocks null.
 A job its app's funds pay only in part books its whole price and keeps
 what the calculator paid of it; the rest stays carried. A live signer
 refuses such a job instead.
@@ -77,6 +84,8 @@ STAND_INS = ("Every ticket wins",
              "An earmark of one ticket face for each node, beside the budget",
              "cost_micro_usdc, the file's assumed cost of a job",
              "A job its app's funds pay only in part books its whole price")
+KEEPER_STAND_IN = ("A stopped keeper is not shown: without blocks a late round changes no figure, since every rule"
+                   " counts rounds started (R-18) ([[faults]])")
 TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
 # Acts on stake the fast world carries, as the calculator's ledger steps.
 CARRIED = ("transfer", "claim", "withdraw-parts", *VALIDATOR_ACTS)
@@ -220,7 +229,8 @@ class FastWorld:
 
     def run_record(self) -> dict:
         """What run.json records of the fast world's start."""
-        return {"first_chain_round": self.first, "stand_ins": list(STAND_INS) + record.stand_ins(self.s),
+        keeper = [KEEPER_STAND_IN] if any(f.service == scenario.KEEPER_SERVICE for f in self.s.faults) else []
+        return {"first_chain_round": self.first, "stand_ins": list(STAND_INS) + record.stand_ins(self.s) + keeper,
                 "changed_parameters": (record.changed_parameters(self.s, self.counts_from) if self.counts_from else [])
                 + record.calendar_parameters(self.s, self.first)}
 
@@ -298,7 +308,9 @@ class FastWorld:
                 later = r + scenario.MOST_ROUNDS + 1
                 due = {o.name: int(probe.apply({"step": "probe", "round": str(later), "action": "observe_stake",
                                                 "node": o.name})["stake_wei"]) for o in s.orchestrators}
-        return {o.name: NodeView({c: OfferView(p, k) for c, (p, k) in self.offers[o.name].items()},
+        down = {o.name for o in s.orchestrators if s.down(o.name, r - self.first + 1)}
+        return {o.name: NodeView({} if o.name in down else
+                                 {c: OfferView(p, k) for c, (p, k) in self.offers[o.name].items()},
                                  (self.fees_by_round[o.name] or [0])[-1], self.stake[o.name], due[o.name],
                                  tuple(self.fees_by_round[o.name]), claimable[o.name], tuple(self.claimed[o.name]),
                                  *self.terms[o.name], jobs_sent_by_round=self.tally.of(o.name)[0],
@@ -437,6 +449,29 @@ class FastWorld:
         line = record.announce_line(a, "refused" if got else "succeeded", got and got.get("code"))
         self.announced.append(line)
         return {"outcome": line["outcome"], "code": line.get("code")}
+
+    # --- faults ------------------------------------------------------------------
+
+    def fault(self, r: int, f: scenario.Fault, act: str) -> None:
+        """Step 1: a fault begins or ends. It changes no ledger step; a down
+        node's offers leave the views (read_public)."""
+        self.begin()
+
+    def fault_record(self) -> list[dict]:
+        """run.json's faults: each node's chain rounds, with no blocks and an
+        empty cohort; each keeper fault with no blocks and no length."""
+        out = []
+        for f in self.s.faults:
+            if f.service == scenario.NODE_SERVICE:
+                out.append({"service": f.service, "node": f.node, "from_round": f.from_round, "back_round": f.back_round,
+                            "stopped_chain_round": self.first + f.from_round - 1,
+                            "started_chain_round": self.first + f.back_round - 1, "stopped_block": None,
+                            "started_block": None, "candidates": 0, "dropped": [], "cohort": [], "by_state": {}})
+            else:
+                out.append({"service": f.service, "from_round": f.from_round,
+                            "stopped_chain_round": self.first + f.from_round - 1, "stopped_block": None,
+                            "started_block": None, "length_blocks": None, "late_blocks": None})
+        return out
 
     # --- the market step, with buys on schedule ---------------------------------------
 

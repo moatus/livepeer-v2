@@ -1,0 +1,67 @@
+# Two apps send every job to the cheaper of two nodes for twelve rounds while
+# the deployed Buyback buys every round from a test pool a trader moves: it
+# buys LPT in round 3, adds depth in round 6 and sells LPT in round 9. The
+# node cut, announced in round 2, rises from 50% to 70% from round 9. Atlas
+# is down in rounds 5 and 6 and back in round 7: in those rounds its offers
+# are in no view, so every job goes to borealis at its higher price, and the
+# tickets atlas held when it stopped each end settled while it was down,
+# settled late, lost or unresolved. The runner holds each job 6 s, so a
+# round's five jobs, one after another, run for about 30 s of its 50 blocks
+# and the last tickets of round 4 are likely still unredeemed when atlas
+# stops (a node redeems a ticket no sooner than 40 blocks after it).
+name = "market-calendar-faults"
+seed = 7
+rounds = 12
+
+[capabilities]
+caption = { runner = "hello-world", hold_ms = 6000 }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 20000000
+route = "lowest_price"
+demand = { caption = 3 }
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 20000000
+route = "lowest_price"
+demand = { caption = 2 }
+
+[buyback]
+pool_usdc_micro_usdc = 1000000000
+pool_lpt = 200
+buys = "on_schedule"
+
+[[traders]]
+name = "trader"
+strategy = "path"
+trades = [
+  { round = 3, usdc_in_micro_usdc = 30000000 },
+  { round = 6, add_usdc_micro_usdc = 500000000, add_lpt = 100 },
+  { round = 9, lpt_in = 12 },
+]
+
+[[announcements]]
+round = 2
+values = { node_cut_millionths = 700000 }
+
+[[faults]]
+service = "orchestrator"
+node = "atlas"
+from_round = 5
+back_round = 7

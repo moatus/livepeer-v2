@@ -33,6 +33,7 @@ never renamed.
 | `live-market/` | A live run of `market-calendar.toml`, as its run folder: a buy or a refusal in every round and one after, the trader's trades, tickets settled before and after a buy, and the node cut's change in force from round 8, read from the chain |
 | `operators.toml` | A scenario file whose orchestrators act: a later entry, `may_offer`, a switch cost, and every orchestrator strategy that acts, with demand moving from caption to dub at round 2 |
 | `operator-acts.jsonl` | Lines of `acts.jsonl` for every act of an orchestrator on its entry, terms and offers: `operators.toml`'s own, the fast way, then each refusal |
+| `market-calendar-faults.toml` | `market-calendar.toml`'s market and a node cut announced in round 2 that counts from round 9, with two nodes, and atlas down in rounds 5 and 6 and back in round 7 |
 | `live-buyback/` | A live run of `../two-apps.toml` with `[buyback]` added, as its run folder: after the drain, the test pool seeded at the file's price and one buy that burned what it bought, read from the chain |
 
 Whole numbers only: micro-USDC, whole LPT, millionths; wei as decimal
@@ -241,7 +242,62 @@ round and the notice is real. A refused announcement stops the run
 are the calculator's under the values in force in that round: group 1 for
 the round a fee is redeemed in, group 2 for the earning round.
 
-**The round's steps**, in both ways: (1) none yet; (2) the views; (3) the
+**Faults.** `[[faults]]` entries each name a `service` and that service's
+own keys, refused as a strategy's options are (another service's key
+`UNKNOWN_FIELD`, a missing one or no `service` `SCENARIO_UNREADABLE`, a
+service or node the file or the simulator does not have `UNKNOWN_NAME`):
+
+- `service = "orchestrator"`, with `node`, `from_round` and `back_round`,
+  `1 <= from_round < back_round <= rounds`. The node is down in rounds
+  `from_round` to `back_round - 1`: its process is stopped at step 1 of
+  `from_round` and started again at step 1 of `back_round`.
+- `service = "keeper"`, with `from_round` (1 to `rounds`) and `late_blocks`
+  (1 to 500): `lp2-keeper` is stopped once `from_round` has started, and
+  started again once that round has lasted 50 + `late_blocks` blocks.
+
+A value out of its range, two faults of one node whose down rounds overlap,
+or two keeper faults in one round are `SCENARIO_UNREADABLE`; faults of
+different nodes may run at once. A down node's offers are in no view in its
+down rounds, so every route chooses among the other nodes with its ordinary
+choice, or records `no_offering`; no job is sent to it, and its operator
+decides nothing. That is the smallest honest choice: an app learns of the
+fault from discovery with no lag, where a real app may first fail a job, and
+`run.json` lists that among the stand-ins.
+
+Live, a node is killed as the demo's restart kills it (SIGKILL; no pending
+transaction is dropped), and its **stop block** is the chain's block read
+once the process is gone, so no transaction it sent is mined after that
+block unless it was sent before. Its redeemer database (`winning_tickets`)
+is copied beside the run's logs and read from the copy: the rows with
+`redeemed_at` null, each with its payer, face, creation round and signature,
+are the candidates. The run waits until discovery no longer lists the node.
+At `back_round` it starts the node again with the same keys, ports, data
+directory and runner file, after reading the **start block**, and waits
+until discovery and each app's Builder Core list it again. A wait that
+reaches the end of its chain round stops the run `INCOMPLETE`, naming the
+fault. A candidate with a `FeeSettled` at or before the stop block (matched
+by the signature in the redemption's input) is dropped: the node marks a
+ticket redeemed only once it has processed the confirmation. The rest is the
+fault's **cohort**, each ticket ending in one of four states:
+`settled_down`, a `FeeSettled` after the stop block and at or before the
+start block; `settled_late`, one after it; `lost`, none through the drain,
+its creation round + 2 before the restart's chain round, so it had expired
+(R-22) when the node came back; `unresolved`, none, though still valid at
+the restart. A ticket is in the first cohort it enters only (an expired
+ticket stays unredeemed in the node's database). A ticket the run's own
+account sent again after the node's redemption ran out of gas is marked
+`settled_by` `run`, not `node`. Without a chain every job settles in the
+round it was sent, so a cohort is empty; and a stopped keeper cannot be
+shown, since there are no blocks and every rule counts rounds started
+(R-18): its fault is recorded with no blocks and no length, and `run.json`
+lists that among the stand-ins.
+
+A fault's acts are lines of `acts.jsonl` at step 1:
+`{"round":r,"who":<node>,"act":"stop"|"start","service":"orchestrator","from_round":f,"back_round":b,"outcome":"succeeded"}`,
+and for the keeper `{"round":r,"who":"Keeper","act":"stop","service":"keeper","from_round":r,"late_blocks":n,"outcome":"succeeded"}`.
+At a round where one fault of a node ends and another begins, the starts come first.
+
+**The round's steps**, in both ways: (1) the faults that begin or end at this round; (2) the views; (3) the
 apps' jobs; (4) the orchestrators' and delegators' acts; (5) the
 authority's announcements; (6) the market step; (7) the round ends. A drain
 round runs steps 1 and 6 only.
@@ -662,7 +718,18 @@ tickets after it, each at the chain round it settled in, so the cut in force is 
 `announced_chain_round` added, and is not a stand-in; in a file with validators, after
 `buyback`, `voted`: live, every vote Scores took over the run, read from its `Voted` events and not from
 what the run logged, each as `chain_round`, `node`, `target` and `score`, as
-`{"chain_round":10,"node":"atlas","target":"fornax","score":333333}`; null without a chain; and `outcome`: its `code`, the round
+`{"chain_round":10,"node":"atlas","target":"fornax","score":333333}`; null without a chain; `faults`, with `[[faults]]` only
+(a record of a file without them has no key), one entry per fault in the file's order: a node's
+`service`, `node`, `from_round`, `back_round`, `stopped_chain_round`, `started_chain_round`,
+`stopped_block` and `started_block` (null without blocks), `candidates` (unredeemed at the stop),
+`dropped` (the candidates' signatures settled by the stop block), `cohort` (each ticket's `app`,
+`sig`, `face_micro_usdc`, `created_chain_round`, `state`, `settled_block` and `settled_by`, `node`
+or `run`, null when unsettled) and `by_state` (micro-USDC by state and app); the keeper's
+`service`, `from_round`, `stopped_chain_round`, `stopped_block`, `started_block`, and measured,
+`length_blocks` (to the next round's start) and `late_blocks` (that less 50), null without blocks.
+The reader refuses a cohort ticket whose state does not follow from its blocks and rounds, one
+settled at or before the stop, a ticket in two cohorts, fault lines that are not the file's, and a
+job sent to a node in its down rounds; and `outcome`: its `code`, the round
 it was found at (null for `RECONCILED`) and what it found.
 
 **Warnings.** `run.json`'s `warnings` is a list of `{code, name, detail}`,
@@ -687,9 +754,9 @@ this limit. A strategy that changes a price during a run is not covered.
 |---|---|
 | `RECONCILED` | None of the four below |
 | `SETTLED_OVER_BOOKED` | At a round's end, an app's settled to date on a node exceeds its booked to date |
-| `BOOKED_UNSETTLED` | When the drain ends, an app has booked more on a node than was settled |
+| `BOOKED_UNSETTLED` | When the drain ends, an app's booked less settled on a node is not the faces of its `lost` cohort tickets there: an `unresolved` cohort ticket, a ticket booked after the restart, or one outside every cohort, that did not settle. A fault's cost is a field, never another outcome |
 | `CALCULATOR_DIFFERS` | Live, in a file with validators, a chain round's votes that succeeded in `acts.jsonl` are not the votes `run.json`'s `voted` shows the chain took in it, one more or one fewer; a round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept` (read from the chain as the run ends: the record holds each ticket's gross, not the chain's split, so `run --reconcile` does not repeat this check, and says so); a claim minted other than the calculator's pay for its earning round's fees and stake at its `score` (its `eligible_wei` at 10^6); an opt-in or a vote refused, or not, other than the calculator's `validators` case for the record's opt-ins, votes and stakes, or with another code, or a round's `members`, a node's `score` or a claim's `score` not that case's, or a round's `validator_pay` not the calculator's for its members and their stakes, or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places |
-| `INCOMPLETE` | The run stopped early, a live record of a file with validators has no `voted`, a round line lacks the validator section its file records or holds one its file does not, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
+| `INCOMPLETE` | The run stopped early, a live record of a file with validators has no `voted`, a round line lacks the validator section its file records or holds one its file does not, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a fault did not happen as written (live: a node never stopped and started again, still listed after the wait, or a keeper round shorter than 50 + `late_blocks` blocks), a job was sent to a down node, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
 **The report.** A run leaves `report.html` in its folder (`../report.py`
 says what it shows); it adds no field to the record. A delegator's

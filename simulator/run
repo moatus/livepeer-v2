@@ -104,6 +104,7 @@ def frame(s: scenario.Scenario, way: str, started: time.struct_time, first_chain
             "explorer": {"block": 0, "chain_block": 0, "names": {}, "rounds": {}}, "warnings": record.warnings(s, way),
             "buyback": None,
             **({"voted": None} if any(o.validator for o in s.orchestrators) else {}),
+            **({"faults": None} if s.faults else {}),
             "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
 
 
@@ -126,12 +127,21 @@ def fast(path: Path, s: scenario.Scenario) -> int:
     say(f"  the record: {folder}")
     warn(run)
     rec.write_run()  # the warnings in run.json before round 1
+    for f in s.faults:
+        if f.service == scenario.NODE_SERVICE:
+            down = f"round {f.from_round}" if f.back_round == f.from_round + 1 else f"rounds {f.from_round} to {f.back_round - 1}"
+            say(f"  {f.node} down in {down}: its offers are in no view")
+        else:
+            say(f"  the keeper stopped in round {f.from_round} is not shown: without blocks a late round changes no"
+                " figure, since every rule counts rounds started (R-18)")
     began = time.monotonic()
     r = 1
     try:
         play.play(s, world, rec, say)
         r = 2
         run["buyback"] = world.buy_back(rec.rounds)
+        if s.faults:
+            run["faults"] = world.fault_record()
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
     except KeyboardInterrupt:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), "the run was stopped")
@@ -191,6 +201,10 @@ def live(path: Path, s: scenario.Scenario) -> int:
         play.play(s, world, rec, say)
         r = 2  # after the rounds, an early stop names the last round played
         run["buyback"] = world.buy_back()
+        if s.faults:
+            run["faults"] = world.fault_record()
+            for line in world.faults_said(run["faults"]):
+                say(line)
         totals = world.chain_totals()
         count = sum(n for n, _ in totals["by_payer_node"].values())
         say(f"  the chain shows {count} FeeSettled, {sum(v for _, v in totals['by_payer_node'].values()):,} micro-USDC:")

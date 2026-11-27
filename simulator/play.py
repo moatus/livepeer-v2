@@ -1,12 +1,15 @@
 """The round loop every way of running shares: the file's rounds, then the
 drain. A round's steps, in both ways:
 
-1. (none yet)
+1. the faults that begin or end at this round (the file's [[faults]]): a
+   node stopped or started, until discovery has dropped or listed it again,
+   or the keeper stopped for its late blocks;
 2. the views;
 3. every app decides from what it sees and the world does its jobs (the
    apps that send at once first, together);
 4. every orchestrator and delegator decides from the round's view and the
-   world does their acts on stake (strategies.py);
+   world does their acts on stake (strategies.py); the operator of a node
+   that is down decides nothing;
 5. the authority's announcements of the round (the file's [[announcements]]);
 6. the market step, with [buyback] buys = "on_schedule": the chain's clock
    moves one TWAP interval, each trader's trades of the round, then one buy,
@@ -42,6 +45,9 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
                 say(f"  round {r}: {o.name} entered: " + "; ".join(f"{a['act']} {a.get('capability', '')}".strip()
                                                                   + ("" if a["outcome"] == "succeeded" else f" refused {a['code']}")
                                                                   for a in rec.by_round[r] if a["who"] == o.name))
+        for f, act in record.fault_lines(s, r):
+            world.fault(r, f, act)
+            rec.act(record.fault_line(r, f, act))
         # The apps that send at once decide first, and all their jobs go
         # together; then each other app, in the file's order, one job after another.
         at_once = [a for a in s.apps if a.send == scenario.AT_ONCE]
@@ -60,7 +66,8 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         do(world, rec, r, {o.name: ([strategies.opt_in(o)] if r == strategies.opt_in_round(o) else [])
                            + strategies.validate(s, o, world.view(o.name), lambda purpose, n=o.name: s.draw(n, r, purpose))
                            for o in s.orchestrators if o.validator and o.enter_round <= r})
-        decided = {o.name: strategies.operate(o, operator_view(o, world, rec, r), lambda purpose, n=o.name: s.draw(n, r, purpose))
+        decided = {o.name: [] if s.down(o.name, r) else
+                   strategies.operate(o, operator_view(o, world, rec, r), lambda purpose, n=o.name: s.draw(n, r, purpose))
                    for o in s.orchestrators if o.enter_round <= r}
         decided.update({d.name: strategies.delegate(d, world.view(d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
                         for d in s.delegators})

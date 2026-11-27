@@ -22,14 +22,20 @@ held, refusals) and reconciles the total spent in micro-USDC: its
 difference between the runs is the difference in the network's receipts
 less the difference in what is held at the end, and the receipts'
 difference has two named parts, the network share of lost tickets (none
-without a fault) and the tickets settled across a node-cut change's first
+without a fault; each at the cut in force in its creation round) and the tickets settled across a node-cut change's first
 round at the other cut. A spend difference they leave is printed as a
 reconciliation error. The LPT burned is given apart, in wei, beside each
 run's spend and average price paid.
 
+With [[faults]] it adds each fault: a node's stop and start blocks and its
+cohort by state, in tickets and micro-USDC, and a keeper round's length and
+late blocks. These are live only, so they are printed with their
+difference and never fail.
+
 It also prints the exact projection: for every act line its file round,
 `who`, `act` and scheduled inputs (a trade's input; an announcement's
-group, values and counts_from_round; a job's capability, node and booking;
+group, values and counts_from_round; a fault's service and rounds, and
+its late blocks; a job's capability, node and booking;
 an act on stake's arguments, its rounds as file rounds), leaving out
 chain-round offsets and what an act received. For files whose decisions
 read no fees the projection is equal in both ways.
@@ -90,6 +96,8 @@ def projection(run: dict, acts: list[dict]) -> list[tuple]:
             inputs = (a["capability"], a["to"], a["booked_micro_usdc"])
         elif a["act"] == "announce":
             inputs = (a["group"], tuple(a["values"]), a["counts_from_round"])
+        elif a["act"] in record.FAULT_ACTS and "service" in a:
+            inputs = tuple((k, a[k]) for k in record.FAULT_LINES[a["service"]][3:-1])
         elif a["act"] in record.TRADE_ACTS:
             inputs = tuple((k, a[k]) for k in ("usdc_micro_usdc", "lpt_wei") if k in a)
         else:
@@ -125,6 +133,47 @@ def settled_before(rounds: list[dict], r: int) -> dict[int, int]:
             for o in line["orchestrators"].values():
                 for g, k in record.tickets_of(o).items():
                     out[g] = out.get(g, 0) + k
+    return out
+
+
+def lost_share(s: scenario.Scenario, run: dict) -> int:
+    """The network's share of a run's lost cohort tickets (R-03), each at the
+    cut in force in the file round of its creation."""
+    first = run["first_chain_round"] or 1
+    out = 0
+    for f in run.get("faults") or []:
+        for x in f.get("cohort") or []:
+            if x["state"] == "lost":
+                g = x["face_micro_usdc"]
+                kept = rule_figures.round_figures(1, {"n": g}, {"n": 0}, s.in_force(x["created_chain_round"] - first + 1),
+                                                  {"n": {g: 1}})["nodes"]["n"]["kept"]
+                out += g - kept
+    return out
+
+
+def fault_lines(run1: dict, run2: dict) -> list[str]:
+    """Each fault in both runs: blocks, the cohort by state, a keeper round's length."""
+    out = ["", "Faults (A, B; live only, never a failure):", "",
+           "| Fault | Figure | A | B | A − B |", "|---|---|---:|---:|---:|"]
+    for f1, f2 in zip(run1.get("faults") or [], run2.get("faults") or []):
+        span = (f"round {f1['from_round']}" if f1.get("back_round") == f1["from_round"] + 1 else
+                f"rounds {f1['from_round']} to {(f1.get('back_round') or 0) - 1}")
+        name = (f"{f1['node']} down, {span}" if f1["service"] == "orchestrator"
+                else f"keeper stopped, round {f1['from_round']}")
+        rows = ([("stopped at block", "stopped_block"), ("started at block", "started_block")]
+                + ([("candidates at the stop", "candidates")] if f1["service"] == "orchestrator" else
+                   [("round length, blocks", "length_blocks"), ("late blocks", "late_blocks")]))
+        cells = [(label, f1.get(k), f2.get(k)) for label, k in rows]
+        if f1["service"] == "orchestrator":
+            for state in record.STATES:
+                n = [sum(1 for x in f["cohort"] if x["state"] == state) for f in (f1, f2)]
+                v = [sum(f["by_state"].get(state, {}).values()) for f in (f1, f2)]
+                cells += [(f"{state}, tickets", *n), (f"{state}, micro-USDC", *v)]
+            cells.append(("sent again by the run", *(sum(1 for x in f["cohort"] if x["settled_by"] == "run")
+                                                     for f in (f1, f2))))
+        for label, x, y in cells:
+            diff = f"{x - y:,}" if isinstance(x, int) and isinstance(y, int) else "—"
+            out.append(f"| {name} | {label} | {'—' if x is None else f'{x:,}'} | {'—' if y is None else f'{y:,}'} | {diff} |")
     return out
 
 
@@ -173,7 +222,7 @@ def market_lines(s: scenario.Scenario, run1: dict, run2: dict, rounds1: list[dic
     spend = [spent(run1), spent(run2)]
     held = [run1["buyback"]["held_after_micro_usdc"], run2["buyback"]["held_after_micro_usdc"]]
     got = [receipts(rounds1), receipts(rounds2)]
-    lost = 0  # no fault, no lost ticket
+    lost = lost_share(s, run2) - lost_share(s, run1)  # a lost ticket is a receipt its run did not get
     cut = across_cut(s, rounds1, rounds2)
     error = (spend[0] - spend[1]) - ((lost + cut) - (held[0] - held[1]))
     out += ["", "The spend reconciled, micro-USDC (A − B):", "",
@@ -261,6 +310,8 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
                     by[x["round"]] = by.get(x["round"], 0) + 1
             cells += [f"{sum(by.values()):,}", f"{max(by.values(), default=0):,}"]
         out.append(f"| {k} | {' | '.join(cells)} |")
+    if s1.faults:
+        out += fault_lines(run1, run2)
     if s1.on_schedule and run1.get("buyback") and run2.get("buyback"):
         out += market_lines(s1, run1, run2, rounds1, rounds2)
     return out, same

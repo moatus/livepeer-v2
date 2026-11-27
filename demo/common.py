@@ -960,7 +960,9 @@ def settlements() -> list[dict]:
 
 
 def decode_ticket(data: str) -> dict:
-    """redeemWinningTicket((recipient, sender, face, winProb, nonce, randHash, auxData), sig, rand)."""
+    """redeemWinningTicket((recipient, sender, face, winProb, nonce, randHash, auxData), sig, rand):
+    the ticket's recipient, sender, face and creation round, and its signature
+    as lowercase hex."""
     if data[:10] != sel("redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"):
         raise Failed("a settled ticket was not redeemed by redeemWinningTicket")
     b = bytes.fromhex(data[10:])
@@ -970,8 +972,10 @@ def decode_ticket(data: str) -> dict:
     aux_len = word(aux_at)
     if aux_len != 64:
         raise Failed("a settled ticket's auxData is not 64 bytes")
+    sig_at = word(32)
     return {"recipient": "0x" + b[t + 12:t + 32].hex(), "sender": "0x" + b[t + 44:t + 64].hex(),
-            "face": word(t + 64), "created_round": word(aux_at + 32)}
+            "face": word(t + 64), "created_round": word(aux_at + 32),
+            "sig": b[sig_at + 32:sig_at + 32 + word(sig_at)].hex()}
 
 
 def name(addr: str) -> str:

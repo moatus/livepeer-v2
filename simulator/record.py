@@ -46,10 +46,10 @@ VALIDATOR_PAY = ("validators_wei", "treasury_wei", "paid_wei")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
 # After explorer, keys a record from before them lacks: warnings, read as [] without it, the
-# buyback after the drain (a file's [buyback]), null when none ran, and, in a file with validators,
+# buyback after the drain (a file's [buyback]), null when none ran, in a file with validators,
 # voted: each vote the chain's Scores took (its Voted events), as {chain_round, node, target, score};
-# null without a chain.
-LATER = ("warnings", "buyback", "voted")
+# null without a chain; and, with [[faults]] only, faults.
+LATER = ("warnings", "buyback", "voted", "faults")
 WARNING = ("code", "name", "detail")
 VOTED = ("chain_round", "node", "target", "score")
 BUYBACK = ("pool_usdc_micro_usdc", "pool_lpt_wei", "split_millionths", "held_before_micro_usdc", "steps",
@@ -77,6 +77,24 @@ EXPLORER = ("block", "chain_block", "names", "rounds")
 EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei", "fee_share_ppm", "stake_share_ppm")
 CHANGED = ("name", "value", "rulebook", "counts_from_chain_round")
 ANNOUNCED = CHANGED + ("announced_chain_round",)  # a change in time, by [[announcements]]
+# A fault's act lines: an orchestrator's node stopped and started, the keeper stopped
+# for its late blocks; each with the fault's rounds as the file gives them.
+FAULT_LINES = {scenario.NODE_SERVICE: ("round", "who", "act", "service", "from_round", "back_round", "outcome"),
+               scenario.KEEPER_SERVICE: ("round", "who", "act", "service", "from_round", "late_blocks", "outcome")}
+FAULT_ACTS = ("stop", "start")
+KEEPER_NAME = "Keeper"  # who a keeper fault's line names: the run's own account
+# run.json's `faults`, one entry per [[faults]] entry in the file's order (a record
+# of a file without faults has no key).
+ORCHESTRATOR_FAULT = ("service", "node", "from_round", "back_round", "stopped_chain_round", "started_chain_round",
+                      "stopped_block", "started_block", "candidates", "dropped", "cohort", "by_state")
+KEEPER_FAULT = ("service", "from_round", "stopped_chain_round", "stopped_block", "started_block", "length_blocks",
+                "late_blocks")
+COHORT_TICKET = ("app", "sig", "face_micro_usdc", "created_chain_round", "state", "settled_block", "settled_by")
+# A cohort ticket's end: a FeeSettled while the node was down, one after its
+# restart, none through the drain and expired (R-22) by the restart, or none
+# though still valid at the restart.
+STATES = ("settled_down", "settled_late", "lost", "unresolved")
+VALID_ROUNDS = 2  # a ticket created in chain round c can settle through c + 2 (R-22)
 # What a stake act that succeeded carries beyond its arguments, read from its transaction.
 # A claim's score is the one it was paid at (R-11); a record from before has none, every score being 10^6.
 RESULTS = {"claim": ("minted_wei", "score"), "withdraw-parts": ("received_wei",)}
@@ -131,6 +149,74 @@ def announce_line(a: scenario.Announcement, outcome: str, code: str | None) -> d
     return line
 
 
+def fault_line(round_: int, f: scenario.Fault, act: str) -> dict:
+    """A fault's act at step 1 of the file's round: an orchestrator's node
+    stopped or started, or the keeper stopped for its late blocks (and
+    started again within the round); the fault's rounds as the file gives them."""
+    line = {"round": round_, "who": f.node if f.service == scenario.NODE_SERVICE else KEEPER_NAME, "act": act,
+            "service": f.service, "from_round": f.from_round}
+    if f.service == scenario.NODE_SERVICE:
+        line["back_round"] = f.back_round
+    else:
+        line["late_blocks"] = f.late_blocks
+    line["outcome"] = "succeeded"
+    return line
+
+
+def fault_lines(s: scenario.Scenario, round_: int) -> list[tuple[scenario.Fault, str]]:
+    """The faults' acts at step 1 of the file's round: each node coming back
+    first, then each stopping, each in the file's order."""
+    return ([(f, "start") for f in s.faults if f.service == scenario.NODE_SERVICE and f.back_round == round_]
+            + [(f, "stop") for f in s.faults if f.from_round == round_])
+
+
+def cohort(candidates: list[dict], settled: dict[str, dict], stopped_block: int, started_block: int,
+           started_chain_round: int) -> tuple[list[str], list[dict]]:
+    """A stopped node's cohort: of the candidates (its redeemer database's
+    unredeemed tickets at the stop, each {app, sig, face_micro_usdc,
+    created_chain_round}), those with no FeeSettled at or before the stop
+    block, each with its end. `settled` is every FeeSettled of the node by
+    ticket signature, {block, by}, `by` "node" or "run" (the run's own
+    account sent it again). A FeeSettled after the stop block and at or
+    before the block the node was started at is `settled_down`; after it,
+    `settled_late`; with none, a ticket whose creation round + 2 is before
+    the restart's chain round is `lost` (R-22), else `unresolved`. The
+    dropped candidates' signatures, and the cohort."""
+    dropped, out = [], []
+    for x in candidates:
+        got = settled.get(x["sig"])
+        if got is not None and got["block"] <= stopped_block:
+            dropped.append(x["sig"])
+            continue
+        if got is not None:
+            state = "settled_down" if got["block"] <= started_block else "settled_late"
+        else:
+            state = "lost" if x["created_chain_round"] + VALID_ROUNDS < started_chain_round else "unresolved"
+        out.append({"app": x["app"], "sig": x["sig"], "face_micro_usdc": x["face_micro_usdc"],
+                    "created_chain_round": x["created_chain_round"], "state": state,
+                    "settled_block": got["block"] if got else None, "settled_by": got["by"] if got else None})
+    return dropped, out
+
+
+def by_state(tickets: list[dict]) -> dict[str, dict[str, int]]:
+    """A cohort's micro-USDC by state and app, each state the cohort has."""
+    out: dict[str, dict[str, int]] = {}
+    for x in tickets:
+        mine = out.setdefault(x["state"], {})
+        mine[x["app"]] = mine.get(x["app"], 0) + x["face_micro_usdc"]
+    return {k: dict(sorted(out[k].items())) for k in STATES if k in out}
+
+
+def lost_faces(run: dict) -> dict[tuple[str, str], int]:
+    """The faces of every lost cohort ticket, by app and node."""
+    out: dict[tuple[str, str], int] = {}
+    for f in run.get("faults") or []:
+        for x in f.get("cohort") or []:
+            if x["state"] == "lost":
+                out[(x["app"], f["node"])] = out.get((x["app"], f["node"]), 0) + x["face_micro_usdc"]
+    return out
+
+
 def trade_line(round_: int, who: str, trade: scenario.Trade, where: dict, received: dict) -> dict:
     """A trader's act: `swap` or `mint` with what it sends, where it was mined
     (chain round, block time, block, transaction index; block and index null
@@ -169,6 +255,8 @@ def stand_ins(s: scenario.Scenario) -> list[str]:
     out = [f"{k} {v}, not the rulebook's {rulebook[k]} ([deployment])" for k, v in s.deployment.items()]
     if any(o.switch_cost_micro_usdc for o in s.orchestrators):
         out.append("switch_cost_micro_usdc, the file's assumed cost of serving another capability")
+    if any(f.service == scenario.NODE_SERVICE for f in s.faults):
+        out.append(DOWN_STAND_IN)
     if s.buyback:
         b = s.buyback
         out.append(f"The test pool seeded with {b.pool_usdc_micro_usdc:,} micro-USDC and {b.pool_lpt:,} LPT,"
@@ -220,6 +308,10 @@ def warnings(s: scenario.Scenario, way: str) -> list[dict]:
                        + fast}
             for app in s.apps for n in faces for tickets, r in [worst.get((app.name, n), (0, 0))]
             if tickets > TICKETS_A_ROUND]
+
+
+DOWN_STAND_IN = ("A down node's offers leave every view at once, so no job is sent to it: a real app may first"
+                 " fail a job before discovery drops the node ([[faults]])")
 
 
 def price(micro_usdc: int, lpt: int) -> str:
@@ -328,6 +420,11 @@ def check_act(line: dict) -> None:
         if line["group"] not in scenario.GROUP_NUMBERS or not all(isinstance(v, int) for v in line["values"]):
             raise RecordError(f"an announce line's group or values: {line!r}")
         return
+    if act in FAULT_ACTS and line.get("service") in FAULT_LINES:
+        keys(f"a {act} line", line, FAULT_LINES[line["service"]])
+        if line["service"] == scenario.KEEPER_SERVICE and act != "stop":
+            raise RecordError(f"a keeper fault's line is a stop: {line!r}")
+        return
     if act in TRADE_ACTS:
         for sends in TRADE_ACTS[act]:
             got = tuple(k for k in line if k in ("usdc_micro_usdc", "lpt_wei"))
@@ -401,6 +498,8 @@ def check_run(run: dict) -> None:
         keys("run.json warning", warning, WARNING)
     for vote in run.get("voted") or []:
         keys("run.json voted", vote, VOTED)
+    for f in run.get("faults") or []:
+        check_fault(f)
     if run.get("buyback") is not None:
         keys("run.json buyback", run["buyback"], BUYBACK)
         for step in run["buyback"]["steps"]:
@@ -414,6 +513,43 @@ def check_run(run: dict) -> None:
     for changed in run["changed_parameters"]:
         keys("run.json changed parameter", changed, ANNOUNCED if "announced_chain_round" in changed else CHANGED)
     keys("run.json outcome", run["outcome"], OUTCOME)
+
+
+def check_fault(f: dict) -> None:
+    """One of run.json's faults: its keys, and an orchestrator's cohort, each
+    ticket's state agreeing with its blocks and rounds (cohort's rules) and
+    `by_state` summed from its tickets."""
+    if not isinstance(f, dict) or f.get("service") not in (scenario.NODE_SERVICE, scenario.KEEPER_SERVICE):
+        raise RecordError(f"run.json fault: {f!r}")
+    keys(f"run.json fault of {f.get('node') or f['service']}", f,
+         ORCHESTRATOR_FAULT if f["service"] == scenario.NODE_SERVICE else KEEPER_FAULT)
+    if f["service"] == scenario.KEEPER_SERVICE:
+        if (f["length_blocks"] is None) != (f["late_blocks"] is None) or (
+                f["length_blocks"] is not None and f["late_blocks"] != f["length_blocks"] - scenario.ROUND_BLOCKS):
+            raise RecordError(f"run.json keeper fault: late_blocks is its length less {scenario.ROUND_BLOCKS}: {f!r}")
+        return
+    where = f"run.json fault of {f['node']}"
+    for x in f["cohort"]:
+        keys(f"{where}: a cohort ticket", x, COHORT_TICKET)
+        if x["state"] not in STATES:
+            raise RecordError(f"{where}: a cohort ticket's state {x['state']!r}")
+        if x["sig"] in f["dropped"] or sum(1 for y in f["cohort"] if y["sig"] == x["sig"]) > 1:
+            raise RecordError(f"{where}: ticket {x['sig']} is in the cohort twice, or dropped and in it")
+        settled = x["settled_block"]
+        if settled is not None and (f["stopped_block"] is None or settled <= f["stopped_block"]):
+            raise RecordError(f"{where}: ticket {x['sig']} settled at block {settled}, at or before the stop:"
+                              " it is not in the cohort")
+        if settled is not None:
+            want = "settled_down" if settled <= f["started_block"] else "settled_late"
+        else:
+            want = "lost" if x["created_chain_round"] + VALID_ROUNDS < f["started_chain_round"] else "unresolved"
+        if x["state"] != want or (settled is None) != (x["settled_by"] is None):
+            raise RecordError(f"{where}: ticket {x['sig']} is {x['state']}, its blocks and rounds make it {want}")
+    if f["by_state"] != by_state(f["cohort"]):
+        raise RecordError(f"{where}: by_state {f['by_state']} is not its cohort's {by_state(f['cohort'])}")
+    if f["candidates"] != len(f["cohort"]) + len(f["dropped"]):
+        raise RecordError(f"{where}: {f['candidates']} candidates, {len(f['cohort'])} in the cohort and"
+                          f" {len(f['dropped'])} dropped")
 
 
 def read_lines(path: Path) -> list[dict]:
@@ -768,6 +904,33 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
     missing = [x for x in stand_ins(s) if x not in run["stand_ins"]]
     if missing:
         return f"run.json's stand_ins do not list {'; '.join(missing)}"
+    return faults_hold(s, run, acts)
+
+
+def faults_hold(s: scenario.Scenario, run: dict, acts: list[dict]) -> str | None:
+    """A record of [[faults]] holds together when its fault lines are the
+    file's, round by round; run.json lists each fault of the file, in its
+    order, with its rounds; no job is sent to a node in its down rounds; and
+    no ticket is in two cohorts."""
+    for a in acts:
+        if a["act"] == "job" and a["to"] is not None and s.down(a["to"], a["round"]):
+            return f"{a['who']}'s job of round {a['round']} is sent to {a['to']}, which is down in that round"
+    lines = [a for a in acts if a["act"] in FAULT_ACTS and "service" in a]
+    want = [fault_line(r, f, act) for r in range(1, s.rounds + 1) for f, act in fault_lines(s, r)]
+    last = max((a["round"] for a in acts), default=0)
+    if lines != want[:len(lines)] or any(x["round"] < last for x in want[len(lines):]):
+        return f"the record's fault lines {lines} are not the file's [[faults]], {want}"
+    if not s.faults:
+        return None if "faults" not in run or run["faults"] in (None, []) else "run.json lists faults the file does not have"
+    listed = run.get("faults")
+    if listed is None:
+        return None  # a run stopped before it recorded them
+    shape = [(f["service"], f.get("node"), f["from_round"], f.get("back_round")) for f in listed]
+    if shape != [(f.service, f.node, f.from_round, f.back_round) for f in s.faults]:
+        return f"run.json's faults {shape} are not the file's [[faults]]"
+    sigs = [x["sig"] for f in listed for x in f.get("cohort") or []]
+    if len(sigs) != len(set(sigs)):
+        return "a ticket is in two faults' cohorts"
     return None
 
 
@@ -837,12 +1000,21 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                                                   f" {shown['capped_wei']}, the record's {line['capped_wei']}")
     if len(rounds) < s.rounds:
         return outcome(INCOMPLETE, len(rounds) + 1, f"the run stopped before round {len(rounds) + 1}")
-    left = {k: v for k, v in balance(acts, rounds).items() if v}
+    # What a fault excuses: an app's unsettled amount on a node equal to the
+    # faces of its lost cohort tickets there. Anything more, or less, is not.
+    lost = lost_faces(run)
+    left = {k: v for k, v in balance(acts, rounds).items() if v != lost.get(k, 0)}
+    if live and s.faults:
+        found = fault_happened(s, run)
+        if found:
+            return outcome(INCOMPLETE, None, found)
     if left:
         if len(rounds) < s.rounds + DRAIN_ROUNDS:
             return outcome(INCOMPLETE, len(rounds) + 1, "the run stopped in the drain, with booked not yet settled")
-        return outcome(BOOKED_UNSETTLED, len(rounds), "; ".join(f"{app} booked {v} micro-USDC more on {node} than"
-                                                                f" settled" for (app, node), v in sorted(left.items())))
+        return outcome(BOOKED_UNSETTLED, len(rounds), "; ".join(
+            f"{app} booked {v} micro-USDC more on {node} than settled" + (
+                f", of which {lost[(app, node)]} is its lost cohort tickets" if lost.get((app, node)) else "")
+            for (app, node), v in sorted(left.items())))
     found = buyback_differs(s, run, rounds, acts)
     if found:
         return outcome(found[0], len(rounds), found[1])
@@ -855,6 +1027,22 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
         return outcome(INCOMPLETE, len(rounds), f"the explorer's index reached block {run['explorer']['block']},"
                                                 f" the chain {run['explorer']['chain_block']}")
     return outcome(RECONCILED)
+
+
+def fault_happened(s: scenario.Scenario, run: dict) -> str | None:
+    """A live fault that did not happen as written, named, or None: a node
+    with no stop or start block, or a keeper round shorter than 50 +
+    late_blocks blocks."""
+    for f, got in zip(s.faults, run.get("faults") or []):
+        if f.service == scenario.NODE_SERVICE and (got["stopped_block"] is None or got["started_block"] is None):
+            return f"the fault of {f.node} from round {f.from_round}: the node was not stopped and started again"
+        if f.service == scenario.KEEPER_SERVICE and (got["length_blocks"] is None
+                                             or got["length_blocks"] < scenario.ROUND_BLOCKS + f.late_blocks):
+            return (f"the keeper's fault of round {f.from_round}: the round lasted {got['length_blocks']} blocks,"
+                    f" not at least {scenario.ROUND_BLOCKS + f.late_blocks}")
+    if run.get("faults") is None:
+        return "run.json records none of the file's faults"
+    return None
 
 
 def buyback_steps(rounds: list[dict], buyback: dict, acts: list[dict] | tuple = (), first: int = 1) -> list[dict]:
