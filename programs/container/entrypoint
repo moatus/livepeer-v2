@@ -323,8 +323,10 @@ Unit = "$UNIT"
 EOF
 started lp2-responder --listen "$RESPONDER" >>"$DATA/logs/responder.log" 2>&1
 log "starting the node: orchestrator on 0.0.0.0:$PORT for $LP2_PUBLIC_URL"
+# The node binds an address other than loopback only when the address says
+# so with unsafe@; the container's port is published to the host this way.
 started livepeer-orchestrator --config= --network lp2-testnet --data-dir "$DATA/node" \
-    --listen "0.0.0.0:$PORT" --service-url "$LP2_PUBLIC_URL" --metrics-listen "$METRICS" \
+    --listen "unsafe@0.0.0.0:$PORT" --service-url "$LP2_PUBLIC_URL" --metrics-listen "$METRICS" \
     --runner-config "$DATA/node/runners.toml" --runner-grants 127.0.0.1 --health-grants "$RESPONDER" \
     --keystore-file "$KEYS/node.json" --keystore-password-file "$KEYS/password" \
     --rpc-url-file "$DATA/node/rpc-url" --chain-id "$CHAIN_ID" --controller-address "$CONTROLLER" \
