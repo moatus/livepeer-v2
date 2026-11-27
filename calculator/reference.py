@@ -1,3 +1,4 @@
+from copy import deepcopy
 """Independent integer implementation of rulebook october-main-text-v7.
 
 LPT replay models round-start stake/cuts, bonding, transfers, unbonding,
@@ -511,105 +512,134 @@ def parameter_steps(inputs: dict, parameters: Parameters) -> dict:
     return {"announced": announced, "observed": observed, "refused": refused}
 
 
-def ledger(inputs: dict, parameters: Parameters) -> dict:
-    """R-01/03/04/21/22: replay a fresh account ledger from inputs alone."""
-    steps = inputs["steps"]
-    settings = Settings(parameters, inputs.get("authority"), inputs.get("addresses"))
-    operators = Operators()
-    lpt = LptReplay(inputs, parameters, settings, operators)
-    previous_round = 0
-    tickets = {}
-    for s in steps:
+class Ledger:
+    """Independent ledger that accepts steps in nondecreasing round order."""
+
+    def __init__(self, inputs: dict, parameters: Parameters):
+        inputs = dict(inputs)
+        inputs.setdefault("steps", [])
+        steps = inputs["steps"]
+        self.parameters = parameters
+        self.settings = Settings(parameters, inputs.get("authority"), inputs.get("addresses"))
+        self.operators = Operators()
+        self.lpt = LptReplay(inputs, parameters, self.settings, self.operators)
+        self.previous_round = 0
+        self.tickets = {}
+        payers = {s["payer"] for s in steps if "payer" in s}
+        self.deposits = dict.fromkeys(payers, 0)
+        self.earmarks = {p: {} for p in payers}
+        self.paid = {s[key]: 0 for s in steps for key in ("node", "payout") if key in s}
+        self.fees = {}
+        for s in steps:
+            if s["action"] == "fund" and "node" in s:
+                self.earmarks[s["payer"]][s["node"]] = 0
+            if s["action"] == "redeem":
+                self.fees.setdefault(s["round"], {})[s["node"]] = 0
+        self.released = dict.fromkeys(payers, 0)
+        self.payouts, self.pending = {}, {}
+        self.used = set()
+        self.observed, self.refused = [], []
+        self.network = 0
+        self.fee_enabled = any(s["action"] in ("set_fee_share", "withdraw_fees", "release_fee_pots") for s in steps)
+        self.fee_shares, self.fee_snapshots = {}, {}
+        self.fee_pots = {r: dict(nodes) for r, nodes in self.fees.items()}
+        self.fee_drawn, self.pot_released = set(), set()
+        self.withdrawn = {s["holder"]: 0 for s in steps if s["action"] == "withdraw_fees"}
+        self.releases = {}
+
+
+    def balance(self, payer, node):
+        return self.deposits[payer] if node is None else self.earmarks[payer].get(node, 0)
+
+    def debit(self, payer, node, amount):
+        if node is None:
+            self.deposits[payer] -= amount
+        elif amount:
+            self.earmarks[payer][node] -= amount
+        key = (payer, node)
+        if key in self.pending:
+            requested, ready = self.pending[key]
+            remaining = min(requested, self.balance(payer, node))
+            if remaining:
+                self.pending[key] = (remaining, ready)
+            else:
+                del self.pending[key]
+
+
+    def apply(self, s: dict):
         round_number = integer(s["round"])
-        if round_number < previous_round:
+        if round_number < self.previous_round:
             raise ValueError(f"ledger input error at step {s['step']}: round decreases")
-        previous_round = round_number
+        self.previous_round = round_number
         if s["action"] == "observe" and not s.get("node"):
             raise ValueError(f"ledger input error at step {s['step']}: observe requires a node")
         if s["action"] == "redeem":
             details = (s["payer"], s["node"], integer(s["face_micro_usdc"]),
                        integer(s["created_round"]))
-            if s["ticket"] in tickets and tickets[s["ticket"]] != details:
+            if s["ticket"] in self.tickets and self.tickets[s["ticket"]] != details:
                 raise ValueError(f"ledger input error at step {s['step']}: ticket details changed")
-            tickets[s["ticket"]] = details
-    payers = {s["payer"] for s in steps if "payer" in s}
-    deposits = dict.fromkeys(payers, 0)
-    earmarks = {p: {} for p in payers}
-    paid = {s[key]: 0 for s in steps for key in ("node", "payout") if key in s}
-    fees = {}
-    for s in steps:
+            self.tickets[s["ticket"]] = details
+        if s["action"] == "buy" and self.lpt.supply is None:
+            raise ValueError("ledger input error: buy requires lpt_supply_wei")
+        payer = s.get("payer")
+        if payer is not None:
+            self.deposits.setdefault(payer, 0)
+            self.earmarks.setdefault(payer, {})
+            self.released.setdefault(payer, 0)
+        for key in ("node", "payout"):
+            if key in s:
+                self.paid.setdefault(s[key], 0)
+        for key in ("node", "payout", "holder", "caller", "to"):
+            if key in s:
+                self.lpt.bal.setdefault(s[key], 0)
         if s["action"] == "fund" and "node" in s:
-            earmarks[s["payer"]][s["node"]] = 0
+            self.earmarks[payer].setdefault(s["node"], 0)
         if s["action"] == "redeem":
-            fees.setdefault(s["round"], {})[s["node"]] = 0
-    released = dict.fromkeys(payers, 0)
-    payouts, pending = {}, {}
-    used = set()
-    observed, refused = [], []
-    network = 0
-    fee_enabled = any(s["action"] in ("set_fee_share", "withdraw_fees", "release_fee_pots") for s in steps)
-    fee_shares, fee_snapshots = {}, {}
-    fee_pots = {r: dict(nodes) for r, nodes in fees.items()}
-    fee_drawn, pot_released = set(), set()
-    withdrawn = {s["holder"]: 0 for s in steps if s["action"] == "withdraw_fees"}
-    releases = {}
-
-    def balance(payer, node):
-        return deposits[payer] if node is None else earmarks[payer].get(node, 0)
-
-    def debit(payer, node, amount):
-        if node is None:
-            deposits[payer] -= amount
-        elif amount:
-            earmarks[payer][node] -= amount
-        key = (payer, node)
-        if key in pending:
-            requested, ready = pending[key]
-            remaining = min(requested, balance(payer, node))
-            if remaining:
-                pending[key] = (remaining, ready)
-            else:
-                del pending[key]
-
-    for s in steps:
+            self.fees.setdefault(s["round"], {}).setdefault(s["node"], 0)
+            self.fee_pots.setdefault(s["round"], {}).setdefault(s["node"], 0)
+        if s["action"] in ("set_fee_share", "withdraw_fees", "release_fee_pots"):
+            self.fee_enabled = True
+        if s["action"] == "withdraw_fees":
+            self.withdrawn.setdefault(s["holder"], 0)
+        observed_before = len(self.observed)
         action = s["action"]
         round_number = integer(s["round"])
         node, payer = s.get("node"), s.get("payer")
         key = (payer, node)
         code = None
-        for r in range(lpt.round + 1, round_number + 1):
-            fee_snapshots[r] = fee_shares.copy()
-        lpt.advance(round_number)
+        for r in range(self.lpt.round + 1, round_number + 1):
+            self.fee_snapshots[r] = self.fee_shares.copy()
+        self.lpt.advance(round_number)
         if action == "register":
-            payouts.setdefault(node, node)
+            self.payouts.setdefault(node, node)
         elif action == "set_payout":
             # R-01, R-26: the operator key, then registration.
-            if not operators.may_act(s.get("caller", node), node):
+            if not self.operators.may_act(s.get("caller", node), node):
                 code = "NOT_AUTHORIZED"
-            elif node not in payouts:
+            elif node not in self.payouts:
                 code = "NOT_REGISTERED"
             else:
-                payouts[node] = s["payout"]
+                self.payouts[node] = s["payout"]
         elif action == "set_fee_share":
-            if not operators.may_act(s.get("caller", node), node):
+            if not self.operators.may_act(s.get("caller", node), node):
                 code = "NOT_AUTHORIZED"
-            elif node not in payouts:
+            elif node not in self.payouts:
                 code = "NOT_REGISTERED"
             elif integer(s["kept_millionths"]) > MILLION:
                 code = "CUT_OUT_OF_RANGE"
             else:
-                fee_shares[node] = integer(s["kept_millionths"])
+                self.fee_shares[node] = integer(s["kept_millionths"])
         elif action in ("withdraw_fees", "release_fee_pots"):
             rounds = [integer(r) for r in s["rounds"]]
             releasing = action == "release_fee_pots"
             if releasing:
-                if node not in payouts:
+                if node not in self.payouts:
                     raise ValueError(f"ledger input error at step {s['step']}: release requires a registered node")
-                releases.setdefault(payouts[node], 0)
-            stakes = {r: sum(b for (h, n), b in lpt.snapshots.get(r, {}).items() if n == node) for r in rounds}
+                self.releases.setdefault(self.payouts[node], 0)
+            stakes = {r: sum(b for (h, n), b in self.lpt.snapshots.get(r, {}).items() if n == node) for r in rounds}
             eligible = [r for r in rounds if not releasing or stakes[r] == 0]
             keys = [(r, node) if releasing else (s["holder"], r, node) for r in eligible]
-            drawn = pot_released if releasing else fee_drawn
+            drawn = self.pot_released if releasing else self.fee_drawn
             if 0 in rounds:
                 code = "NO_SUCH_ROUND"
             elif any(r >= round_number for r in rounds):
@@ -618,61 +648,61 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
                 code = "ALREADY_CLAIMED"
             else:
                 for r, k in zip(eligible, keys):
-                    pot = fee_pots.get(str(r), {}).get(node, 0)
+                    pot = self.fee_pots.get(str(r), {}).get(node, 0)
                     if releasing:
-                        releases[payouts[node]] += pot
+                        self.releases[self.payouts[node]] += pot
                     else:
-                        bond = lpt.snapshots[r].get((s["holder"], node), 0)
-                        withdrawn[s["holder"]] += pot * bond // stakes[r] if bond else 0
+                        bond = self.lpt.snapshots[r].get((s["holder"], node), 0)
+                        self.withdrawn[s["holder"]] += pot * bond // stakes[r] if bond else 0
                     drawn.add(k)
         elif action == "set_operator":
-            code = operators.propose(s.get("caller", node), node, s["next"], node in payouts)
+            code = self.operators.propose(s.get("caller", node), node, s["next"], node in self.payouts)
         elif action == "accept_operator":
-            code = operators.accept(s["caller"], node)
+            code = self.operators.accept(s["caller"], node)
         elif action == "announce":
-            code, _ = settings.announce(s["caller"], integer(s["group"]), s["values"], round_number)
+            code, _ = self.settings.announce(s["caller"], integer(s["group"]), s["values"], round_number)
         elif action == "withdraw":
-            code = settings.withdraw(s["caller"], integer(s["group"]), round_number)
+            code = self.settings.withdraw(s["caller"], integer(s["group"]), round_number)
         elif action == "fund":
             deposit = integer(s["deposit_micro_usdc"])
             earmark = integer(s["earmark_micro_usdc"])
-            if earmark and node not in payouts:
+            if earmark and node not in self.payouts:
                 code = "NOT_REGISTERED"
             else:
-                deposits[payer] += deposit
+                self.deposits[payer] += deposit
                 if earmark:
-                    earmarks[payer][node] += earmark
+                    self.earmarks[payer][node] += earmark
         elif action == "request_release":
             amount = integer(s["amount_micro_usdc"])
-            if amount > balance(payer, node):
+            if amount > self.balance(payer, node):
                 code = "AMOUNT_TOO_LARGE"
             elif amount:
-                pending[key] = (amount, round_number + parameters.release_wait_rounds)
+                self.pending[key] = (amount, round_number + self.parameters.release_wait_rounds)
             else:
-                pending.pop(key, None)
+                self.pending.pop(key, None)
         elif action == "release":
-            amount, ready = pending.get(key, (0, 0))
+            amount, ready = self.pending.get(key, (0, 0))
             if not amount or round_number < ready:
                 code = "RELEASE_NOT_READY"
             else:
-                del pending[key]
-                debit(payer, node, amount)
-                released[payer] += amount
+                del self.pending[key]
+                self.debit(payer, node, amount)
+                self.released[payer] += amount
         elif action == "observe":
-            observed.append({"step": s["step"],
-                             "deposit_micro_usdc": max(0, deposits[payer] - pending.get((payer, None), (0, 0))[0]),
-                             "claimable_micro_usdc": max(0, balance(payer, node) - pending.get(key, (0, 0))[0])})
+            self.observed.append({"step": s["step"],
+                             "deposit_micro_usdc": max(0, self.deposits[payer] - self.pending.get((payer, None), (0, 0))[0]),
+                             "claimable_micro_usdc": max(0, self.balance(payer, node) - self.pending.get(key, (0, 0))[0])})
         elif action == "redeem":
             created = integer(s["created_round"])
             if created > round_number:
                 raise ValueError("R-22 gives no stable code for a future ticket")
-            gross = min(integer(s["face_micro_usdc"]), deposits[payer] + balance(payer, node))
+            gross = min(integer(s["face_micro_usdc"]), self.deposits[payer] + self.balance(payer, node))
             reasons = []
-            if node not in payouts:
+            if node not in self.payouts:
                 reasons.append("NOT_REGISTERED")
-            if s["ticket"] in used:
+            if s["ticket"] in self.used:
                 reasons.append("TICKET_USED")
-            if round_number > created + parameters.ticket_validity_rounds:
+            if round_number > created + self.parameters.ticket_validity_rounds:
                 reasons.append("TICKET_EXPIRED")
             if not gross:
                 reasons.append("NOTHING_TO_PAY")
@@ -681,34 +711,46 @@ def ledger(inputs: dict, parameters: Parameters) -> dict:
             if reasons:
                 code = reasons[0]
             else:
-                from_deposit = min(gross, deposits[payer])
-                debit(payer, None, from_deposit)
-                debit(payer, node, gross - from_deposit)
+                from_deposit = min(gross, self.deposits[payer])
+                self.debit(payer, None, from_deposit)
+                self.debit(payer, node, gross - from_deposit)
                 # R-03: the fee cut in force in the round the redemption runs in.
-                cut = gross * settings.values_at(1, round_number)[0] // MILLION
+                cut = gross * self.settings.values_at(1, round_number)[0] // MILLION
                 kept, pot = fee_kept_and_pot(
-                    cut, fee_snapshots[round_number].get(node, parameters.default_fee_share_millionths))
-                fee_pots[s["round"]][node] += pot
-                paid[payouts[node]] += kept
-                network += gross - cut
-                fees[s["round"]][node] += gross
-                used.add(s["ticket"])
+                    cut, self.fee_snapshots[round_number].get(node, self.parameters.default_fee_share_millionths))
+                self.fee_pots[s["round"]][node] += pot
+                self.paid[self.payouts[node]] += kept
+                self.network += gross - cut
+                self.fees[s["round"]][node] += gross
+                self.used.add(s["ticket"])
         else:
             if action == 'buy':
                 spent = integer(s['usdc_micro_usdc'])
-                if spent > network:
+                if spent > self.network:
                     raise ValueError('ledger input error: buy exceeds network USDC')
-                network -= spent
-            code = lpt.act(s, payouts, fees, observed)
+                self.network -= spent
+            code = self.lpt.act(s, self.payouts, self.fees, self.observed)
         if code:
-            refused.append({"step": s["step"], "code": code})
-    fee_result = dict(fee_pots_micro_usdc=fee_pots, fees_withdrawn_micro_usdc=withdrawn,
-                      pots_released_micro_usdc=releases) if fee_enabled else {}
-    return {**fee_result, **lpt.result(), "deposits_micro_usdc": deposits, "earmarks_micro_usdc": earmarks,
-            "paid_micro_usdc": paid, "released_micro_usdc": released,
-            "network_micro_usdc": network, "fees_micro_usdc": fees,
-            "total_fees_micro_usdc": {r: sum(nodes.values()) for r, nodes in fees.items()},
-            "observed": observed, "refused": refused}
+            self.refused.append({"step": s["step"], "code": code})
+        return ({"step": s["step"], "code": code} if code else
+                deepcopy(self.observed[-1]) if len(self.observed) > observed_before else None)
+
+    def result(self) -> dict:
+        """Return a detached snapshot in the existing ledger output format."""
+        fee_result = dict(fee_pots_micro_usdc=self.fee_pots, fees_withdrawn_micro_usdc=self.withdrawn,
+                          pots_released_micro_usdc=self.releases) if self.fee_enabled else {}
+        return deepcopy({**fee_result, **self.lpt.result(), "deposits_micro_usdc": self.deposits, "earmarks_micro_usdc": self.earmarks,
+                "paid_micro_usdc": self.paid, "released_micro_usdc": self.released,
+                "network_micro_usdc": self.network, "fees_micro_usdc": self.fees,
+                "total_fees_micro_usdc": {r: sum(nodes.values()) for r, nodes in self.fees.items()},
+                "observed": self.observed, "refused": self.refused})
+
+
+def ledger(inputs: dict, parameters: Parameters) -> dict:
+    replay = Ledger(inputs, parameters)
+    for step in inputs["steps"]:
+        replay.apply(step)
+    return replay.result()
 
 
 def median_score(members: list, votes: dict) -> int:
