@@ -75,4 +75,4 @@ it was found at (null for `RECONCILED`) and what it found.
 | `SETTLED_OVER_BOOKED` | At a round's end, an app's settled to date on a node exceeds its booked to date |
 | `BOOKED_UNSETTLED` | When the drain ends, an app has booked more on a node than was settled |
 | `CALCULATOR_DIFFERS` | A round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake, or the explorer's fees, stake, eligible reward or capped amount for that chain round is not the record's |
-| `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, or the explorer does not show a node or app by its name |
+| `INCOMPLETE` | The run stopped early, the explorer's index did not reach the chain's last block, or the explorer does not show a node, app or delegator by its name |
