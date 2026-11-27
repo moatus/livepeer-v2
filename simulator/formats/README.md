@@ -11,6 +11,7 @@ never renamed.
 | File | Is |
 |---|---|
 | `first-loop.toml` | A scenario file whose nodes take their faces from their smallest price |
+| `counted.toml` | A scenario file of counted entries: four nodes in one entry, their stakes and prices by member from lists, three apps in one, and delegators spread over the nodes by `start_on` |
 | `routes.toml` | A scenario file with both routes, one app on each, and an app whose demand steps up at round 3 and stops at round 5 |
 | `route-draws.jsonl` | Every route draw `routes.toml`'s `stake_weighted` app takes in round 2, with the point it gives among the nodes' stakes and the node chosen |
 | `at-once.toml` | A scenario file whose runner holds each job 3 s, two apps that send at once, and the routes `lowest_price_with_capacity` and `stay_with_last` |
@@ -36,13 +37,38 @@ strings in the record.
 **Prices.** A node's ticket face is its `ticket_face_micro_usdc`, or else
 its smallest price. Every price is 1 to 100 whole faces
 (`PRICE_NOT_ON_FACE`, a price of zero included), and the node advertises its price less one, so a job
-sends exactly that many tickets.
+sends exactly that many tickets. The advertised price is at most the
+maximum price the deployment's signers pay, `max_fixed_price_usd` in
+`deployments/full-local.json`, at its `wei_per_usd` one micro-USDC to the
+unit: 1,000,000, so a price of up to 1,000,001 is read and one above it is
+`VALUE_OUT_OF_RANGE`, naming the node and the capability.
 
-**Names.** One name per participant; `count = n` makes `<name>-01` to
-`<name>-n`. A name used twice is `DUPLICATE_NAME`; a capability, node,
-route or strategy the file or the simulator does not have is
-`UNKNOWN_NAME`. A file that is not TOML, misses a key, gives a value of
+**Names.** One name per participant. An entry of `[[orchestrators]]`,
+`[[apps]]` or `[[delegators]]` may give `count = n` (1 or more): it is then
+n participants, `<name>-01` to `<name>-n`, numbered as wide as n's digits
+and at least two (`<name>-001` from 100), each with the entry's values;
+without it the entry is one participant named `<name>`. A counted
+orchestrator or app entry also claims its own name, so no participant may
+take it; that name is not a participant, and anything that names a
+participant (a fault, a label, an act) names a member. A counted delegator
+entry does not claim its own name. Adding an entry changes no other
+entry's draws; an entry's members keep their names, and so their draws,
+while its count keeps its width. A name used twice is `DUPLICATE_NAME`; a
+capability, node, route or strategy the file or the simulator does not have
+is `UNKNOWN_NAME`. A file that is not TOML, misses a key, gives a value of
 the wrong kind or a number too long to read is `SCENARIO_UNREADABLE`.
+
+**Members that differ.** In a counted entry, an orchestrator's
+`self_stake_lpt` and `ticket_face_micro_usdc`, and an offer's
+`price_micro_usdc`, may each be a list instead of one number: member i
+(from 1) takes item (i − 1) mod the list's length. Every other key is one
+value for all members. The lists of an entry are of one length, from 1 to
+its count. An empty list, a list longer than the count, lists of unequal
+length, or a list in an entry without `count` is `SCENARIO_UNREADABLE`.
+Each member is then read as an entry of its own, and a refusal names the
+member (`PRICE_NOT_ON_FACE: node-02: ...`). A delegator's `start_on` may
+name a counted orchestrator entry: member i of the delegator entry starts
+on that entry's member (i − 1) mod its count.
 
 **Capabilities.** Each capability names its `runner`, and may name
 `hold_ms`, a whole number of milliseconds (else `SCENARIO_UNREADABLE`):

@@ -45,7 +45,7 @@ from world import STAKE_ACTS as STAKE_ARGS, Job, NodeView, OfferView, RoundRead,
 sys.path.insert(0, str(upstream.ROOT / "demo"))
 import common as c  # noqa: E402
 
-DEPLOYMENT = "full-local.json"
+DEPLOYMENT = scenario.DEPLOYMENT  # the deployment the reader holds every offer to
 c.use(DEPLOYMENT)
 # The run's processes, keys and logs: the demo's layout, in the simulator's cache.
 c.RUN = upstream.CACHE / "live"
@@ -59,6 +59,8 @@ ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should ta
 EXPLORER_WAIT = 120
 NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-25)
 MOST_ROUNDS = 840  # the longest unbonding period or reward delay (R-25)
+FIRST_PORT = 100   # the run's own ports start this far above the base, past the demo's
+PORT_LIMIT = 32768  # the first port of the machine's ephemeral range: every port lies below it
 ACTING = 16        # participants whose acts on stake are sent at once
 REDEEM = "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"
 CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
@@ -146,6 +148,31 @@ def answers(items: list[tuple[str, str, tuple]]) -> list[list[int]]:
             raise c.Failed(f"eth_call {item[1]}: {a['error']}")
         out.append([int(a["result"][2 + i:66 + i], 16) for i in range(0, len(a["result"]) - 2, 64)])
     return out
+
+
+def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
+    """The run's own ports, from the file, beside the demo's below base + 100:
+    from base + 100 two per orchestrator (its node and metrics), then two per
+    app (its signer and metrics), then discovery and one runner a capability. The
+    whole layout must lie below PORT_LIMIT, under the ephemeral range, or the
+    run is refused before anything starts."""
+    ports, at = {}, base + FIRST_PORT
+    for o in s.orchestrators:
+        ports[f"orch-{o.name}"], ports[f"orch-{o.name}-metrics"] = at, at + 1
+        at += 2
+    for a in s.apps:
+        ports[f"signer-{a.name}"], ports[f"signer-{a.name}-metrics"] = at, at + 1
+        at += 2
+    ports["sim-discovery"], ports["sim-discovery-metrics"] = at, at + 1
+    at += 2
+    for capability in s.capabilities:  # one runner a capability, holding its jobs hold_ms
+        ports[f"sim-runner-{capability}"] = at
+        at += 1
+    last = at - 1
+    if last >= PORT_LIMIT:
+        raise c.NotRun(f"the file needs {last + 1 - base} ports from LP2_DEMO_PORT_BASE {base}, to {last}: a port at"
+                       f" {PORT_LIMIT} or above may be taken by an outgoing connection; set a lower base")
+    return ports
 
 
 def usd(micro: int) -> str:
@@ -258,14 +285,8 @@ class LiveWorld:
     # --- setup ----------------------------------------------------------------
 
     def ports(self) -> None:
-        base = c.BASE + 100
-        for i, o in enumerate(self.s.orchestrators):
-            c.PORT[f"orch-{o.name}"], c.PORT[f"orch-{o.name}-metrics"] = base + 2 * i, base + 2 * i + 1
-        for i, a in enumerate(self.s.apps):
-            c.PORT[f"signer-{a.name}"], c.PORT[f"signer-{a.name}-metrics"] = base + 100 + 2 * i, base + 101 + 2 * i
-        c.PORT["sim-discovery"], c.PORT["sim-discovery-metrics"] = base + 201, base + 202
-        for i, capability in enumerate(self.s.capabilities):  # one runner a capability, holding its jobs hold_ms
-            c.PORT[f"sim-runner-{capability}"] = base + 203 + i
+        c.PORT.update(layout(self.s, c.BASE))
+        self.say(f"  ports {c.BASE} to {max(c.PORT.values())}: a second run sets LP2_DEMO_PORT_BASE above the last")
 
     def url(self, node: str) -> str:
         return f"http://127.0.0.1:{c.PORT[f'orch-{node}']}"

@@ -1,0 +1,18 @@
+# node-02 prices upscale at 1200000, which advertises 1199999: above the
+# 1000000 micro-USDC (1 USD) the deployment's signers pay at most.
+name = "price-over-ceiling"
+seed = 7
+rounds = 3
+
+[capabilities]
+caption = { runner = "hello-world" }
+upscale = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "node"
+count = 2
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 },
+  { capability = "upscale", price_micro_usdc = [900000, 1200000], capacity = 2, cost_micro_usdc = 400000 },
+]

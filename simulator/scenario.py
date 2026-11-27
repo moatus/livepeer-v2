@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import tomllib
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
 SCENARIO_UNREADABLE = "SCENARIO_UNREADABLE"
@@ -28,6 +29,7 @@ MILLION = 10**6
 MAX_FACES = 100  # a price is 1 to 100 whole faces of its node
 ONE_AFTER_ANOTHER, AT_ONCE = "one_after_another", "at_once"  # an app's `send`
 STAY = "stay_with_last"  # the route whose option, first_route, names another route
+DEPLOYMENT = "full-local.json"  # the deployment a live run pins, in deployments/: its signers' price limit binds every offer
 # Each strategy's options: keys of its entry that no other strategy takes, each required.
 OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",)}
 
@@ -231,10 +233,15 @@ TOP = {"name": str, "seed": int, "rounds": int, "capabilities": dict,
        "buyback": dict, "traders": list, "announcements": list}
 TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
 CAPABILITY = {"runner": str, "hold_ms": int}
+# An orchestrator's or app's `count` is read by members(), before its entry.
 ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face_micro_usdc": int, "strategy": str}
 OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micro_usdc": int}
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
        "demand_from": list, "send": str, "first_route": str}
+# The keys a counted entry may give as a list, one item per member: the
+# orchestrator's own and each offer's. Every other key is one value for all members.
+LISTED = ("self_stake_lpt", "ticket_face_micro_usdc")
+OFFER_LISTED = ("price_micro_usdc",)
 STEP = {"round": int, "demand": dict}
 BUYBACK = {"pool_usdc_micro_usdc": int, "pool_lpt": int, "buys": str}
 BUYS = ("after_drain", "on_schedule")
@@ -291,7 +298,8 @@ def parse(text: str) -> Scenario:
             hold_ms[capability] = spec["hold_ms"]
 
     orchestrators = []
-    for raw in table_list(top, "orchestrators"):
+    counted: dict[str, list[str]] = {}  # each counted orchestrator entry's name: its members, in order
+    for raw in members(table_list(top, "orchestrators"), claim, counted, LISTED, OFFER_LISTED):
         entry(raw, ORCHESTRATOR, raw.get("name"), required=("name", "self_stake_lpt", "offers"))
         name = claim(raw["name"])
         offers = []
@@ -313,12 +321,13 @@ def parse(text: str) -> Scenario:
                 raise ScenarioError(PRICE_NOT_ON_FACE, name, f"{o['capability']} at {o['price_micro_usdc']} is not"
                                     f" 1 to {MAX_FACES} whole faces of {face}")
             checked.append(Offer(o["capability"], o["price_micro_usdc"], o["capacity"], o["cost_micro_usdc"], faces))
+            within_ceiling(name, checked[-1])
         strategy = raw.get("strategy", "hold")
         known(strategy, strategies.ORCHESTRATOR_STRATEGIES, name, "orchestrator strategy")
         orchestrators.append(Orchestrator(name, raw["self_stake_lpt"], face, tuple(checked), strategy))
 
     apps = []
-    for raw in table_list(top, "apps"):
+    for raw in members(table_list(top, "apps"), claim, {}):
         entry(raw, APP, raw.get("name"), required=("name", "budget_micro_usdc", "route", "demand"))
         name = claim(raw["name"])
         known(raw["route"], strategies.ROUTES, name, "route")
@@ -352,17 +361,15 @@ def parse(text: str) -> Scenario:
     for raw in table_list(top, "delegators"):
         entry(raw, DELEGATOR, raw.get("name"), required=("name", "lpt", "strategy", "start_on"))
         known(raw["strategy"], strategies.STRATEGIES, raw["name"], "strategy")
-        known(raw["start_on"], nodes, raw["name"], "node")
+        known(raw["start_on"], [*nodes, *counted], raw["name"], "node")
         options(raw, raw["strategy"])
         count = raw.get("count")
         valid(raw["name"])
-        if count is None:
-            expanded = [raw["name"]]
-        else:
-            width = max(2, len(str(count)))
-            expanded = [f"{raw['name']}-{i:0{width}d}" for i in range(1, count + 1)]
-        for name in expanded:
-            delegators.append(Delegator(claim(name), raw["lpt"], raw["strategy"], raw["start_on"],
+        expanded = [raw["name"]] if count is None else numbered(raw["name"], count)
+        # start_on naming a counted entry: member i starts on its member (i - 1) mod n.
+        on = counted.get(raw["start_on"], [raw["start_on"]])
+        for i, name in enumerate(expanded):
+            delegators.append(Delegator(claim(name), raw["lpt"], raw["strategy"], on[i % len(on)],
                                         raw.get("chance_millionths", 0), raw.get("fee_rounds", 0)))
 
     pool = buyback(top["buyback"]) if "buyback" in top else None
@@ -483,6 +490,77 @@ def calendar(raw: list[dict], changed: dict[str, int], rounds: int) -> tuple[Ann
             named = tuple((k, v) for k, v in item["values"].items() if ADJUSTABLE[k][0] == group)
             out.append(Announcement(r, group, tuple(group_values(group, values)), named, r + NOTICE_ROUNDS))
     return tuple(out)
+
+
+def numbered(name: str, count: int) -> list[str]:
+    """A counted entry's members: <name>-01 to <name>-<count>, as wide as count's digits, at least two."""
+    width = max(2, len(str(count)))
+    return [f"{name}-{i:0{width}d}" for i in range(1, count + 1)]
+
+
+def members(items: list[dict], claim, counted: dict[str, list[str]], lists: tuple[str, ...] = (),
+            offer_lists: tuple[str, ...] = ()) -> list[dict]:
+    """Each orchestrator or app of the entries, as an entry of its own. An
+    entry without `count` is one, as written. With `count = n` it is n
+    members, <name>-01 to <name>-n, each with the entry's values, and its own
+    name is claimed too, so no participant can take it; `counted` gets its
+    members. A key of `lists` (or each offer's of `offer_lists`) may then be a
+    list, all of one length from 1 to n: member i takes item (i - 1) mod length."""
+    out = []
+    for raw in items:
+        found = [(raw, key) for key in lists if isinstance(raw.get(key), list)]
+        if isinstance(raw.get("offers"), list):
+            found += [(o, key) for o in raw["offers"] if isinstance(o, dict) for key in offer_lists
+                      if isinstance(o.get(key), list)]
+        if "count" not in raw and not found:
+            out.append(raw)
+            continue
+        name = raw.get("name")
+        if not isinstance(name, str):
+            raise ScenarioError(SCENARIO_UNREADABLE, "an entry", "name is missing")
+        if "count" not in raw:
+            raise ScenarioError(SCENARIO_UNREADABLE, name, f"{found[0][1]} is a list only in an entry with count")
+        count = raw["count"]
+        whole(count, name, "count", positive=True)
+        lengths = {len(table[key]) for table, key in found}
+        if found and (len(lengths) > 1 or not 1 <= lengths.pop() <= count):
+            raise ScenarioError(SCENARIO_UNREADABLE, name, f"its lists are of one length, from 1 to its count, {count}")
+        claim(name)
+        for i, member in enumerate(numbered(name, count)):
+            values = {k: v for k, v in raw.items() if k != "count"}
+            values["name"] = member
+            for key in lists:
+                if isinstance(raw.get(key), list):
+                    values[key] = raw[key][i % len(raw[key])]
+            if isinstance(raw.get("offers"), list):
+                values["offers"] = [{k: v[i % len(v)] if k in offer_lists and isinstance(v, list) else v
+                                     for k, v in o.items()} if isinstance(o, dict) else o for o in raw["offers"]]
+            counted.setdefault(name, []).append(member)
+            out.append(values)
+    return out
+
+
+@cache
+def price_ceiling_micro_usdc() -> int:
+    """The highest price a node may advertise: the deployment's max_fixed_price_usd,
+    which its signers pay at most, in micro-USDC at its fixed rate of wei_per_usd
+    (one unit of the chain's token to the micro-USDC)."""
+    import json
+    from fractions import Fraction
+    try:
+        manifest = json.loads((Path(__file__).resolve().parent.parent / "deployments" / DEPLOYMENT).read_text())
+        return int(Fraction(manifest["signer_limits"]["max_fixed_price_usd"]) * int(manifest["price"]["wei_per_usd"]))
+    except (OSError, ValueError, KeyError) as error:
+        raise ScenarioError(SCENARIO_UNREADABLE, DEPLOYMENT, f"the deployment's price limit cannot be read: {error}") from None
+
+
+def within_ceiling(name: str, offer: Offer) -> None:
+    """An offer the deployment's signers would pay: its advertised price, P - 1,
+    is at most the deployment's maximum price (price_ceiling_micro_usdc)."""
+    ceiling = price_ceiling_micro_usdc()
+    if offer.advertised_micro_usdc > ceiling:
+        raise ScenarioError(VALUE_OUT_OF_RANGE, name, f"{offer.capability} at {offer.price_micro_usdc} advertises"
+                            f" {offer.advertised_micro_usdc}, above the deployment's maximum price of {ceiling}")
 
 
 def buyback(raw: dict) -> Buyback:

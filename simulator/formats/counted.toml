@@ -1,0 +1,30 @@
+name = "counted"
+seed = 7
+rounds = 3
+
+[capabilities]
+caption = { runner = "hello-world" }
+upscale = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "node"
+count = 4                                 # node-01 to node-04; "node" names the entry, not a participant
+self_stake_lpt = [1000, 500]              # node-01 and node-03 1000, node-02 and node-04 500
+offers = [
+  { capability = "caption", price_micro_usdc = [250000, 300000], capacity = 4, cost_micro_usdc = 60000 },
+  { capability = "upscale", price_micro_usdc = [1000000, 900000], capacity = 2, cost_micro_usdc = 400000 },
+]
+
+[[apps]]
+name = "app"
+count = 3                                 # app-01 to app-03, each with these values
+budget_micro_usdc = 100000000
+route = "stake_weighted"
+demand = { caption = 2, upscale = 1 }
+
+[[delegators]]
+name = "holder"
+count = 6
+lpt = 200
+strategy = "hold"
+start_on = "node"                         # holder-01 on node-01, ..., holder-05 on node-01 again

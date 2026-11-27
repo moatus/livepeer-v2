@@ -165,6 +165,75 @@ def stake_lpt(s: scenario.Scenario, node: str) -> int:
     return own + sum(d.lpt for d in s.delegators if d.start_on == node)
 
 
+def check_counted(_: scenario.Scenario) -> None:
+    """counted.toml: counted orchestrators and apps, lists by member, start_on a
+    counted entry; the refusals of a list, of a counted entry's own name, and of
+    a price over the deployment's maximum."""
+    s = scenario.read(FORMATS / "counted.toml")
+    nodes = {o.name: o for o in s.orchestrators}
+    expect("counted nodes", list(nodes), ["node-01", "node-02", "node-03", "node-04"])
+    expect("a listed stake by member", [o.self_stake_lpt for o in s.orchestrators], [1000, 500, 1000, 500])
+    expect("each member's face and faces a price", [(o.face_micro_usdc, [x.faces for x in o.offers]) for o in s.orchestrators],
+           [(250000, [1, 4]), (300000, [1, 3])] * 2)
+    expect("counted apps", [(a.name, a.route, a.demand) for a in s.apps],
+           [(f"app-0{i}", "stake_weighted", {"caption": 2, "upscale": 1}) for i in (1, 2, 3)])
+    expect("start_on a counted entry, member by member", [(d.name, d.start_on) for d in s.delegators],
+           [(f"holder-0{i}", f"node-0{(i - 1) % 4 + 1}") for i in range(1, 7)])
+    text = (FORMATS / "counted.toml").read_text()
+    wider = scenario.parse(text.replace("count = 3 ", "count = 100 ").replace("count = 4 ", "count = 9 "))
+    expect("a count's width", ([a.name for a in wider.apps][::99], [o.name for o in wider.orchestrators][-1]),
+           (["app-001", "app-100"], "node-09"))
+    added = scenario.parse(text + '\n[[apps]]\nname = "late"\ncount = 2\nbudget_micro_usdc = 1\nroute = "lowest_price"\n'
+                                  'demand = { caption = 1 }\n')
+    expect("adding an entry changes no other entry's members or draws",
+           [(a.name, s.draw(a.name, 2, "demand/caption")) for a in s.apps],
+           [(a.name, added.draw(a.name, 2, "demand/caption")) for a in added.apps][:3])
+    refused(("an empty list", text.replace("[1000, 500]", "[]")),
+            ("lists longer than count", text.replace("count = 4 ", "count = 1 ")),
+            ("lists of unequal length", text.replace("[1000, 500]", "[1000, 500, 750]")),
+            ("a list of a key no list may give", text.replace("budget_micro_usdc = 100000000", "budget_micro_usdc = [1, 2]")),
+            ("a count of zero", text.replace("count = 4 ", "count = 0 ")),
+            code=scenario.SCENARIO_UNREADABLE)
+    refused(("a participant named as a counted entry's member", text.replace('name = "app"\ncount = 3', 'name = "node-02"')),
+            code=scenario.DUPLICATE_NAME)
+    try:
+        scenario.parse(text.replace("[250000, 300000]", "[250000, 350000]"))
+    except scenario.ScenarioError as error:
+        expect("a member's refusal names the member", (error.code, error.name), (scenario.PRICE_NOT_ON_FACE, "node-02"))
+
+    def priced(price: int) -> str:  # node-02's two offers at one price, one face each
+        return text.replace("[1000000, 900000]", f"[1000000, {price}]").replace("[250000, 300000]", f"[250000, {price}]")
+    ceiling = scenario.price_ceiling_micro_usdc()
+    expect("the deployment's maximum price, in micro-USDC", ceiling, 1000000)
+    expect("a price that advertises the maximum is read",
+           scenario.parse(priced(ceiling + 1)).orchestrators[1].offers[1].advertised_micro_usdc, ceiling)
+    refused(("a price that advertises one over the maximum", priced(ceiling + 2)), code=scenario.VALUE_OUT_OF_RANGE)
+
+
+def check_ports(_: scenario.Scenario) -> None:
+    """The live world's port layout from the file: no cap per kind, one port
+    each, and a layout reaching 32768 refused before anything starts."""
+    import live
+    text = (FORMATS / "counted.toml").read_text()
+    many = scenario.parse(text.replace("count = 3 ", "count = 51 "))
+    base = live.c.BASE  # the demo's ports, in live.c.PORT, are laid out from it
+    ports = live.layout(many, base)
+    demo = {k: v for k, v in live.c.PORT.items() if not k.startswith(("orch-", "signer-", "sim-"))}
+    expect("51 apps: every port its own", len(set(ports.values()) | set(demo.values())), len(ports) + len(demo))
+    expect("51 apps: the run's ports above the demo's", min(ports.values()) > max(demo.values()), True)
+    expect("51 apps: the last port", max(ports.values()), base + 100 + 2 * (4 + 51) + 2 + 1)
+    # 4 nodes, 50 apps and 2 capabilities end at base + 100 + 2 * (4 + 50) + 2 + 1 = base + 211.
+    fits = scenario.parse(text.replace("count = 3 ", "count = 50 "))
+    expect("a layout ending at 32767 is laid out", max(live.layout(fits, 32556).values()), 32767)
+    try:
+        live.layout(fits, 32557)
+    except live.c.NotRun as error:
+        expect("a layout reaching 32768 is refused, naming the ports and the base",
+               ("212 ports" in str(error), "32557" in str(error)), (True, True))
+    else:
+        FAILURES.append("a layout reaching 32768 was laid out, expected a refusal")
+
+
 def check_routes(_: scenario.Scenario) -> None:
     """formats/routes.toml: a stake_weighted route's draws and the nodes they
     give, and an app's demand steps as the reader reads them."""
@@ -1686,6 +1755,7 @@ def main() -> int:
                        ("jobs at once, and what a refused job books", check_at_once),
                        ("the launcher holds a job", check_hold),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
+                       ("counted.toml reads", check_counted), ("the live port layout", check_ports),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("the fast way", check_fast),

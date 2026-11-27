@@ -1,0 +1,19 @@
+# A counted entry claims its own name too: no app may be named node.
+name = "counted-name"
+seed = 7
+rounds = 3
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "node"
+count = 2
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "node"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 3 }

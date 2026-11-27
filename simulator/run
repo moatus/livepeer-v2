@@ -20,7 +20,9 @@ over the calculator (fast.py), in seconds, and leaves the same record.
 a record whose round lines' own sums differ from what they are summed from.
 
 Exit 0 RECONCILED, 1 any other outcome or a refused file, 2 could not run.
-LP2_DEMO_PORT_BASE moves the ports, as for the demo. A test fault,
+LP2_DEMO_PORT_BASE moves the ports, as for the demo. A live run lays out its
+own ports from the file above them (live.layout), and is refused INCOMPLETE
+before anything starts when its last port would reach 32768. A test fault,
 LP2_SIMULATOR_TEST_FAULT=advertise-at-price:<node>/<capability>, has that node
 advertise that offer at exactly its price, so each of its jobs settles one
 ticket more than it books; such a run ends SETTLED_OVER_BOOKED. A scenario

@@ -1,0 +1,38 @@
+# 64 nodes, 100 apps and 500 delegators in three entries: more apps is a
+# larger count. Each app sends its caption and upscale jobs stake-weighted
+# over every node, so each app-node pair stays far under the node's
+# redemption rate.
+name = "hundred-apps"
+seed = 64
+rounds = 6
+
+[deployment]                              # each listed in run.json as a stand-in
+reward_delay_rounds = 1                   # the rulebook's 7: nodes claim within the 6 rounds
+
+[capabilities]
+caption = { runner = "hello-world" }
+upscale = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "node"
+count = 64
+self_stake_lpt = [1000, 500, 2000, 750]
+strategy = "claim_due"
+offers = [
+  { capability = "caption", price_micro_usdc = [250000, 300000, 200000, 250000], capacity = 4, cost_micro_usdc = 60000 },
+  { capability = "upscale", price_micro_usdc = [1000000, 900000, 1000000, 750000], capacity = 2, cost_micro_usdc = 400000 },
+]
+
+[[apps]]
+name = "app"
+count = 100
+budget_micro_usdc = 100000000
+route = "stake_weighted"
+demand = { caption = 2, upscale = 1 }
+
+[[delegators]]
+name = "holder"
+count = 500
+lpt = 200
+strategy = "hold"
+start_on = "node"
