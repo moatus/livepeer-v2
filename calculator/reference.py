@@ -1170,7 +1170,9 @@ def buyback(inputs: dict, parameters: Parameters) -> dict:
     observations = None          # (O0, O1), each (cumulative, time)
     bought, refused = [], []
     pool_states = []
-    settings = Settings(parameters, inputs.get("authority"))
+    observe_pool = boolean(inputs.get("observe_pool", False))
+    settings = (Settings(parameters, inputs.get("authority"))
+                if any(s.get("action") == "announce" for s in inputs["steps"]) else None)
     previous_round, previous_time, labels = 1, 0, set()
 
     for s in inputs["steps"]:
@@ -1195,7 +1197,9 @@ def buyback(inputs: dict, parameters: Parameters) -> dict:
         if action == "job":
             # R-03: the node's cut floors; the network share is the rest.
             face = integer(s["face_micro_usdc"])
-            held += face - face * settings.values_at(1, now_round)[0] // MILLION
+            cut = (settings.values_at(1, now_round)[0] if settings
+                   else parameters.node_cut_millionths)
+            held += face - face * cut // MILLION
 
         elif action == "seed":
             pool.move(now, integer(s["usdc_micro_usdc"]), integer(s["lpt_wei"]), 0)
@@ -1207,7 +1211,8 @@ def buyback(inputs: dict, parameters: Parameters) -> dict:
                 raise ValueError(f"{where}: a swap needs both reserves")
             selling = "lpt_wei" in s
             quantity = integer(s["lpt_wei"] if selling else s["usdc_micro_usdc"])
-            received = amount_out(quantity, pool.lpt, pool.usdc) if selling else amount_out(quantity, pool.usdc, pool.lpt)
+            received = (amount_out(quantity, pool.lpt, pool.usdc) if selling
+                        else amount_out(quantity, pool.usdc, pool.lpt))
             if received == 0:
                 token = "USDC" if selling else "LPT"
                 raise ValueError(f"{where}: a swap must receive some {token}")
@@ -1282,7 +1287,9 @@ def buyback(inputs: dict, parameters: Parameters) -> dict:
         if code:
             refused.append({"step": label, "code": code, **({"args": args} if args else {})})
 
-    return {"bought": bought, "refused": refused, **({"pool_states": pool_states} if inputs.get("observe_pool", False) else {}), "held_micro_usdc": held,
+    return {"bought": bought, "refused": refused,
+            **({"pool_states": pool_states} if observe_pool else {}),
+            "held_micro_usdc": held,
             "reserve_usdc_micro_usdc": pool.usdc, "reserve_lpt_wei": pool.lpt,
             "lpt_supply_wei": supply}
 

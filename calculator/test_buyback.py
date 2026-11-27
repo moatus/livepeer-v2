@@ -1,4 +1,4 @@
-"""A buyback case is any run of its five actions, not only the four frozen ones."""
+"""A buyback case is any run of its six actions, not only the four frozen ones."""
 import copy
 import json
 from pathlib import Path
@@ -152,12 +152,15 @@ class BuybackCases(unittest.TestCase):
             dict(action="seed", usdc_micro_usdc="1000", lpt_wei="1000"),
             dict(action="swap", usdc_micro_usdc="100"),
             dict(action="swap", lpt_wei="90"),
+            dict(action="poke"),
             dict(action="poke"))
         self.assertEqual(result["pool_states"], [
             dict(step="0", usdc_micro_usdc=1000, lpt_wei=1000),
             dict(step="1", usdc_micro_usdc=1100, lpt_wei=910),
             dict(step="2", usdc_micro_usdc=1002, lpt_wei=1000),
-            dict(step="3", usdc_micro_usdc=1002, lpt_wei=1000)])
+            dict(step="3", usdc_micro_usdc=1002, lpt_wei=1000),
+            dict(step="4", usdc_micro_usdc=1002, lpt_wei=1000)])
+        self.assertEqual(result["refused"][0]["code"], "NOT_DUE")
 
     def test_sell_cumulative_and_buy_after_fall(self):
         # Sell 1000 into 1000/1000: floor(997000000/1997000)=499.
@@ -187,11 +190,37 @@ class BuybackCases(unittest.TestCase):
             self.assertEqual(result["held_micro_usdc"], held)
 
     def test_swap_input_token(self):
-        for fields in ({}, dict(lpt_wei="1", usdc_micro_usdc="1"),
-                       dict(lpt_wei="0")):
-            with self.assertRaisesRegex(ValueError, "buyback input error"):
+        for fields in ({}, dict(lpt_wei="100", usdc_micro_usdc="100")):
+            with self.assertRaisesRegex(ValueError, "exactly one"):
                 self.market(dict(action="seed", usdc_micro_usdc="1000", lpt_wei="1000"),
                             dict(action="swap", **fields))
+        with self.assertRaisesRegex(ValueError, "must receive some USDC"):
+            self.market(dict(action="seed", usdc_micro_usdc="1000", lpt_wei="1000"),
+                        dict(action="swap", lpt_wei="0"))
+
+    def test_refused_announcement(self):
+        inputs = dict(lpt_supply_wei="1", authority="A", steps=[
+            dict(step="0", round="2", time="0", action="announce",
+                 caller="B", group="1", values=["800000", "200000"]),
+            dict(step="1", round="9", time="0", action="job", face_micro_usdc="1000")])
+        result = buyback(inputs, self.parameters)
+        self.assertEqual(result["refused"], [dict(step="0", code="NOT_AUTHORIZED")])
+        self.assertEqual(result["held_micro_usdc"], 500)
+        del inputs["authority"]
+        self.reject(inputs, "announcements need an authority")
+
+    def test_no_announcements_preserves_parameters(self):
+        parameters = replace(self.parameters, emission_half_life_rounds=11)
+        self.assertEqual(buyback(self.walk["inputs"], parameters),
+                         buyback(self.walk["inputs"], self.parameters))
+
+    def test_observe_pool_boolean(self):
+        inputs = dict(lpt_supply_wei="1", steps=[])
+        for value in ("false", "true", 0, 1, None, [], {}):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "expected a boolean"):
+                buyback(dict(inputs, observe_pool=value), self.parameters)
+        self.assertNotIn("pool_states", buyback(dict(inputs, observe_pool=False), self.parameters))
+        self.assertEqual(buyback(dict(inputs, observe_pool=True), self.parameters)["pool_states"], [])
 
     def reject(self, inputs, message):
         with self.assertRaisesRegex(ValueError, 'buyback input error.*' + message):
