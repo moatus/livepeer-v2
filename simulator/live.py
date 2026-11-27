@@ -423,8 +423,11 @@ Unit = "fixed"
         with contextlib.suppress(c.Failed):
             wait(f"the explorer's index to reach block {target}", caught_up, EXPLORER_WAIT, every=2)
         network = get_json(f"http://127.0.0.1:{port}/network.json") or {}
+        pages = [("/orchestrators.json", "orchestrators"), ("/apps.json", "apps")]
+        # Each node's page lists its holders.
+        pages += [(f"/orchestrators/{c.ADDR[o.name]}.json", "holders") for o in self.s.orchestrators]
         names = {}
-        for path, key in (("/orchestrators.json", "orchestrators"), ("/apps.json", "apps")):
+        for path, key in pages:
             for row in (get_json(f"http://127.0.0.1:{port}{path}") or {}).get(key) or []:
                 for n in self.names():
                     if row.get("address", "").lower() == c.ADDR[n].lower():

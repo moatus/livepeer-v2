@@ -2,6 +2,7 @@ package index
 
 import (
 	"math/big"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -128,6 +129,18 @@ type Totals struct {
 	FeePots   map[common.Address]map[uint64]*big.Int
 	FeesOut   map[common.Address]map[common.Address]*big.Int
 	Released  map[common.Address]map[common.Address]*big.Int
+	// Holders is each node's holders, in the order the StakeLedger's
+	// events first pair them: a Bonded, Unbonded or Rebonded names its
+	// node, and a TransferStarted or TransferUnbonded both its nodes. A
+	// pair stays once found, whatever its bond is now.
+	Holders map[common.Address][]common.Address
+}
+
+// pair adds holder to node's holders, once.
+func (t *Totals) pair(holder, node common.Address) {
+	if !slices.Contains(t.Holders[node], holder) {
+		t.Holders[node] = append(t.Holders[node], holder)
+	}
 }
 
 // ShareAt is what node keeps of its USDC half in round now, and the share
@@ -166,7 +179,8 @@ func newTotals() *Totals {
 		Shares: map[uint64]Shares{}, Credits: map[uint64]*Credit{}, BoughtClaims: map[common.Address]map[uint64]BoughtClaim{},
 		Unpaid:    map[uint64]Burn{},
 		FeeShares: map[common.Address]*FeeShare{}, FeePots: map[common.Address]map[uint64]*big.Int{},
-		FeesOut: map[common.Address]map[common.Address]*big.Int{}, Released: map[common.Address]map[common.Address]*big.Int{}}
+		FeesOut: map[common.Address]map[common.Address]*big.Int{}, Released: map[common.Address]map[common.Address]*big.Int{},
+		Holders: map[common.Address][]common.Address{}}
 }
 
 func (t *Totals) payer(a common.Address) *Payer {
@@ -265,6 +279,11 @@ func (t *Totals) fold(e *Event) {
 		addTo(t.FeesOut, e.Addr("node"), e.Addr("holder"), e.Int("amount"))
 	case "FeePotsReleased":
 		addTo(t.Released, e.Addr("node"), e.Addr("payout"), e.Int("amount"))
+	case "Bonded", "Unbonded", "Rebonded":
+		t.pair(e.Addr("holder"), e.Addr("node"))
+	case "TransferStarted", "TransferUnbonded":
+		t.pair(e.Addr("holder"), e.Addr("from"))
+		t.pair(e.Addr("holder"), e.Addr("to"))
 	case "RoundStarted":
 		r := e.Int("round").Uint64()
 		t.Starts[r] = e.Block

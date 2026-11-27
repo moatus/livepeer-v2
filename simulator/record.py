@@ -271,7 +271,8 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
             return outcome(INCOMPLETE, len(rounds) + 1, "the run stopped in the drain, with booked not yet settled")
         return outcome(BOOKED_UNSETTLED, len(rounds), "; ".join(f"{app} booked {v} micro-USDC more on {node} than"
                                                                 f" settled" for (app, node), v in sorted(left.items())))
-    listed = [o.name for o in s.orchestrators] + [a.name for a in s.apps]  # the explorer lists nodes and payers
+    # The explorer lists nodes, payers, and each node's holders on its page.
+    listed = [o.name for o in s.orchestrators] + [a.name for a in s.apps] + [d.name for d in s.delegators]
     unnamed = [n for n in listed if run["explorer"]["names"].get(n) != n] if live else []
     if unnamed:
         return outcome(INCOMPLETE, len(rounds), f"the explorer does not name {', '.join(unnamed)}")

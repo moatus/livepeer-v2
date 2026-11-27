@@ -63,6 +63,13 @@ type nodeViews struct {
 	eth                                             hexutil.Big
 	ethReq                                          *rpc.BatchElem
 	rows                                            []rowViews
+	holders                                         []holderView
+}
+
+// holderView is one holder's bond with the node at the snapshot's round.
+type holderView struct {
+	holder common.Address
+	bond   *view
 }
 
 type rowViews struct {
@@ -207,6 +214,18 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 			bond:     &view{what: "the own bond this round of " + n.Hex(), to: e.cfg.ledger, method: "bondAt", args: []any{n, n, rn}, keep: always},
 		}
 		vs = append(vs, w.operator, w.payout, w.stake, w.cut, w.bond)
+		// Each holder the ledger's events pair with the node but the node
+		// itself, whose own bond is w.bond: its bond at the same round as
+		// the node's stake, which counts it from that round's start.
+		for _, h := range t.Holders[n] {
+			if h == n {
+				continue
+			}
+			v := &view{what: "the bond this round of " + h.Hex() + " with " + n.Hex(), to: e.cfg.ledger, method: "bondAt",
+				args: []any{h, n, rn}, keep: always}
+			w.holders = append(w.holders, holderView{holder: h, bond: v})
+			vs = append(vs, v)
+		}
 		for k := now; k >= 1 && k+recentRounds >= now; k-- {
 			kn := new(big.Int).SetUint64(k)
 			row := rowViews{round: k, stake: &view{what: fmt.Sprintf("round %d's stake of %s", k, n.Hex()), to: e.cfg.ledger,
@@ -461,7 +480,11 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 			}
 			node.Rounds = append(node.Rounds, out)
 		}
-		doc := &NodeDoc{Node: node, Testnet: testnet}
+		holders := []Holder{}
+		for _, h := range w.holders {
+			holders = append(holders, Holder{Named: Named{Address: h.holder}, Bond: r.int(h.bond)})
+		}
+		doc := &NodeDoc{Node: node, Testnet: testnet, Holders: &holders}
 		byPayer, byRound, claims := []NamedFlow{}, []RoundFlow{}, []ClaimRow{}
 		for _, p := range t.Payers {
 			if f, ok := t.PayerOf[p].ByNode[n]; ok {

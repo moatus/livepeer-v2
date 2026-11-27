@@ -18,8 +18,8 @@
 // the file is read to its last checkpoint and anything after it (a page cut
 // short by a kill) is dropped. A lock file in the folder refuses a second
 // reader. A file that belongs to another chain, Controller or first block
-// is refused, never rebuilt. A file of format 1, which knew fewer events,
-// is emptied to its first line and read again from the first block once
+// is refused, never rebuilt. A file of an earlier format, which knew fewer
+// events, is emptied to its first line and read again from the first block once
 // its deployment is known to be the same (Begin): the index is derived
 // from the chain, so nothing is lost. A second file, rounds.jsonl, holds
 // what each ended round fixes that only views give (rounds.go); it is
@@ -47,13 +47,14 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-// Format is the file's format. A reader reads format 1 only to rebuild
-// it, and refuses any other.
-const Format = 2
+// Format is the file's format. A reader reads an earlier format only to
+// rebuild it, and refuses any other.
+const Format = 3
 
-// rebuilt is the format a reader empties and reads again: it lacked the
-// events of Claims' share mints and of what is bought and not burned.
-const rebuilt = 1
+// rebuilt says whether a reader empties a file of format f and reads it
+// again: format 1 lacked the events of Claims' share mints and of what is
+// bought and not burned, format 2 the StakeLedger's bond events.
+func rebuilt(f int) bool { return f >= 1 && f < Format }
 
 // FileName is the index's file in its folder.
 const FileName = "events.jsonl"
@@ -75,7 +76,7 @@ type checkpoint struct {
 // Contracts are the addresses whose events the index reads, besides the
 // buyback executors it finds itself.
 type Contracts struct {
-	Registry, Broker, Claims, Clock, Parameters common.Address
+	Registry, Broker, Claims, Clock, Parameters, Ledger common.Address
 }
 
 // Index is the events of one deployment and their sums.
@@ -86,7 +87,7 @@ type Index struct {
 	headerLine []byte // the first line, as written: rounds.jsonl's too
 	headerEnd  int64  // the file's length with its first line alone
 	rounds     *rounds
-	// old is a file of the format rebuilt, read no further than its first
+	// old is a file of a format rebuilt, read no further than its first
 	// line: Begin empties it once the deployment is known to be its own.
 	old bool
 
@@ -191,11 +192,11 @@ func (ix *Index) load() error {
 			if err := json.Unmarshal(line, &h); err != nil {
 				return fmt.Errorf("%s line 1 is not the index's first line: %w", ix.path, err)
 			}
-			if h.Format != Format && h.Format != rebuilt {
+			if h.Format != Format && !rebuilt(h.Format) {
 				return fmt.Errorf("%w: %s is in format %d; this reader reads format %d: use a new folder", ErrFormat, ix.path, h.Format, Format)
 			}
 			ix.header, ix.headerLine, ix.headerEnd, keep = &h, bytes.Clone(line), offset, offset
-			if h.Format == rebuilt {
+			if rebuilt(h.Format) {
 				// Nothing after the first line is read: Begin empties it.
 				ix.old = true
 				if _, err := ix.file.Seek(0, io.SeekEnd); err != nil {
@@ -278,7 +279,7 @@ func (ix *Index) Begin(h Header) error {
 		if !ix.old {
 			return nil
 		}
-		// A file of the format rebuilt, of this deployment: its first line
+		// A file of a format rebuilt, of this deployment: its first line
 		// is written again in this format, and the rest goes by reset, the
 		// path a rollback takes.
 		if err := ix.file.Truncate(0); err != nil {
@@ -399,7 +400,8 @@ func emitters(c Contracts) map[string]common.Address {
 		"FeeSettled": c.Broker, "FeeShared": c.Broker, "FeeShareSet": c.Broker, "FeesWithdrawn": c.Broker,
 		"FeePotsReleased": c.Broker, "Claimed": c.Claims, "RoundSharesMinted": c.Claims, "BoughtCredited": c.Claims,
 		"BoughtClaimed": c.Claims, "UnpaidBurned": c.Claims, "RoundStarted": c.Clock, "Announced": c.Parameters,
-		"Withdrawn": c.Parameters}
+		"Withdrawn": c.Parameters, "Bonded": c.Ledger, "Unbonded": c.Ledger, "TransferStarted": c.Ledger,
+		"TransferUnbonded": c.Ledger, "Rebonded": c.Ledger}
 }
 
 // errTooLarge is an answer that says the range or the result is too
@@ -594,7 +596,7 @@ func (ix *Index) readPage(ctx context.Context, src *Source, c Contracts, from, t
 	var found []common.Address // executors this page announces, not yet the index's
 	for {
 		watched := append(ix.Watched(), found...)
-		addresses := append([]common.Address{c.Registry, c.Broker, c.Claims, c.Clock, c.Parameters}, watched...)
+		addresses := append([]common.Address{c.Registry, c.Broker, c.Claims, c.Clock, c.Parameters, c.Ledger}, watched...)
 		var logs []types.Log
 		req := []rpc.BatchElem{{Method: "eth_getLogs", Result: &logs, Args: []any{map[string]any{
 			"fromBlock": hexutil.EncodeUint64(from), "toBlock": hexutil.EncodeUint64(to),

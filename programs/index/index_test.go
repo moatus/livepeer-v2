@@ -28,6 +28,7 @@ var (
 	clockAt    = common.HexToAddress("0xc2")
 	brokerAt   = common.HexToAddress("0xc3")
 	paramsAt   = common.HexToAddress("0xc4")
+	ledgerAt   = common.HexToAddress("0xc5")
 	claimsAt   = common.HexToAddress("0xc6")
 	firstExec  = common.HexToAddress("0xe1")
 	secondExec = common.HexToAddress("0xe2")
@@ -35,7 +36,7 @@ var (
 	nodeB      = common.HexToAddress("0xa2")
 	payerP     = common.HexToAddress("0xb1")
 	controller = common.HexToAddress("0xc0")
-	contracts  = Contracts{Registry: registryAt, Broker: brokerAt, Claims: claimsAt, Clock: clockAt, Parameters: paramsAt}
+	contracts  = Contracts{Registry: registryAt, Broker: brokerAt, Claims: claimsAt, Clock: clockAt, Parameters: paramsAt, Ledger: ledgerAt}
 )
 
 // clock is a test's clock: sleeping moves it on at once.
@@ -653,12 +654,19 @@ func TestIndexRefusesAnotherDeployment(t *testing.T) {
 	}
 }
 
-// A file of format 1, which had no reader of Claims' share mints and of
-// what is bought and not burned, is read again from the first block by
-// the path a rollback takes, once its deployment is known to be the same,
-// and ends with a fresh index's figures, those events among them. One of
-// another Controller or chain is refused and stays as it was.
-func TestIndexRebuildsAFormatOneFile(t *testing.T) {
+// A file of an earlier format, which had no reader of Claims' share
+// mints and of what is bought and not burned (format 1) or of the
+// StakeLedger's bond events (format 2), is read again from the first block
+// by the path a rollback takes, once its deployment is known to be the
+// same, and ends with a fresh index's figures, those events among them.
+// One of another Controller or chain is refused and stays as it was.
+func TestIndexRebuildsAnEarlierFormat(t *testing.T) {
+	for _, format := range []int{1, 2} {
+		t.Run(fmt.Sprintf("format %d", format), func(t *testing.T) { rebuildsFormat(t, format) })
+	}
+}
+
+func rebuildsFormat(t *testing.T, format int) {
 	f := newChain(&clock{})
 	busy(f)
 	dir := t.TempDir()
@@ -667,11 +675,13 @@ func TestIndexRebuildsAFormatOneFile(t *testing.T) {
 	ix.Close()
 	path := filepath.Join(dir, FileName)
 	whole, _ := os.ReadFile(path)
-	old := bytes.Replace(whole, []byte(`{"format":2,`), []byte(`{"format":1,`), 1)
-	// What a reader of format 1 did not read, in blocks it had read.
+	current := []byte(fmt.Sprintf(`{"format":%d,`, Format))
+	old := bytes.Replace(whole, current, []byte(fmt.Sprintf(`{"format":%d,`, format)), 1)
+	// What a reader of an earlier format did not read, in blocks it had read.
 	for _, l := range []types.Log{event(claimsAt, "RoundSharesMinted", 460, n(2), n(10), n(50)),
 		event(claimsAt, "BoughtCredited", 500, n(3), n(8), n(2), n(2), n(4)),
-		event(claimsAt, "BoughtClaimed", 910, nodeA, n(3), n(3), n(1)), event(claimsAt, "UnpaidBurned", 990, n(3), n(1))} {
+		event(claimsAt, "BoughtClaimed", 910, nodeA, n(3), n(3), n(1)), event(claimsAt, "UnpaidBurned", 990, n(3), n(1)),
+		event(ledgerAt, "Bonded", 470, payerP, nodeB, n(5), n(4))} {
 		f.add(l)
 	}
 
@@ -705,16 +715,17 @@ func TestIndexRebuildsAFormatOneFile(t *testing.T) {
 	if err := ix.Begin(Header{ChainID: 1337, Controller: controller, FirstBlock: 100}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(path); !bytes.HasPrefix(got, []byte(`{"format":2,`)) || bytes.Count(got, []byte("\n")) != 1 {
-		t.Errorf("not emptied to a first line of format 2:\n%s", got)
+	if got, _ := os.ReadFile(path); !bytes.HasPrefix(got, current) || bytes.Count(got, []byte("\n")) != 1 {
+		t.Errorf("not emptied to a first line of format %d:\n%s", Format, got)
 	}
 	if _, _, ok := ix.Through(); ok || ix.ResumedFrom() != nil {
 		t.Errorf("resumes from the old file's checkpoint")
 	}
 	catchUp(t, ix, source(f, 1000), 1000)
 	want := fresh(t, f)
-	if !same(ix.Totals(), want) || len(want.Shares) != 1 || len(want.Credits) != 1 || len(want.BoughtClaims) != 1 || len(want.Unpaid) != 1 {
-		t.Errorf("the rebuilt index's totals differ from a fresh index's, or lack the events format 1 did not read")
+	if !same(ix.Totals(), want) || len(want.Shares) != 1 || len(want.Credits) != 1 || len(want.BoughtClaims) != 1 || len(want.Unpaid) != 1 ||
+		!slices.Equal(want.Holders[nodeB], []common.Address{payerP}) {
+		t.Errorf("the rebuilt index's totals differ from a fresh index's, or lack the events an earlier format did not read")
 	}
 	ix.Close()
 	reopened := open(t, dir, 5000)
@@ -727,11 +738,11 @@ func TestIndexRebuildsAFormatOneFile(t *testing.T) {
 func TestIndexRefusesAnotherFormat(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, FileName)
-	other := []byte(`{"format":3,"chain_id":1337,"controller":"0x00000000000000000000000000000000000000c0","first_block":100}` + "\n" +
+	other := []byte(`{"format":4,"chain_id":1337,"controller":"0x00000000000000000000000000000000000000c0","first_block":100}` + "\n" +
 		`{"through":200,"hash":"0x01"}` + "\n")
 	os.WriteFile(path, other, 0o644)
-	if _, err := Open(dir, 100, 5000); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "format 3") {
-		t.Errorf("format 3: %v", err)
+	if _, err := Open(dir, 100, 5000); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "format 4") {
+		t.Errorf("format 4: %v", err)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(other) {
 		t.Errorf("the refused file changed")

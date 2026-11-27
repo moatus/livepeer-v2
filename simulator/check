@@ -236,6 +236,9 @@ def check_reconcile(s: scenario.Scenario) -> None:
     expect("an account the explorer does not name", outcome(run=changed(run, ("explorer", "names"),
                                                                      lambda v: {k: x for k, x in v.items() if k != "clipper"})),
            record.INCOMPLETE)
+    expect("a holder the explorer does not name", outcome(run=changed(run, ("explorer", "names"),
+                                                                    lambda v: {k: x for k, x in v.items() if k != "holder-07"})),
+           record.INCOMPLETE)
     expect("a round with no line", outcome(s=dataclasses.replace(without, rounds=2)), record.INCOMPLETE)
     # Clipper's dub settles nothing: the drain's two rounds end with it unsettled.
     unpaid = changed(line, ("apps", "clipper", "settled"), lambda v: {"atlas": v["atlas"]})

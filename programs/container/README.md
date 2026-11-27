@@ -207,7 +207,9 @@ figures. The sidebar leads to the whole testnet: `/network`,
 `/orchestrators` (every node) and `/apps` (every payer). Every 15 seconds the explorer reads the chain, every figure at one
 block, and the page shows what it read last; a figure that could not be
 read says "unavailable". It keeps an index of the deployment's events in
-`/data/index`, so after a restart it reads only the blocks since.
+`/data/index`, so after a restart it reads only the blocks since. An index
+an earlier explorer wrote, which lacks events this one reads, is read
+again once from the deployment's first block.
 
 - **The node**: registered or not; its operator key, which is H once the
   rotation is done; its payout address, N itself; its stake this round,
@@ -219,6 +221,9 @@ read says "unavailable". It keeps an index of the deployment's events in
   what it paid and the pot for the node's holders), or expired. "Own bond"
   and "own part" are N's own, and stay 0: the bond and the parts are H's.
   H's withdrawn parts arrive as test LPT in H's own balance.
+- **Holders**: every account the stake ledger's events pair with N, H
+  among them, with its bond with N this round, the stake it counts for N
+  from the round's start. A holder whose bond falls to zero stays listed.
 - **The testnet**: the round, when it started, the fees this round, the
   validator set, and the buyback's latest buys and burns.
 

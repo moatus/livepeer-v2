@@ -270,7 +270,7 @@ func (e *explorer) resolve(ctx context.Context) error {
 		return err
 	}
 	e.contracts = &index.Contracts{Registry: vs[0].out[0].(common.Address), Clock: vs[1].out[0].(common.Address),
-		Broker: vs[2].out[0].(common.Address), Claims: e.cfg.claims, Parameters: e.cfg.params}
+		Broker: vs[2].out[0].(common.Address), Claims: e.cfg.claims, Parameters: e.cfg.params, Ledger: e.cfg.ledger}
 	return nil
 }
 
@@ -589,6 +589,10 @@ func (v served) nodeDoc(n common.Address) (doc *NodeDoc, known bool) {
 				named.Holders = all(v.names, f.Holders, func(h *NamedAmount) *Named { return &h.Named })
 				named.Released = all(v.names, f.Released, func(h *NamedAmount) *Named { return &h.Named })
 				doc.Fees = &named
+			}
+			if h := doc.Holders; h != nil {
+				named := all(v.names, *h, func(h *Holder) *Named { return &h.Named })
+				doc.Holders = &named
 			}
 		}
 		known = ok

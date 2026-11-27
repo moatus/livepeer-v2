@@ -375,8 +375,8 @@ type OrchestratorsDoc struct {
 // NodeDoc is /orchestrators/<address>.json: everything the node's page
 // shows, as node and testnet, then its fees by payer, and its fees by
 // round and its claims of the rounds from and to (the newest by default,
-// ?from=A&to=B for others), its latest claim and its row of the paid-later
-// grid.
+// ?from=A&to=B for others), its latest claim, its row of the paid-later
+// grid and its holders.
 type NodeDoc struct {
 	Head
 	Label       *string      `json:"label"`
@@ -391,6 +391,18 @@ type NodeDoc struct {
 	Fees        *NodeFees    `json:"fee_share"`
 	LatestClaim *LatestClaim `json:"latest_claim"`
 	PaidLater   *GridRow     `json:"paid_later"`
+	Holders     *[]Holder    `json:"holders"`
+}
+
+// Holder is an account the StakeLedger's events pair with the node, other
+// than the node itself (its own bond is Node.Bond), and its bond with the
+// node at the page's round, bondAt(holder, node, round): the stake it
+// counts for the node from that round's start. A holder stays listed when
+// its bond falls to zero; a bond that was not read is null, its reason in
+// unavailable.
+type Holder struct {
+	Named
+	Bond *Int `json:"bond_wei"`
 }
 
 // NodeFees is the holders' share of the node's USDC half (R-24), from the
