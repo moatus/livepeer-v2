@@ -693,10 +693,11 @@ its whole half. The network's half stays in the Broker as the network
 share, held for buyback.
 
 Ours, on a council ruling: anyone may submit a winning ticket for
-redemption, not only its recipient. Whoever submits it, the node's half
-goes only to the recipient's payout address, and the part R-24's fee
-share sets aside only to the recipient's pot; the submitter receives
-nothing.
+redemption, not only its recipient. Submitting it earns the submitter
+nothing as such. Whoever submits it, the payment follows the ticket's
+recipient: the node's half, less the part R-24's fee share sets aside,
+goes to the recipient's payout address, and that part to the recipient's
+pot, exactly as when the recipient submits it.
 
 **Example.** `settle-even`: 2,500,000 splits into 1,250,000 and 1,250,000.
 `settle-odd`: 1,000,001 splits into 500,000 for the node and 500,001 for
@@ -1184,9 +1185,7 @@ score 0 in round 9.
 its 187,844,931,047,915,952,166, and K's at 0 is paid 0.
 
 A standing vote read later: in `validators-return-in-round` the votes of
-0 cast in round 7 still set the score read in round 9, and in
-`ledger-score-source` N's claim of round 2 is made in round 12 and reads
-the score of 500,000 standing then, not one fixed in round 2.
+0 cast in round 7 still set the score read in round 9.
 
 **Would change it.** Enforcing the score range where scores are
 produced, at the same seam as the swap. Paper text requiring votes
