@@ -83,7 +83,7 @@ LEDGER_ACTS = {
 }
 # Acts that move no LPT or USDC in the ledger: offers are the simulator's own, and
 # a vote or an opt-in reaches the ledger as the score its claim read.
-NO_LEDGER_STEP = ("offer", "withdraw-offer", "opt-in", "vote")
+NO_LEDGER_STEP = ("offer", "withdraw-offer", "opt-in", "vote", "stop", "start", "swap", "mint")
 SAYS = {
     record.RECONCILED: "every amount the apps paid is accounted for, and the rule figures match the independent calculator",
     record.BOOKED_UNSETTLED: "when the run ended, an app had booked jobs on a node that were never paid for",
@@ -141,19 +141,22 @@ def lacks(rounds: list[dict], run: dict) -> list[str]:
 # --- the calculator's ledger, replaying the record's acts ----------------------------
 
 def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> tuple[list[dict], str | None]:
-    """The record as the calculator's ledger steps: the nodes and starting
-    bonds the round before the file's first, one payer funded with every fee,
-    each round's tickets as redeems, each act on stake that succeeded in the
-    chain round of its file round, and each node's stake observed. Or the
-    reason it cannot be."""
+    """The record as the calculator's ledger steps: the nodes there from the
+    start and the starting bonds the round before the file's first, one payer
+    funded with every fee; then in each round, a node entering registers and
+    is granted its own stake, the round's tickets are redeems, each act that
+    succeeded is its step in the chain round of its file round (a later
+    node's own bond among them, and the authority's announcements, R-25),
+    and each node's stake is observed. Or the reason it cannot be."""
     at = rounds[0]["chain_round"] - 1
     steps: list[dict] = []
 
     def add(**step) -> None:
         steps.append({k: (str(v) if isinstance(v, int) else v) for k, v in step.items()})
-    for o in s.orchestrators:
+    first = [o for o in s.orchestrators if o.enter_round <= 1]
+    for o in first:
         add(round=at, action="register", node=o.name)
-    for holder, node, lpt in ([(o.name, o.name, o.self_stake_lpt) for o in s.orchestrators]
+    for holder, node, lpt in ([(o.name, o.name, o.self_stake_lpt) for o in first]
                               + [(d.name, d.start_on, d.lpt) for d in s.delegators]):
         if lpt:
             add(round=at, action="grant_lpt", to=holder, amount_wei=lpt * LPT)
@@ -164,6 +167,11 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> 
     ticket = 0
     for line in rounds:
         r = line["chain_round"]
+        for a in by_round.get(line["round"], []):
+            if a["act"] == "register" and a["outcome"] == "succeeded":  # it enters before the round's jobs
+                own = next(o for o in s.orchestrators if o.name == a["who"])
+                add(round=r, action="register", node=own.name)
+                add(round=r, action="grant_lpt", to=own.name, amount_wei=own.self_stake_lpt * LPT)
         for n, o in line["orchestrators"].items():
             for gross, count in o["tickets_micro_usdc"].items():
                 for _ in range(count):
@@ -171,7 +179,11 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> 
                     add(round=r, action="redeem", ticket=f"t{ticket}", payer="apps", node=n, created_round=r,
                         face_micro_usdc=int(gross))
         for a in by_round.get(line["round"], []):
-            if a["act"] in ("job", *NO_LEDGER_STEP) or a["outcome"] != "succeeded":
+            if a["act"] in ("job", "register", *NO_LEDGER_STEP) or a["outcome"] != "succeeded":
+                continue
+            if a["act"] == "announce":
+                add(round=r, action="announce", caller=a["who"], group=scenario.GROUP_NUMBERS[a["group"]],
+                    values=[str(v) for v in a["values"]])
                 continue
             action = LEDGER_ACTS.get(a["act"])
             if action is None:
@@ -199,7 +211,8 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> 
 def ledger(s: scenario.Scenario, steps: list[dict], members: dict | None = None) -> dict:
     calculate, parameters, _ = figures.changed_calculator(tuple(sorted(s.deployment.items())))
     steps = [dict(x, step=str(i)) for i, x in enumerate(steps, 1)]
-    return calculate("ledger", {"steps": steps, **({"members": members} if members else {})}, parameters, {})
+    authority = {"authority": "G"} if any(x["action"] == "announce" for x in steps) else {}
+    return calculate("ledger", {"steps": steps, **authority, **({"members": members} if members else {})}, parameters, {})
 
 
 def holders_lpt(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> tuple[dict | None, str | None]:

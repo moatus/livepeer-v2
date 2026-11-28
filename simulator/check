@@ -831,6 +831,125 @@ def check_owners(_: scenario.Scenario) -> None:
            (claims((3, 4), (1, 0)), claims((3, 4), (0, 1)), claims((3, 0), (0, 0)), claims((), ())), ([9, 10], [], [], []))
 
 
+TERMS_FILE = """name = "owner-terms"
+seed = 31
+rounds = 5
+
+[deployment]
+reward_delay_rounds = 1
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+strategy = "claim_due"
+validator = "honest"
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "mallory-node"
+owner = "mallory"
+self_stake_lpt = 1000
+strategy = "set_terms"
+reward_cut_millionths = 500000
+fee_kept_millionths = 500000
+fail_millionths = 500000
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 4 }
+
+[[delegators]]
+name = "mallory-holder"
+owner = "mallory"
+lpt = 500
+strategy = "hold"
+start_on = "mallory-node"
+
+[[delegators]]
+name = "holder"
+count = 2
+lpt = 250
+strategy = "hold"
+start_on = "mallory-node"
+"""
+
+
+def check_owner_accounts(_: scenario.Scenario) -> None:
+    """Each account's figures where they depend on what the record holds:
+    a node whose cut and fee share are set and whose claims read scores below
+    10^6, with holders, gives every account the LPT and fee parts worked out
+    here from the record's own claims, terms and tickets; a node entering
+    later, and an announced node cut, give owners their figures, each node's
+    payout kept and its holders' fee parts adding up to its half under the
+    cut in force."""
+    with tempfile.TemporaryDirectory() as tmp:
+        s = scenario.parse(TERMS_FILE)
+        acts, rounds, done = fast_run(s, TERMS_FILE, Path(tmp))
+        expect("owner-terms the fast way", done["code"], record.RECONCILED)
+        every = report.figures_of(Path(tmp) / "run-0")["owners"]["accounts"]
+    chain = {line["round"]: line["chain_round"] for line in rounds}
+    # Terms set in a file round count from the next chain round (R-24); none here is set twice.
+    terms = {a["act"]: (chain[a["round"]] + 1, a.get("cut_millionths", a.get("kept_millionths")))
+             for a in acts if a["who"] == "mallory-node" and a["act"] in ("set-cut", "set-fee-share")}
+    bonds = {"mallory-node": 1000, "mallory-holder": 500, "holder-01": 250, "holder-02": 250}
+    stake = sum(bonds.values())
+    lpt = dict.fromkeys(bonds, 0)
+    claims = [a for a in acts if a["act"] == "claim" and a["who"] == "mallory-node" and a["outcome"] == "succeeded"]
+    for a in claims:
+        cut_from, cut = terms["set-cut"]
+        paid = int(a["minted_wei"])
+        cut_wei = paid * cut // 10**6 if a["earned_round"] >= cut_from else 0
+        lpt["mallory-node"] += cut_wei
+        for h, b in bonds.items():
+            lpt[h] += (paid - cut_wei) * b * scenario.LPT_WEI // (stake * scenario.LPT_WEI)
+    kept_from, share = terms["set-fee-share"]
+    payout, parts = 0, dict.fromkeys(bonds, 0)
+    for line in rounds:
+        pot = 0
+        for gross, count in record.tickets_of(line["orchestrators"]["mallory-node"]).items():
+            half = gross * 500000 // 10**6
+            kept = half * share // 10**6 if line["chain_round"] >= kept_from else half
+            payout += kept * count
+            pot += (half - kept) * count
+        for h, b in bonds.items():
+            parts[h] += pot * b // stake
+    expect("owner-terms has claims below 10^6 and terms that count",
+           (any(a["score"] < 10**6 for a in claims), all(a["earned_round"] >= terms["set-cut"][0] for a in claims[1:])),
+           (True, True))
+    expect("each account's LPT, at the claims' scores and the cut in force",
+           {h: int(every[h]["lpt_wei"]) for h in bonds}, lpt)
+    expect("each account's USDC: the payout's kept and each holder's fee parts, at the fee share in force",
+           (every["mallory-node"]["usdc_kept"], {h: every[h]["usdc_fee_parts"] for h in bonds}), (payout, parts))
+    # A node entering later, and an announced node cut: each owner's figures are given, and add up.
+    for name, owner_on in (("operators.toml", "eridanus"), ("market-calendar.toml", "atlas")):
+        text = (FORMATS / name).read_text().replace(f'name = "{owner_on}"\n', f'name = "{owner_on}"\nowner = "mallory"\n', 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            acts, rounds, done = fast_run(scenario.parse(text), text, Path(tmp))
+            o = report.figures_of(Path(tmp) / "run-0")["owners"]
+        every = o["accounts"] or {}
+        minted = sum(int(a["minted_wei"]) for a in acts if a["act"] == "claim" and a["outcome"] == "succeeded")
+        nodes = rounds[0]["orchestrators"]
+        shared = {a["who"] for a in acts if a["act"] == "set-fee-share" and a["outcome"] == "succeeded"}
+        half = {n: sum(line["orchestrators"][n]["kept"] for line in rounds) for n in nodes}
+        held = sum(every[n]["usdc_kept"] for n in nodes) + sum(x.get("usdc_fee_parts", 0) for x in every.values()) if every else 0
+        expect(f"{name} with an owner on {owner_on}: its figures; each node's half kept, or kept and shared",
+               (done["code"], o["why"], [x["owner"] for x in o["owners"] or []],
+                0 <= minted - sum(int(x.get("lpt_wei", 0)) for x in every.values()) < 100,
+                {n: every[n]["usdc_kept"] for n in nodes if n not in shared} if every else None,
+                0 <= sum(half.values()) - held < 100),
+               (record.RECONCILED, None, ["mallory"], True, {n: half[n] for n in nodes if n not in shared}, True))
+        if name == "operators.toml":
+            entered = [a for a in acts if a["who"] == owner_on and a["act"] == "claim" and a["outcome"] == "succeeded"]
+            expect("the later node's own LPT is what its claims minted, its only holder being itself",
+                   (len(entered) > 0, int(every[owner_on]["lpt_wei"])), (True, sum(int(a["minted_wei"]) for a in entered)))
+
+
 def fast_run(s: scenario.Scenario, text: str, into: Path, w: fast.FastWorld | None = None
              ) -> tuple[list[dict], list[dict], dict]:
     """The file run the fast way, as `run --fast` runs it, in world `w` when
@@ -2720,7 +2839,8 @@ def main() -> int:
                        ("faults: the page's upper bound", check_fault_upper_bound),
                        ("faults: a lost ticket and a node-cut change", check_fault_cut),
                        ("faults: the live stop, start and cohorts", check_fault_live),
-                       ("owners, and the strategies of attack profiles", check_owners)):
+                       ("owners, and the strategies of attack profiles", check_owners),
+                       ("each owner's account, at its scores, terms, entry and announced cut", check_owner_accounts)):
         before = len(FAILURES)
         print(f"{name}")
         try:
