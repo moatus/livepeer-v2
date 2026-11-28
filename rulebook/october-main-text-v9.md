@@ -413,7 +413,10 @@ accepts none. The address zero is named `zero`.
   - `observe_listing`: the listing as anyone reads it (R-01), stated as
     `listing`, its nodes in the listing's order, each an object of the
     node's name (`node`) and its service URI (`uri`), and `size`, the
-    number of nodes in it; an empty listing is `[]` and size 0.
+    number of nodes in it; an empty listing is `[]` and size 0. It is
+    the walk R-01 describes, from the first node through each next until
+    none, with each node's service URI, and the size as read; a contract
+    shows it by that walk.
   - `announce`, `withdraw`: as in a `parameters` case (R-25).
   - `fund`: `payer` adds `deposit_micro_usdc` to its deposit and
     `earmark_micro_usdc` to its earmark for `node`, in one step. A step
@@ -694,6 +697,14 @@ it, not the number registered. Anyone may read the listing in order,
 each listed node with its service URI, and its size, and any node's
 service URI, which is empty for a node that has none.
 
+The listing is read node by node, by the calls the unmodified on-chain
+directory already makes: its size; its first node, which is none when
+it is empty; for a listed node, the node after it, which is none after
+the last; for a node that is not listed, none; whether a node is active,
+which is whether it is registered, listed or not; and a node's service
+URI. A walk from the first node through each next until none visits
+every listed node once, in the listing's order, and as many as the size.
+
 Publishing, changing or clearing a service URI changes nothing else: the
 node stays registered, and its payout, its operator key, its stake and
 the bonds behind it, the tickets that name it and what they pay are as
@@ -728,23 +739,25 @@ clear of an empty service URI is accepted and lists nothing: X is never
 in the listing, and the size stays 3. `ledger-listing-clear`: A, B and C
 are listed in the order B, A, C; B clears, and the listing reads A, C,
 size 2. A ticket of 250,000 to B, redeemed after its clear, still pays B
-125,000, and the fee of 250,000 is B's. B publishes again and goes to
+125,000, and the fee of 250,000 is B's: only a registered node is paid,
+so B is still registered. B publishes again and goes to
 the end: A, C, B, size 3. `ledger-listing-refused`: U, never registered,
 publishing for itself is refused with `NOT_REGISTERED`; Y publishing for
 A is refused with `NOT_AUTHORIZED`, and so is Y publishing for U, since
 who comes first. Once K is A's operator key, A is still listed with the
 service URI it published; A's own change is refused with
 `NOT_AUTHORIZED` and K's takes effect, and K's clear leaves the listing
-empty, size 0.
+empty, size 0: its first node is none, and the walk ends at once.
 
 **Would change it.** A gateway design that must settle to an address that
 is not a node; the owner preferring to pay the ticket's recipient
 directly, or a run showing the payout breaks the unmodified node. For the
 service URI: a public testnet run where a hosted RPC's limits make
-reading the listing node by node unusable, or where published junk or
-dead listings measurably hide honest nodes from gateways, which would
-reopen a reader of the whole listing beside the tool, the listing's
-order, or a filter for stale entries, not the contract; a run showing
+reading the listing node by node unusable, which would reopen a reader
+of the whole listing beside the tool, not the contract; a public testnet
+run where published junk or dead listings measurably hide honest nodes
+from gateways, which would reopen the listing's order or a filter for
+stale entries; a run showing
 that keeping the listing on the Registry breaks the unmodified node's
 signing or payment path, which would move it to a contract of its own;
 or a run where the pinned node cannot set its service URI through its
