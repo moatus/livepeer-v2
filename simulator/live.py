@@ -720,8 +720,11 @@ class LiveWorld:
         """Each (node, capability, advertised price) in force that discovery
         can list: a node down in the round is left out, its offers standing."""
         round_ = self.chain_round - self.first + 1 if self.chain_round else 0
-        return {(n, cap, self.advertising(n, cap, price)) for n, mine in self.offers.items()
-                if not self.s.down(n, round_) for cap, (price, _) in mine.items()}
+        return {x for n in self.offers if not self.s.down(n, round_) for x in self.offered_by(n)}
+
+    def offered_by(self, node: str) -> set:
+        """Each (node, capability, advertised price) of one node's offers in force, down or not."""
+        return {(node, cap, self.advertising(node, cap, price)) for cap, (price, _) in self.offers.get(node, {}).items()}
 
     def listed(self) -> set:
         """Each (node, capability, advertised price) the discovery service lists now."""
@@ -1317,7 +1320,7 @@ class LiveWorld:
                      f" it starts again at block {self.keeper_due[1]}")
             return
         node = f.node
-        offers = {x for x in self.offered() if x[0] == node}
+        offers = self.offered_by(node)
         if act == "stop":
             self.down[i] = self.kill(node, here)
             def dropped() -> bool:

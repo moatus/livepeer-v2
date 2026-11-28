@@ -2930,7 +2930,7 @@ def check_fault_live(s0: scenario.Scenario) -> None:
         lc.block_number = lambda: 500
         w.chain_round, w.round_start, w.keeper_due = 3, 400, None
         w.s = scenario.parse(FAULTED)
-        w.offered = lambda: {("atlas", "caption", 1)}
+        w.offers, w.at_price = {"atlas": {"caption": (2, 4)}}, None  # atlas advertises caption at 1
         w.kill = lambda node, here: {"stopped_block": 500, "candidates": []}
         w.url = lambda node: f"http://{node}"
         w.start_orchestrator = lambda *args: None
@@ -2959,6 +2959,18 @@ def check_fault_live(s0: scenario.Scenario) -> None:
         chain["round"] = 3
         w.listed, w.refresh_engines = (lambda: set()), (lambda: None)
         w.fault(3, f, "stop")  # within the round it goes on
+        # The stop waits until discovery has dropped the node's offers in
+        # force, though the node is down in this round.
+        w.first = 1
+        looks: list = []
+        w.listed = lambda: looks.append(1) or ({("atlas", "caption", 1)} if len(looks) == 1 else set())
+        saved_sleep = live.time.sleep
+        live.time.sleep = lambda seconds: None
+        try:
+            w.fault(3, f, "stop")
+        finally:
+            live.time.sleep = saved_sleep
+        expect("the stop waits while discovery still lists the down node", len(looks), 2)
         # At a round's end a down node's offers in force stand, though
         # discovery does not list it; a node up is as discovery lists it.
         w.first, w.offers = 1, {"atlas": {"caption": (250000, 4)}, "borealis": {"caption": (300000, 4)}}
@@ -2969,8 +2981,7 @@ def check_fault_live(s0: scenario.Scenario) -> None:
                {"borealis": {"caption": (300000, 4)}})
         # Another node's change of offers in a round atlas is down in waits
         # for what discovery can list: not atlas's offers.
-        del w.offered
-        w.at_price, w.chain_round = None, 3
+        w.chain_round = 3
         expect("the offers discovery is waited for in a round atlas is down in", w.offered(),
                {("borealis", "caption", 299999)})
         w.chain_round = 2
