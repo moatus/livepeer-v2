@@ -1354,7 +1354,7 @@ def check_fast_stake(_: scenario.Scenario) -> None:
     withdraws every part above zero of each claim made before the last
     round, and what its withdrawals received, of one round's part or two,
     is the LPT the ledger holds for it. One withdrawal that received one wei
-    more is CALCULATOR_DIFFERS."""
+    more is CALCULATOR_DIFFERS, also when the ledger refuses a later act."""
     path = HERE / "stake-follows-fees.toml"
     folder = cli_fast(path)
     if folder is not None:
@@ -1369,6 +1369,15 @@ def check_fast_stake(_: scenario.Scenario) -> None:
             moved = [dict(a, received_wei=str(int(a["received_wei"]) + 1)) if a is part else a for a in acts]
             got = record.reconcile(s, run, moved, rounds)
             expect("a withdrawal that received one wei more than the calculator's parts",
+                   (got["code"], got["round"], part["who"] in got["detail"]), (record.CALCULATOR_DIFFERS, part["round"], True))
+            later = next(a for a in acts if a["act"] == "withdraw-parts" and a["outcome"] == "succeeded"
+                         and a["round"] > part["round"])
+            unclaimed = [rounds[-1]["chain_round"]]  # the last round is claimed by no one
+            refused = [dict(a, earned_rounds=unclaimed) if a is later else a for a in moved]
+            expect("the ledger refuses the later withdrawal", record.ledger_replay(s, [dict(a, earned_rounds=unclaimed)
+                   if a is later else a for a in acts], rounds)[1] is not None, True)
+            got = record.reconcile(s, run, refused, rounds)
+            expect("the same, with a later withdrawal the ledger refuses",
                    (got["code"], got["round"], part["who"] in got["detail"]), (record.CALCULATOR_DIFFERS, part["round"], True))
             expect("its one buy, in the round after the last, spending the network's half of the fees",
                    ([x["chain_round"] for x in b["steps"]], [x["refused"] for x in buy], b.get("held_before_micro_usdc"),

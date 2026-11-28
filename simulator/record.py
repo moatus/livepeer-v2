@@ -1057,7 +1057,8 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict]
     rounds just before it. The steps; the reason the replay cannot be made,
     which says nothing of the record's figures (an act the ledger has no
     step for or refuses); and the first difference, (file round, what
-    differs)."""
+    differs), found before the ledger's first refusal: what comes after it
+    is not compared."""
     steps, why = ledger_steps(s, acts, rounds)
     if why:
         return steps, why, None
@@ -1079,7 +1080,7 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict]
             got = replay.apply(dict(x, step=str(i)))
             if got and "code" in got:
                 refused.append((x, got["code"]))
-            elif differs:
+            elif differs or refused:  # after the ledger's first refusal, nothing is compared
                 continue
             elif x["action"] == "observe_stake":
                 line = by_chain[int(x["round"])]
@@ -1092,7 +1093,9 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict]
                                        f" earned in chain rounds {', '.join(x['rounds'])}, withdrawn in round {a['round']}; the chain paid"
                                        f" {a['received_wei']}")
     except ValueError as error:
-        return steps, f"the calculator refused the replay of the record's acts: {error}", None
+        return steps, None if differs else f"the calculator refused the replay of the record's acts: {error}", differs
+    if differs:
+        return steps, None, differs
     if refused:
         return steps, (f"the calculator refuses {len(refused)} of the record's acts, the first"
                        f" {refused[0][0]['action']} with {refused[0][1]}"), None
