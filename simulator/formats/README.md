@@ -132,10 +132,19 @@ task: its later steps are not sent and leave no line. A gateway app
 - is served only at one ticket face: every offer and `may_offer` of its
   capability is priced at one face of its node (else `PRICE_NOT_ON_FACE`,
   naming the node), and no node offering it has `fail_millionths` (else
-  `SCENARIO_UNREADABLE`). So each call settles one near-certain ticket, and
-  the gateway's record of what the network charged pairs each node's
-  settlements, in chain order, with its calls there.
-Live, a step the gateway ran no Builder Core job for books 0 with the code
+  `SCENARIO_UNREADABLE`). So each call settles one near-certain ticket.
+Live, before each call the run waits until the gateway's Builder Core sees
+a free slot at the named node, which the call before may hold for a moment
+after its answer, so a capacity of 1 refuses no call the fast way sends.
+After each call, its payment must have left exactly one new winning ticket
+of the app's payer in the named node's redeemer database, of the call's
+price, when the call booked it, and none when it booked 0; anything else
+stops the run (`INCOMPLETE`). That ticket joins the call to the
+`FeeSettled` that settles it, by its signature, whatever the order the
+node redeems in; the gateway's record of what the network charged is given
+those joined settlements, and the run ends `INCOMPLETE` unless, at its end,
+that record shows every paid call at its settled amount.
+A step the gateway ran no Builder Core job for books 0 with the code
 `gateway_refused`, and one Builder Core ran but the gateway did not answer
 with success books as Builder Core's job did, with the code
 `gateway_failed`; a live run of a gateway app with `[[faults]]` is not

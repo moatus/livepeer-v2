@@ -81,6 +81,7 @@ RUNNERS = {"hello-world": ("hello-world/runner.py", "/hello"),
            # The demos' model server, reached by a gateway app's calls only (gateway_app.py).
            scenario.GATEWAY_RUNNER: (None, "/v1/chat/completions")}
 # Accounts the run makes for itself; a participant may not take their names.
+CLOSED_PORT = "gateway/no-batteries"  # where nothing listens: the gateways' Batteries address
 RESERVED = {"deployer", "Treasury", "Keeper", "Redeemer", "G", "Upgrader", "Pauser", "Claims", "StakeLedger"}
 OFFERS_WAIT = 60   # seconds: the most a runner's registration or leaving should take to reach every app
 ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should take to end
@@ -93,7 +94,6 @@ SETUP_AT_ONCE = 32  # accounts whose setup is sent at once, and the deployer's s
 ACTING = 16        # participants whose acts on stake are sent at once
 REWARD_CUT_SET = "RewardCutSet(address,uint256,uint256)"
 FEE_SHARE_SET = "FeeShareSet(address,uint256,uint256)"
-FEE_SETTLED = "FeeSettled(uint256,address,address,bytes32,uint256,uint256,uint256,address)"
 REDEEM = "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"
 CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
 PARTS_WITHDRAWN = "PartsWithdrawn(address,address,uint256[],uint256)"
@@ -220,7 +220,7 @@ def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
         ports[f"gateway-{a.name}"] = at
         at += 1
     if s.gateway_apps:
-        ports["gateway-no-batteries"] = at
+        ports[CLOSED_PORT] = at  # no name holds a /, so no app's port can take this key
         at += 1
     last = at - 1
     if last >= PORT_LIMIT:
@@ -405,7 +405,8 @@ class LiveWorld:
         c.open_log()
         gateways = bool(s.gateway_apps)
         c.preflight(["chain", "explorer", "sim-discovery", "sim-discovery-metrics", *(["model"] if gateways else []),
-                     *[k for k in c.PORT if k.startswith(("orch-", "signer-", "offer-", "gateway-"))]], docker=gateways)
+                     *[k for k in c.PORT if k.startswith(("orch-", "signer-", "offer-", "gateway-"))],
+                     *([CLOSED_PORT] if gateways else [])], docker=gateways)
         node_bin = self.node_bin = c.fetch_node()
         c.build_ours()
         self.runner_source = upstream.source("runner_examples")
@@ -759,12 +760,10 @@ class LiveWorld:
     def start_gateways(self) -> None:
         """Each gateway app's gateway, with its own signer, the run's discovery
         service and the closed port as Batteries' address, until it is ready."""
-        chain = {"rpc": c.RPC, "broker": c.C["Broker"], "fee_topic": c.topic(FEE_SETTLED),
-                 "nodes": {self.url(o.name): c.ADDR[o.name] for o in self.s.orchestrators}}
         for a in self.s.gateway_apps:
             g = gateway_app.GatewayApp(a.name, a.calls, c.PORT[f"gateway-{a.name}"], self.gateway_python, c.RUN)
             env = g.environment(f"http://127.0.0.1:{c.PORT[f'signer-{a.name}']}", self.discovery_url,
-                                c.PORT["gateway-no-batteries"], {**chain, "payer": c.ADDR[a.name]})
+                                c.PORT[CLOSED_PORT])
             began = time.monotonic()
             try:
                 g.start(c.PROCS, env)
@@ -775,37 +774,99 @@ class LiveWorld:
 
     def step(self, act: Job) -> dict:
         """One step of a gateway app's task through its gateway, held to the
-        node the task's route named. It books as an embedded app's job does
-        (outcome_of), from the Builder Core job the gateway ran; a call the
-        gateway ran no job for books 0, `gateway_refused`. A job Builder Core
-        ran at another node than the one named stops the run."""
+        node the task's route named, once its Builder Core sees a free slot
+        there. It books as an embedded app's job does (outcome_of), from the
+        Builder Core job the gateway ran for this call; a call the gateway ran
+        no job for books 0, `gateway_refused`. The run stops when Builder Core
+        ran it at another node, or when its payment left other than exactly
+        the one ticket its booking says (gateway_app.new_ticket): a booked
+        call's ticket, at the named node and of its price, is what joins it
+        to its FeeSettled."""
         import types
-        url = self.url(act.to)
-        began = time.monotonic()
+        g, url = self.gateways[act.who], self.url(act.to)
         try:
-            status, job = self.gateways[act.who].call(act.step, url, ROUND_WAIT)
+            waited = g.wait_for_slot(url)
+            before = self.payer_tickets(act.who)
+            began = time.monotonic()
+            status, job = g.call(act.step, url, ROUND_WAIT)
         except RuntimeError as error:
             raise c.Failed(str(error)) from None
         if job is None:
-            self.say(f"    {act.who} step {act.step} to {act.to}: the gateway answered {status} and ran no job")
-            return {"outcome": "refused", "code": "gateway_refused", "booked_micro_usdc": 0}
-        ran = {a["orchestrator_url"] for a in job["attempts"] if a["orchestrator_url"]}
-        if ran - {url}:
-            raise c.Failed(f"{act.who}'s step {act.step} was held to {act.to} ({url}) and the gateway's Builder Core ran"
-                           f" it at {sorted(ran)}")
+            done = {"outcome": "refused", "code": "gateway_refused", "booked_micro_usdc": 0,
+                    "evidence": f"the gateway answered {status} and ran no job"}
+        else:
+            ran = {a["orchestrator_url"] for a in job["attempts"] if a["orchestrator_url"]}
+            if ran - {url}:
+                raise c.Failed(f"{act.who}'s step {act.step} was held to {act.to} ({url}) and the gateway's Builder"
+                               f" Core ran it at {sorted(ran)}")
 
-        def ns(value):
-            if isinstance(value, dict):
-                return types.SimpleNamespace(**{k: ns(v) for k, v in value.items()})
-            return [ns(v) for v in value] if isinstance(value, list) else value
-        done = outcome_of(ns(job), act.price_micro_usdc)
-        if status != 200 and done["outcome"] == "succeeded":
-            done = {**done, "outcome": "refused", "code": "gateway_failed",
-                    "evidence": f"the gateway answered {status} to a job Builder Core ran"}
-        self.say(f"    {act.who} step {act.step} to {act.to}: HTTP {status} in {time.monotonic() - began:.1f} s,"
-                 f" Builder Core ran it at {act.to}, {done['outcome']}" + (f" {done['code']}: {done['evidence']}"
-                                                                          if done["code"] else ""))
+            def ns(value):
+                if isinstance(value, dict):
+                    return types.SimpleNamespace(**{k: ns(v) for k, v in value.items()})
+                return [ns(v) for v in value] if isinstance(value, list) else value
+            done = outcome_of(ns(job), act.price_micro_usdc)
+            if status != 200 and done["outcome"] == "succeeded":
+                done = {**done, "outcome": "refused", "code": "gateway_failed",
+                        "evidence": f"the gateway answered {status} to a job Builder Core ran"}
+        try:
+            sig = self.ticket_of(act, before, done["booked_micro_usdc"])
+            if sig is not None:
+                manifest, allocation = gateway_app.paid_session(job)
+                g.paid.append({"manifest": manifest, "allocation": allocation, "node": act.to, "payer": act.who,
+                               "sig": sig, "price": act.price_micro_usdc, "request": job["operation_ref"]})
+        except gateway_app.Unattributable as error:
+            raise c.Failed(f"{act.who}'s step {act.step} to {act.to}: {error}") from None
+        self.say(f"    {act.who} step {act.step} to {act.to}: HTTP {status} in {time.monotonic() - began:.1f} s"
+                 f" (a slot free after {waited:.1f} s), run at {act.to}, {done['outcome']}"
+                 + (f" {done['code']}: {done['evidence']}" if done["code"] else "")
+                 + (f"; its ticket {sig[:12]}... at {act.to}" if sig else ""))
         return done
+
+    def payer_tickets(self, payer: str) -> dict[str, dict[str, int]]:
+        """The payer's winning tickets each running node holds now, from its
+        redeemer database, read-only: {node: {signature: face}}."""
+        import sqlite3
+        out = {}
+        for node in self.offers:
+            db = c.RUN / f"orchestrator-{node}" / "payments.sqlite"
+            if not db.is_file():
+                continue
+            with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)) as con:
+                rows = con.execute("SELECT sig, face_value FROM winning_tickets WHERE lower(payer_address) = ?",
+                                   (c.ADDR[payer].lower(),)).fetchall()
+            out[node] = {bytes(sig).hex(): int.from_bytes(face, "big") if isinstance(face, bytes) else int(face)
+                         for sig, face in rows}
+        return out
+
+    def ticket_of(self, act: Job, before: dict, booked: int) -> str | None:
+        """The one ticket a call's payment left (gateway_app.new_ticket), once
+        the node has stored it; a moment more is waited, so a second is seen."""
+        expected = 1 if booked else 0
+        end = time.monotonic() + gateway_app.TICKET_WAIT
+        while True:
+            after = self.payer_tickets(act.who)
+            new = sum(1 for n, mine in after.items() for sig in mine if sig not in before.get(n, {}))
+            if new >= expected or time.monotonic() > end:
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        return gateway_app.new_ticket(before, self.payer_tickets(act.who), act.to, act.price_micro_usdc, booked)
+
+    def joined_settlements(self) -> list[dict]:
+        """Every FeeSettled, as gateway_app.usage_rows reads them: with its ticket's signature."""
+        return [{"id": f"{x['tx']}:{x['hash']}", "sig": x["sig"], "node": c.name(x["node"]), "payer": c.name(x["payer"]),
+                 "gross": x["gross"]} for x in c.settlements()]
+
+    def give_usage(self) -> None:
+        """Each gateway's settled calls so far, joined by ticket, handed to its usage source."""
+        if not self.gateways:
+            return
+        settlements = self.joined_settlements()
+        for g in self.gateways.values():
+            try:
+                g.give_usage(settlements)
+            except (RuntimeError, gateway_app.Unattributable) as error:
+                raise c.Failed(str(error)) from None
 
     # --- the world --------------------------------------------------------------
 
@@ -1094,6 +1155,7 @@ class LiveWorld:
                 seen["length_blocks"] = ended - self.round_start
                 self.say(f"    the keeper's round, chain round {r}, lasted {seen['length_blocks']} blocks")
         fees, settled, tickets = self.settled(r)
+        self.give_usage()
         stake = self.stakes(r)
         minted: dict[str, int] = {}
         for lg in c.logs(c.C["Claims"], CLAIMED, ended):
@@ -1570,7 +1632,8 @@ class LiveWorld:
     def finish(self) -> dict:
         """What the explorer showed at the end: the block its index reached
         beside the block the last round ended at, and the name it shows for
-        each account it lists."""
+        each account it lists. Each gateway's own record must by then show
+        every paid call at its FeeSettled, or the run stops."""
         port = c.PORT["explorer"]
         target = self.ended_block
 
@@ -1593,8 +1656,12 @@ class LiveWorld:
                 for n in self.names():
                     if row.get("address", "").lower() == c.ADDR[n].lower():
                         names[n] = row.get("label")
+        settlements = self.joined_settlements() if self.gateways else []
         for g in self.gateways.values():
-            self.say("  " + g.wholesale())
+            try:
+                self.say("  " + g.records_complete(settlements))
+            except (RuntimeError, gateway_app.Unattributable) as error:
+                raise c.Failed(str(error)) from None
         return {"block": network.get("block") or 0, "chain_block": target, "names": names}
 
     def close(self) -> None:

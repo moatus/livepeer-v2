@@ -12,16 +12,16 @@ parts given:
 - a selection policy that holds Builder Core to the node the app's route
   named for the call, as live.py's OnlyNode does for an embedded app. The
   name crosses into the gateway's process with the call itself, as the
-  header SIMULATOR_NODE; a call without it, or sent while another is in
-  flight, is refused before the gateway sees it, so the gateway takes one
-  call at a time;
-- a usage source that reads the Broker's FeeSettled for the app's payer, so
-  the gateway's own record of what the network charged shows the settled
-  fee. Without a join by the signer's session, each node's settlements, in
-  chain order, are paired with the paid payment sessions of the calls Builder
-  Core ran at that node, in the order it ran them: that holds while each call
-  pays one near-certain ticket and the next call waits for it, which the
-  scenario reader holds a gateway app to.
+  header NODE_HEADER, beside the call's own id, CALL_HEADER; a call without
+  them, or sent while another is in flight, is refused before the gateway
+  sees it, so the gateway takes one call at a time;
+- a usage source that gives Builder Core the Broker's FeeSettled of the
+  app's calls, each joined to the call it pays for: the simulator reads,
+  as each paid call ends, the one winning ticket its payment left in the
+  named node's redeemer database (new_ticket), and later finds the
+  FeeSettled that settled that ticket by its signature (usage_rows), then
+  hands the gateway those rows (/simulator/usage). Nothing is paired by
+  position, and a call whose ticket cannot be told apart stops the run.
 
 The Batteries address and token the gateway requires at start point at a
 port where nothing listens: with the usage source given, nothing reads
@@ -35,8 +35,8 @@ contract's envelope in its metadata: what makes the gateway select it.
 Three ways in:
 
     <gateway's python> gateway_app.py serve <port>    the gateway, with the parts above
-    <run's python> gateway_app.py offer <node url> <secret file> <capability> <price USD> <capacity> <model url>
-    import gateway_app                                 live.py's side: GatewayApp
+    <run's python> gateway_app.py offer <node url> <secret file> <capability> <price USD> <capacity> <model url> <sha256>
+    import gateway_app                                 live.py's side: GatewayApp, new_ticket, usage_rows
 
 Only the standard library is imported at the top: each way imports what its
 own Python has.
@@ -49,52 +49,103 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 MODEL = "smollm2-135m"  # the model name the gateway's route and the runner's envelope share
 NODE_HEADER = "simulator-node"  # the header naming the node a call is held to
+CALL_HEADER = "simulator-call"  # the header naming the call, so its completion is read as its own
 MAX_TOKENS = 24  # each call's answer, short: the tiny model on CPU
 PROMPTS = ("Say hello to the testnet in one short sentence.", "Now say the same thing in fewer words.",
            "Now in one word.", "Now translate that word to French.")
 STAND_INS = ("A gateway app is the unmodified inference gateway, one process for each, started through its own"
              " create_app(engine_factory=...) with a selection policy that holds Builder Core to the node the app's"
-             " route named, and a usage source that reads the Broker's FeeSettled for the app's payer",
+             " route named, and a usage source that gives it the Broker's FeeSettled of each of its calls",
              "The inference gateway's Batteries address and token point at a closed port; Batteries never runs",
-             "The gateway's usage source pairs each node's settlements, in chain order, with the paid calls Builder"
-             " Core ran at that node, in order: no join by the signer's session",
+             "The gateway's usage source joins a call to its FeeSettled by the one winning ticket the call's payment"
+             " left in the node's redeemer database, read by the simulator; not by the signer's session",
              "The gateway's own retail price is zero for the tiny model; the simulator records no retail price",
              "Each tiny-model offer registers the demos' one model server with its node, by heartbeat, with the"
              " runner contract's envelope in its metadata")
 READY_WAIT = 120  # seconds: the gateway's start, its engine's first discovery poll included
+SLOT_WAIT = 30    # seconds: the most the named node's runner should take to show a free slot again
+TICKET_WAIT = 10  # seconds: the most a paid call's ticket should take to reach the node's redeemer database
+RECORD_WAIT = 60  # seconds: the most the gateway's cost sync should take to record every settled call
+
+
+class Unattributable(Exception):
+    """A call's payment or settlement cannot be told apart from another's: the run stops."""
+
+
+# --- the join: a call, its ticket, its settlement (pure) -----------------------------
+
+def new_ticket(before: dict[str, dict[str, int]], after: dict[str, dict[str, int]], node: str, price: int,
+               booked: int) -> str | None:
+    """The signature of the one ticket a call's payment left, from the
+    payer's tickets in every node's redeemer database before and after the
+    call, each {node: {signature: face}}. A call that booked its price left
+    exactly one new ticket, at the named node, of the price; one that booked
+    0 left none. Anything else is Unattributable."""
+    new = [(n, sig, face) for n, mine in after.items() for sig, face in mine.items() if sig not in before.get(n, {})]
+    if not booked:
+        if new:
+            raise Unattributable(f"a call that booked nothing left {len(new)} new ticket(s): {new}")
+        return None
+    if len(new) != 1:
+        raise Unattributable(f"a call to {node} that booked {booked} left {len(new)} new tickets, not one: {new}")
+    n, sig, face = new[0]
+    if n != node or face != price:
+        raise Unattributable(f"a call to {node} at {price} left its ticket at {n}, of {face}")
+    return sig
+
+
+def usage_rows(calls: list[dict], settlements: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Each paid call's FeeSettled, found by its ticket's signature: (the
+    rows for the gateway's usage source, the calls not settled yet). A call
+    is {"manifest", "allocation", "node", "payer", "sig", "price"}; a
+    settlement {"id", "sig", "node", "payer", "gross"}. A ticket settled
+    twice, or settled for another node, payer or amount, is Unattributable."""
+    by_sig: dict[str, list[dict]] = {}
+    for x in settlements:
+        by_sig.setdefault(x["sig"], []).append(x)
+    rows, pending = [], []
+    for call in calls:
+        got = by_sig.get(call["sig"], [])
+        if not got:
+            pending.append(call)
+            continue
+        if len(got) > 1:
+            raise Unattributable(f"the ticket {call['sig'][:16]}... settled {len(got)} times")
+        x = got[0]
+        if (x["node"], x["payer"], x["gross"]) != (call["node"], call["payer"], call["price"]):
+            raise Unattributable(f"the ticket {call['sig'][:16]}... of a call to {call['node']} at {call['price']}"
+                                 f" settled at {x['node']} for {x['payer']}, {x['gross']}")
+        rows.append({"id": x["id"], "manifest": call["manifest"], "allocation": call["allocation"], "gross": x["gross"]})
+    return rows, pending
+
+
+def paid_session(job: dict) -> tuple[str, str]:
+    """(manifest id, allocation) of the one paid session of a call's job."""
+    paid = [(s["manifest_id"], a["allocation_id"]) for a in job["attempts"] for s in a["sessions"]
+            if s["payment_state"] == "paid"]
+    if len(paid) != 1:
+        raise Unattributable(f"a booked call's job {job['id']} has {len(paid)} paid sessions, not one")
+    return paid[0]
 
 
 # --- inside the gateway's process ---------------------------------------------
 
-def fee_settled(rpc: str, broker: str, topic: str, payer: str) -> list[dict]:
-    """The Broker's FeeSettled for the payer, in chain order: each one's id
-    (transaction and log index), node address and gross."""
-    payer_topic = "0x" + payer.lower().removeprefix("0x").rjust(64, "0")
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_getLogs", "params": [
-        {"address": broker, "fromBlock": "0x0", "toBlock": "latest", "topics": [topic, None, None, payer_topic]}]})
-    request = urllib.request.Request(rpc, data=body.encode(), headers={"content-type": "application/json"})
-    with urllib.request.urlopen(request, timeout=10) as r:
-        logs = json.loads(r.read())["result"]
-    logs.sort(key=lambda lg: (int(lg["blockNumber"], 16), int(lg["logIndex"], 16)))
-    # FeeSettled: round, node and payer indexed; the data's words are the ticket hash, the gross, ...
-    return [{"id": f"{lg['transactionHash']}:{int(lg['logIndex'], 16)}", "node": "0x" + lg["topics"][2][-40:],
-             "gross": int(lg["data"][2 + 64:2 + 128], 16)} for lg in logs]
-
-
 def serve(port: int) -> None:
     """The unmodified gateway on 127.0.0.1:port, with our engine factory, and
-    the simulator's two reads beside it: /simulator/offers (the runners its
-    Builder Core sees now) and /simulator/call (the last call's status and
-    the Builder Core job it ran, or null when it ran none, once the gateway
-    has finished it)."""
+    the simulator's reads beside it: /simulator/offers (the runners its
+    Builder Core sees now), /simulator/call?id= (that call's status and the
+    Builder Core job it ran, once the gateway has finished it; 404 for a call
+    it never took) and POST /simulator/usage (the rows the usage source gives)."""
     import asyncio
     from dataclasses import replace
     from datetime import UTC, datetime
     from decimal import Decimal
+    from urllib.parse import parse_qs
 
     import uvicorn
     from inference_gateway.app import create_app
@@ -103,9 +154,7 @@ def serve(port: int) -> None:
     from livepeer_builder.contracts.costs import UsagePage, UsageRow
     from livepeer_builder.runtime.assembly import EngineSupply
 
-    env = os.environ
-    nodes = {url: address.lower() for url, address in json.loads(env["SIMULATOR_NODES"]).items()}
-    held: dict = {"node": None, "busy": False, "last": None, "engine": None, "actor": None}
+    held: dict = {"node": None, "busy": False, "calls": {}, "engine": None, "actor": None, "usage": []}
 
     class OnlyNamedNode:
         """Builder Core's selection policy: only the runners of the node the call in flight names."""
@@ -113,43 +162,16 @@ def serve(port: int) -> None:
         def order(self, candidates, request):
             return [r for r in candidates if r.orchestrator_url == held["node"]]
 
-    async def jobs_in_order() -> list:
-        """Every job of the gateway's actor, oldest first."""
-        engine, actor = held["engine"], held["actor"]
-        out, before = [], None
-        while True:
-            page = list(await engine.jobs.list_jobs(actor, limit=200, before=before))
-            out += page
-            if len(page) < 200:
-                return sorted(out, key=lambda j: j.created_at)
-            before = min(j.created_at for j in page)
-
-    class BrokerUsage:
-        """A usage source of the Broker's settlements for the payer: at each
-        node, its FeeSettled in chain order paired with the paid sessions of the
-        calls run there, in order."""
+    class GivenUsage:
+        """A usage source of the rows the simulator gave: each a FeeSettled joined to its call."""
 
         async def page(self, cursor, limit=1000):
-            if held["engine"] is None:
-                return UsagePage(items=())
-            sessions: dict[str, list] = {}
-            for job in await jobs_in_order():
-                for attempt in sorted(job.attempts, key=lambda a: a.number):
-                    node = nodes.get(attempt.orchestrator_url or "")
-                    for session in attempt.sessions:
-                        if node and session.payment_state == "paid":
-                            sessions.setdefault(node, []).append((session.manifest_id, attempt.allocation_id))
-            events: dict[str, list] = {}
-            for event in fee_settled(env["SIMULATOR_RPC_URL"], env["SIMULATOR_BROKER"], env["SIMULATOR_FEE_TOPIC"],
-                                     env["SIMULATOR_PAYER"]):
-                events.setdefault(event["node"], []).append(event)
             now = datetime.now(UTC)
-            rows = [UsageRow(id=e["id"], event_id=e["id"], status="applied", manifest_id=manifest,
-                             allocation_id=allocation, payment_session_id=e["id"], request_id=None, pipeline=None,
-                             computed_fee_eth=None, computed_fee_usd=Decimal(e["gross"]) / 10**6, currency="USD",
-                             created_at=now)
-                    for node, mine in events.items() for e, (manifest, allocation) in zip(mine, sessions.get(node, []))]
-            return UsagePage(items=tuple(rows))
+            return UsagePage(items=tuple(
+                UsageRow(id=r["id"], event_id=r["id"], status="applied", manifest_id=r["manifest"],
+                         allocation_id=r["allocation"], payment_session_id=r["id"], request_id=None, pipeline=None,
+                         computed_fee_eth=None, computed_fee_usd=Decimal(r["gross"]) / 10**6, currency="USD",
+                         created_at=now) for r in held["usage"]))
 
     async def engine_factory(settings, policy):
         """The gateway's build_engine, with our selection policy inside its
@@ -160,7 +182,7 @@ def serve(port: int) -> None:
                            discovery_source=FilteredDiscovery(parts.discovery_source,
                                                               frozenset(r.capability for r in settings.routes),
                                                               settings.approved_orchestrators))
-        engine = await BuilderEngine.create(EngineSettings.from_env(), supply=EngineSupply(usage_source=BrokerUsage()),
+        engine = await BuilderEngine.create(EngineSettings.from_env(), supply=EngineSupply(usage_source=GivenUsage()),
                                             decorate=decorate)
         held["engine"] = engine
         held["actor"] = ActorContext(actor_id=settings.actor_id, application_id=settings.application_id,
@@ -172,6 +194,14 @@ def serve(port: int) -> None:
         await send({"type": "http.response.start", "status": status,
                     "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
         await send({"type": "http.response.body", "body": body})
+
+    async def body_of(receive) -> bytes:
+        out = b""
+        while True:
+            message = await receive()
+            out += message.get("body", b"")
+            if not message.get("more_body"):
+                return out
 
     async def latest():
         if held["engine"] is None:
@@ -189,22 +219,30 @@ def serve(port: int) -> None:
             engine = held["engine"]
             runners = engine.discovery.snapshot.runners if engine else ()
             return await answer(send, 200, [
-                {"node": r.orchestrator_url, "app": r.app,
+                {"node": r.orchestrator_url, "app": r.app, "available": r.capacity_available,
                  "price": int(r.price_info.price) if r.price_info and r.price_info.price is not None else None}
                 for r in runners])
+        if path == "/simulator/usage" and scope["method"] == "POST":
+            held["usage"] = json.loads(await body_of(receive))
+            return await answer(send, 200, {"rows": len(held["usage"])})
         if path == "/simulator/call":
+            call = parse_qs(scope["query_string"].decode()).get("id", [""])[0]
             # The gateway may still be finishing a call after its answer is sent: wait for it.
             for _ in range(600):
                 if not held["busy"]:
                     break
                 await asyncio.sleep(0.05)
-            return await answer(send, 200 if not held["busy"] else 503, held["last"])
+            if held["busy"]:
+                return await answer(send, 503, None)
+            return await answer(send, 200, held["calls"][call]) if call in held["calls"] else \
+                await answer(send, 404, None)
         if path != "/v1/chat/completions":
             return await gateway(scope, receive, send)
-        node = dict(scope["headers"]).get(NODE_HEADER.encode())
-        if node is None or held["busy"]:
-            return await answer(send, 409, {"error": "one call at a time, each naming its node"})
-        held.update(busy=True, node=node.decode(), last=None)
+        headers = dict(scope["headers"])
+        node, call = headers.get(NODE_HEADER.encode()), headers.get(CALL_HEADER.encode())
+        if node is None or call is None or held["busy"]:
+            return await answer(send, 409, {"error": "one call at a time, each naming its node and itself"})
+        held.update(busy=True, node=node.decode())
         before = await latest()
         status = []
 
@@ -217,8 +255,9 @@ def serve(port: int) -> None:
         finally:
             job = await latest()
             ran = job is not None and (before is None or job.id != before.id)
-            held.update(busy=False, node=None,
-                        last={"status": status[0] if status else None, "job": job.model_dump(mode="json") if ran else None})
+            held["calls"][call.decode()] = {"status": status[0] if status else None,
+                                            "job": job.model_dump(mode="json") if ran else None}
+            held.update(busy=False, node=None)
 
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
 
@@ -259,7 +298,7 @@ def offer(node: str, secret_file: str, capability: str, price: str, capacity: st
 
 # --- live.py's side -----------------------------------------------------------------
 
-def get(url: str, headers: dict | None = None, body: dict | None = None, timeout: float = 10):
+def get(url: str, headers: dict | None = None, body=None, timeout: float = 10):
     """(status, the JSON answer) of a request, or (None, the error)."""
     request = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"content-type": "application/json", **(headers or {})})
@@ -276,16 +315,18 @@ def get(url: str, headers: dict | None = None, body: dict | None = None, timeout
 
 
 class GatewayApp:
-    """One gateway app's gateway process and its conversation."""
+    """One gateway app's gateway process, its conversation, and its paid calls."""
 
-    def __init__(self, name: str, capability: str, port: int, python: Path, run: Path):
+    def __init__(self, name: str, capability: str, port: int, python: Path, run: Path, fetch=get):
         self.name, self.capability, self.port, self.python, self.run = name, capability, port, python, run
         self.base = f"http://127.0.0.1:{port}"
+        self.fetch = fetch
         self.messages: list[dict] = []
         self.key = ""
+        self.paid: list[dict] = []  # each booked call: its session, node, payer, ticket and price, and its request
 
-    def environment(self, signer: str, discovery: str, closed_port: int, chain: dict) -> dict:
-        """The gateway's documented settings for this app, and ours for the usage source."""
+    def environment(self, signer: str, discovery: str, closed_port: int) -> dict:
+        """The gateway's documented settings for this app."""
         import base64
         env = {k: v for k, v in os.environ.items() if not k.startswith(("LPB_", "GATEWAY_", "PYTHON", "VIRTUAL_ENV"))}
         return {**env, "PYTHONNOUSERSITE": "1",
@@ -299,10 +340,7 @@ class GatewayApp:
                 "LPB_BATTERIES_URL": f"http://127.0.0.1:{closed_port}", "LPB_BATTERIES_TOKEN": "not-used",
                 "LPB_SHARED_PAYMENT_KEY": f"local-{self.name}", "LPB_SHARED_ALLOCATION_ID": f"local-{self.name}",
                 "LPB_SECRET_KEY": base64.urlsafe_b64encode(os.urandom(32)).decode(),
-                "LPB_MAX_PAID_ATTEMPTS": "1", "LPB_COST_SYNC_INTERVAL_S": "5",
-                "SIMULATOR_RPC_URL": chain["rpc"], "SIMULATOR_BROKER": chain["broker"],
-                "SIMULATOR_FEE_TOPIC": chain["fee_topic"], "SIMULATOR_PAYER": chain["payer"],
-                "SIMULATOR_NODES": json.dumps(chain["nodes"])}
+                "LPB_MAX_PAID_ATTEMPTS": "1", "LPB_COST_SYNC_INTERVAL_S": "5"}
 
     def start(self, procs: dict, env: dict) -> None:
         """Its user, key and price with the gateway's own CLI, then the
@@ -327,44 +365,88 @@ class GatewayApp:
         while time.time() < end:
             if procs[f"gateway-{self.name}"].poll() is not None:
                 break
-            if get(self.base + "/readyz", timeout=2)[0] == 200:
+            if self.fetch(self.base + "/readyz", timeout=2)[0] == 200:
                 return
             time.sleep(1)
         raise RuntimeError(f"{self.name}'s gateway was not ready within {READY_WAIT} s; see logs/gateway-{self.name}.log")
 
+    def seen(self) -> list[dict] | None:
+        status, got = self.fetch(self.base + "/simulator/offers", timeout=5)
+        return got if status == 200 else None
+
     def offers(self) -> set | None:
         """Each (node url, capability, price) its Builder Core sees now."""
-        status, got = get(self.base + "/simulator/offers", timeout=5)
-        return {(x["node"], x["app"], x["price"]) for x in got} if status == 200 else None
+        got = self.seen()
+        return None if got is None else {(x["node"], x["app"], x["price"]) for x in got}
+
+    def wait_for_slot(self, url: str, seconds: float = SLOT_WAIT, every: float = 0.1) -> float:
+        """Wait until its Builder Core sees the node's runner with a free slot
+        (a slot the call before may still hold for a moment after its answer),
+        so a call is never refused for a slot the run's own last call held. The
+        seconds waited; RuntimeError when none came free."""
+        began = time.monotonic()
+        while time.monotonic() - began < seconds:
+            got = self.seen() or []
+            if any(x["node"] == url and x["app"] == self.capability and (x["available"] is None or x["available"] > 0)
+                   for x in got):
+                return time.monotonic() - began
+            time.sleep(every)
+        raise RuntimeError(f"{self.name}'s gateway saw no free slot at {url} within {seconds:.0f} s")
 
     def call(self, step: int, url: str, timeout: float) -> tuple[int | None, dict | None]:
         """One step of the app's task, held to the node at url: the chat call
-        with the conversation so far, a new one at step 1. Its HTTP status, and
-        the Builder Core job the gateway ran for it (None when it ran none)."""
+        with the conversation so far, a new one at step 1, under its own id.
+        Its HTTP status, and the Builder Core job the gateway ran for that
+        call, read by its id (None when the gateway never took it)."""
         if step == 1:
             self.messages = []
         self.messages.append({"role": "user", "content": PROMPTS[(step - 1) % len(PROMPTS)]})
-        status, got = get(self.base + "/v1/chat/completions",
-                          {"authorization": f"Bearer {self.key}", NODE_HEADER: url},
-                          {"model": MODEL, "max_tokens": MAX_TOKENS, "messages": self.messages}, timeout=timeout)
+        call = uuid.uuid4().hex
+        status, got = self.fetch(self.base + "/v1/chat/completions",
+                                 {"authorization": f"Bearer {self.key}", NODE_HEADER: url, CALL_HEADER: call},
+                                 {"model": MODEL, "max_tokens": MAX_TOKENS, "messages": self.messages}, timeout=timeout)
         if status == 200:
             self.messages.append({"role": "assistant", "content": got["choices"][0]["message"]["content"] or ""})
-        done, last = get(self.base + "/simulator/call", timeout=60)
+        done, last = self.fetch(self.base + f"/simulator/call?id={call}", timeout=60)
+        if done == 404:
+            return status, None
         if done != 200:
             raise RuntimeError(f"{self.name}'s gateway did not finish step {step}'s call: {done} {str(last)[:200]}")
-        return status, (last or {}).get("job")
+        return status, last["job"]
 
-    def wholesale(self) -> str:
-        """The gateway's own record of what the network charged its calls, in a line."""
-        status, got = get(self.base + f"/v1/gateway/requests?start_time={int(time.time()) - 86400}&limit=1000",
-                          {"authorization": f"Bearer {self.key}"})
+    def give_usage(self, settlements: list[dict]) -> list[dict]:
+        """Hand the gateway the FeeSettled of each of its paid calls settled so
+        far, joined by ticket (usage_rows). The calls not yet settled."""
+        rows, pending = usage_rows(self.paid, settlements)
+        status, got = self.fetch(self.base + "/simulator/usage", body=rows)
         if status != 200:
-            return f"{self.name}'s gateway did not give its requests: {status} {str(got)[:200]}"
-        rows = got.get("data", [])
-        observed = [r for r in rows if r.get("wholesale_status") == "observed"]
-        total = sum(float(r.get("wholesale_amount") or 0) for r in observed)
-        return (f"{self.name}'s gateway records {len(rows)} request(s), {len(observed)} with the network's charge"
-                f" observed, {total:,.6f} USD in all")
+            raise RuntimeError(f"{self.name}'s gateway did not take its usage: {status} {str(got)[:200]}")
+        return pending
+
+    def records_complete(self, settlements: list[dict], seconds: float = RECORD_WAIT) -> str:
+        """Wait until the gateway's own record shows, for each paid call, the
+        network's charge observed at its settled amount. A line saying so;
+        RuntimeError when a call is unsettled or its record is not complete."""
+        pending = self.give_usage(settlements)
+        if pending:
+            raise RuntimeError(f"{self.name}: {len(pending)} paid call(s) have no FeeSettled: "
+                               + ", ".join(f"{c['request']} at {c['node']}" for c in pending))
+        rows, _ = usage_rows(self.paid, settlements)
+        want = {c["request"]: f"{r['gross'] / 10**6:.6f}" for c, r in zip(self.paid, rows)}
+        end, got = time.time() + seconds, {}
+        while time.time() < end:
+            status, page = self.fetch(self.base + f"/v1/gateway/requests?start_time={int(time.time()) - 86400}"
+                                      "&limit=1000", {"authorization": f"Bearer {self.key}"})
+            if status == 200:
+                got = {r["id"]: f"{float(r['wholesale_amount']):.6f}" for r in page.get("data", [])
+                       if r.get("wholesale_status") == "observed" and r.get("wholesale_amount") is not None}
+                if all(got.get(k) == v for k, v in want.items()):
+                    return (f"{self.name}'s gateway records the network's charge of each of its {len(want)} paid"
+                            f" call(s) at its FeeSettled, {sum(r['gross'] for r in rows) / 10**6:,.6f} USD in all")
+            time.sleep(2)
+        missing = sorted(k for k, v in want.items() if got.get(k) != v)
+        raise RuntimeError(f"{self.name}'s gateway did not record {len(missing)} paid call(s) at their FeeSettled"
+                           f" within {seconds:.0f} s: {missing[:5]}")
 
 
 if __name__ == "__main__":

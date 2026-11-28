@@ -387,6 +387,76 @@ def check_gateway_app(_: scenario.Scenario) -> None:
             code=scenario.SCENARIO_UNREADABLE)
 
 
+def check_gateway_join(_: scenario.Scenario) -> None:
+    """A gateway app's calls, joined to what they paid: each booked call's one
+    new ticket at the named node and of its price, and its FeeSettled found by
+    that ticket whatever the order of settlement; a call's completion read as
+    its own; the closed port's own key; the wait for a free slot."""
+    import gateway_app as g
+    import live
+
+    def raises(what: str, do) -> None:
+        try:
+            do()
+        except (g.Unattributable, RuntimeError):
+            return
+        FAILURES.append(f"{what} was taken, expected a refusal")
+    before = {"atlas": {"a1": 500000}, "borealis": {}}
+    expect("a booked call's one new ticket", g.new_ticket(before, {"atlas": {"a1": 500000, "a2": 500000}, "borealis": {}},
+                                                         "atlas", 500000, 500000), "a2")
+    expect("a call that booked nothing and left nothing", g.new_ticket(before, before, "atlas", 500000, 0), None)
+    raises("a booked call that left no ticket", lambda: g.new_ticket(before, before, "atlas", 500000, 500000))
+    raises("a booked call that left two tickets", lambda: g.new_ticket(
+        before, {"atlas": {"a1": 500000, "a2": 500000, "a3": 500000}}, "atlas", 500000, 500000))
+    raises("a call's ticket at another node", lambda: g.new_ticket(
+        before, {"atlas": {"a1": 500000}, "borealis": {"b1": 500000}}, "atlas", 500000, 500000))
+    raises("a call's ticket of another amount", lambda: g.new_ticket(
+        before, {"atlas": {"a1": 500000, "a2": 1000000}}, "atlas", 500000, 500000))
+    raises("a call that booked nothing and left a ticket", lambda: g.new_ticket(
+        before, {"atlas": {"a1": 500000, "a2": 500000}}, "atlas", 500000, 0))
+    calls = [{"manifest": m, "allocation": "x", "node": "atlas", "payer": "assistant", "sig": sig, "price": 500000,
+              "request": m} for m, sig in (("first", "s1"), ("second", "s2"))]
+    second_first = [{"id": "t2", "sig": "s2", "node": "atlas", "payer": "assistant", "gross": 500000},
+                    {"id": "t1", "sig": "s1", "node": "atlas", "payer": "assistant", "gross": 500000}]
+    rows, pending = g.usage_rows(calls, second_first)
+    expect("two calls at one node, settled in the other order: each its own", [(r["manifest"], r["id"]) for r in rows],
+           [("first", "t1"), ("second", "t2")])
+    rows, pending = g.usage_rows(calls, second_first[:1])
+    expect("only the second call settled: the first is pending, not given the second's",
+           ([(r["manifest"], r["id"]) for r in rows], [c["manifest"] for c in pending]), ([("second", "t2")], ["first"]))
+    raises("a ticket settled twice", lambda: g.usage_rows(calls, second_first + second_first[:1]))
+    raises("a ticket settled for another amount", lambda: g.usage_rows(calls, [{**second_first[0], "gross": 499999}]))
+    raises("a ticket settled at another node", lambda: g.usage_rows(calls, [{**second_first[0], "node": "borealis"}]))
+
+    # A paid call, then one whose request never reached the gateway, the first's completion still there.
+    done: dict = {}
+
+    def fetch(url, headers=None, body=None, timeout=10):
+        if url.endswith("/v1/chat/completions"):
+            if len(done) == 1:
+                return None, "connection reset"
+            done[headers[g.CALL_HEADER]] = {"status": 200, "job": {"id": "paid"}}
+            return 200, {"choices": [{"message": {"content": "hello"}}]}
+        call = url.rpartition("id=")[2] if "id=" in url else ""
+        if not call:  # the old read, of whichever call finished last
+            return 200, list(done.values())[-1]
+        return (200, done[call]) if call in done else (404, None)
+    app = g.GatewayApp("assistant", "chat", 0, Path("python"), Path("."), fetch=fetch)
+    expect("a paid call reads its own job", app.call(1, "atlas", 1), (200, {"id": "paid"}))
+    expect("a call that never reached the gateway reads no job, not the call before's", app.call(2, "atlas", 1),
+           (None, None))
+
+    text = (FORMATS / "gateway-app.toml").read_text()
+    ports = live.layout(scenario.parse(text.replace('name = "assistant"', 'name = "no-batteries"')), 24500)
+    expect("an app named no-batteries: as many ports, each its own, as an app of any other name",
+           (len(ports), len(set(ports.values()))), (len(live.layout(scenario.parse(text), 24500)),) * 2)
+
+    seen = iter([[{"node": "atlas", "app": "chat", "available": 0, "price": 1}]] * 3)
+    app.seen = lambda: next(seen, [{"node": "atlas", "app": "chat", "available": 1, "price": 1}])
+    expect("a call waits for the named node's slot to come free", app.wait_for_slot("atlas", 5, 0.01) > 0, True)
+    app.seen = lambda: [{"node": "atlas", "app": "chat", "available": 0, "price": 1}]
+    raises("a slot that never comes free", lambda: app.wait_for_slot("atlas", 0.1, 0.01))
+
 def check_at_once(_: scenario.Scenario) -> None:
     """formats/at-once.toml: jobs sent at once, a runner that holds a job, the
     two routes that read capacity and the last choice, and what a refused
@@ -2890,6 +2960,7 @@ def main() -> int:
                        ("routes and demand steps", check_routes), ("decide", check_decide),
                        ("jobs at once, and what a refused job books", check_at_once),
                        ("a gateway app's tasks and terms", check_gateway_app),
+                       ("a gateway app's calls joined to what they paid", check_gateway_join),
                        ("the launcher holds a job", check_hold),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("counted.toml reads", check_counted), ("the live port layout", check_ports), ("warnings", check_warnings), ("--reconcile again", check_reconcile_again),
