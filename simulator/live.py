@@ -105,7 +105,12 @@ STAND_INS = ("An earmark of one ticket face for each node, beside the budget",
              "A node advertises each price one micro-USDC below its whole ticket faces, so a job sends exactly that"
              " many tickets",
              "cost_micro_usdc, the file's assumed cost of a job",
-             "Builder Core with no usage source: its cost record stays pending")
+             "Builder Core with no usage source: its cost record stays pending",
+             "The on-chain directory reloads the Registry's listing and probes each listed node every second"
+             f" (--directory-interval {DIRECTORY_INTERVAL}, --refresh-interval {DIRECTORY_INTERVAL}), not at its"
+             " defaults of an hour and five minutes, so a publication or a clear shows within a round",
+             "The on-chain directory probes loopback addresses only (--grants 127.0.0.1): every node's published"
+             " address is on this machine")
 
 
 def wait(what: str, ready, seconds: float, every: float = 1.0, until: float | None = None):
