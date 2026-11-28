@@ -140,6 +140,10 @@ class FastWorld:
         self.vsteps: list[dict] = []
         self.vstakes: list[tuple[int, dict[str, int]]] = []
         self.votes: dict[str, dict[str, int]] = {o.name: {} for o in s.orchestrators if o.validator}
+        # The validators case's last answer, kept for the state it was asked in
+        # (the round, the stakes and the steps so far): (that state, members,
+        # each node's score, each refused step's code).
+        self.scored: tuple | None = None
         self.round_jobs()
         self.announced: list[dict] = []  # the authority's announce lines, for the buyback case
         self.traded: list[dict] = []  # the trade lines
@@ -255,13 +259,26 @@ class FastWorld:
     def observe(self, targets) -> tuple[list[str], dict[str, int]]:
         """The calculator's members of the current round and the score of each
         target as the votes stand now, from the validators case so far."""
-        r = self.chain_round
-        asked = [{"step": f"o{i}", "round": str(r), "action": "observe", "target": n} for i, n in enumerate(targets)]
-        if not asked:
-            asked = [{"step": "o", "round": str(r), "action": "observe", "target": self.s.orchestrators[0].name}]
-        seen = figures.scores(self.vstakes, self.vsteps + asked, self.s.deployment)["observed"][-len(asked):]
-        return sorted(seen[0]["members"], key=str.encode), {x_["target"]: x["score"] for x_, x in zip(asked, seen)
-                                                             if x_["target"] in targets}
+        members, scores, _ = self.validators_case()
+        return members, {n: scores[n] for n in targets}
+
+    def validators_case(self) -> tuple[list[str], dict[str, int], dict[str, str]]:
+        """The calculator's validators case for the steps so far, observing
+        every node at the current round: its members, each node's score, and
+        each refused step's code. An observation changes nothing in the case,
+        and a step's refusal follows from the steps before it alone, so one
+        call answers every question asked of one state: it is made once for
+        each state and kept."""
+        state = (self.chain_round, len(self.vstakes), len(self.vsteps))
+        if self.scored is None or self.scored[0] != state:
+            names = [o.name for o in self.s.orchestrators]
+            asked = [{"step": f"o{i}", "round": str(self.chain_round), "action": "observe", "target": n}
+                     for i, n in enumerate(names)]
+            out = figures.scores(self.vstakes, self.vsteps + asked, self.s.deployment)
+            seen = out["observed"][-len(asked):]
+            self.scored = (state, sorted(seen[0]["members"], key=str.encode), {n: x["score"] for n, x in zip(names, seen)},
+                         {x["step"]: x["code"] for x in out["refused"]})
+        return self.scored[1:]
 
     # --- the world --------------------------------------------------------------
 
@@ -396,7 +413,10 @@ class FastWorld:
         return out
 
     def apply_all(self, acts: dict[str, list]) -> dict[str, list[dict]]:
-        """Each participant's acts on stake, in the order given, as ledger steps."""
+        """Each participant's acts on stake, in the order given, as ledger steps.
+        Acts that are all opt-ins and votes go to the validators case together."""
+        if all(isinstance(a, StakeAct) and a.act in VALIDATOR_ACTS for mine in acts.values() for a in mine):
+            return self.validator_acts(acts)
         return {who: [self.stake_act(a) for a in mine] for who, mine in acts.items() if mine}
 
     def stake_act(self, act: StakeAct) -> dict:
@@ -577,17 +597,38 @@ class FastWorld:
         """An opt-in or a vote as a step of the validators case: succeeded, or
         refused with the calculator's code. A refused step stays in the case,
         where it changes nothing."""
-        label = f"v{len(self.vsteps) + 1}"
-        step = {"step": label, "round": str(self.chain_round), "action": act.act.replace("-", "_"), "node": act.args["node"]}
-        if act.act == "vote":
-            step.update(target=act.args["target"], score=str(act.args["score"]))
-        self.vsteps.append(step)
-        refused = {x["step"]: x["code"] for x in figures.scores(self.vstakes, self.vsteps, self.s.deployment)["refused"]}
-        if label in refused:
-            return {"outcome": "refused", "code": refused[label], "results": {}}
-        if act.act == "vote":
-            self.votes[act.who][act.args["target"]] = act.args["score"]
-        return {"outcome": "succeeded", "code": None, "results": {}}
+        return self.validator_acts({act.who: [act]})[act.who][0]
+
+    def validator_acts(self, acts: dict[str, list[StakeAct]]) -> dict[str, list[dict]]:
+        """Opt-ins and votes, in the order given, as steps of the validators
+        case, asked of it once: a step's refusal follows from the steps
+        before it alone, so each act's outcome is the one it would have had
+        asked by itself."""
+        labels = []
+        for who, mine in acts.items():
+            for act in mine:
+                if act.act not in VALIDATOR_ACTS:
+                    raise FastWorldError(f"{act!r}: not an act of the validators case")
+                label = f"v{len(self.vsteps) + 1}"
+                step = {"step": label, "round": str(self.chain_round), "action": act.act.replace("-", "_"),
+                        "node": act.args["node"]}
+                if act.act == "vote":
+                    step.update(target=act.args["target"], score=str(act.args["score"]))
+                self.vsteps.append(step)
+                labels.append(label)
+        refused = self.validators_case()[2] if labels else {}
+        out: dict[str, list[dict]] = {}
+        at = iter(labels)
+        for who, mine in acts.items():
+            for act in mine:
+                label = next(at)
+                if label in refused:
+                    out.setdefault(who, []).append({"outcome": "refused", "code": refused[label], "results": {}})
+                    continue
+                if act.act == "vote":
+                    self.votes[act.who][act.args["target"]] = act.args["score"]
+                out.setdefault(who, []).append({"outcome": "succeeded", "code": None, "results": {}})
+        return out
 
     def buy_back(self, rounds: list[dict]) -> dict | None:
         """[buyback]: the seed, a poke and one buy, in the round after the

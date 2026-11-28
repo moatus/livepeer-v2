@@ -2317,6 +2317,28 @@ def check_split_groups(path: Path) -> None:
                                         "not exact: holders here move stake" in said), (False, 5, True))
 
 
+def check_validator_calls(_: scenario.Scenario) -> None:
+    """The fast way asks the calculator's validators case at most twice a
+    round, the drain's included: once for the round's views and once after
+    its votes, whose answer the round's claims and its end read again; and
+    reconciliation replays it once more. Each call replays the whole case,
+    so a call per view, vote or claim made a long run grow with the cube of
+    its length."""
+    path = HERE / "scores-follow-service.toml"
+    s = scenario.read(path)
+    calls = []
+    saved = figures.scores
+    figures.scores = lambda *a, **k: calls.append(1) or saved(*a, **k)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, rounds, got = fast_run(s, path.read_text(), Path(tmp))
+    finally:
+        figures.scores = saved
+    expect("scores-follow-service.toml the fast way", got["code"], record.RECONCILED)
+    expect("the validators case asked at most twice a round, and once to reconcile", len(calls) <= 2 * len(rounds) + 1,
+           True)
+
+
 def check_votes(_: scenario.Scenario) -> None:
     """votes.jsonl: validators.toml's three rounds as the fast way writes them,
     recomputed: each strategy's votes from the strategies, each median, member
@@ -3025,7 +3047,8 @@ def main() -> int:
                        ("the record's own sums", check_sums), ("the fast way", check_fast),
                        ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
                        ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims),
-                       ("votes.jsonl recomputes", check_votes), ("what came of a mined act", check_mined),
+                       ("votes.jsonl recomputes", check_votes),
+                       ("the fast way asks the validators case at most twice a round", check_validator_calls), ("what came of a mined act", check_mined),
                        ("a node's redemption out of gas is sent again", check_redeem_again),
                        ("each live round's work in its chain round", check_round_bounds),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
