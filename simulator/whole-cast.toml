@@ -40,9 +40,8 @@
 # Each app and node pair stays at 8 winning tickets a round or fewer.
 #   simulator/run simulator/whole-cast.toml --fast     # seconds
 #   simulator/run simulator/whole-cast.toml            # about 18 minutes
-# Budgets of 2,000 USDC carry the same file for 1,000 rounds fast. With the
-# validators, a fast round replays every vote so far: 200 rounds take about
-# 25 minutes; without them, 1,000 rounds take about 30.
+# Budgets of 2,000 USDC carry the same file for 1,000 rounds fast: 200
+# rounds take about 1.5 minutes and 1,000 about 30, validators included.
 # [deployment] shortens two waits, as stake-follows-fees.toml does.
 name = "whole-cast"
 seed = 34

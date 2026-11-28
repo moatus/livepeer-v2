@@ -116,6 +116,11 @@ simulator/run simulator/stake-follows-fees.toml --fast   # no chain: a loop over
 simulator/run simulator/stake-follows-fees.toml          # a fresh local testnet, in minutes
 ```
 
+`simulator/whole-cast.toml` is the whole cast in one file: apps on every
+route, operators that act, holders of each strategy, validators, an actor
+paying itself fees, a trader and the buyback, a parameter change and a node
+down and back; its header says what it shows.
+
 `--fast` needs only Python. For the command above, the first run without
 it downloads about 30 pinned Python packages from the Python package index
 (or the index or cache pip is set to use) into a virtual environment,
