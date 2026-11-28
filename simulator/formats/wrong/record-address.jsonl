@@ -1,0 +1,11 @@
+{"round":9,"who":"fornax","act":"clear","uri":"","block":655,"seen_round":9,"outcome":"succeeded"}
+{"round":5,"who":"eridanus","act":"publish","uri":"","block":412,"seen_round":5,"outcome":"succeeded"}
+{"round":5,"who":"eridanus","act":"publish","uri":"http://127.0.0.1:26108","block":412,"seen_round":4,"outcome":"succeeded"}
+{"round":5,"who":"eridanus","act":"publish","uri":"http://127.0.0.1:26108","block":412,"seen_round":5,"outcome":"refused","code":"NOT_REGISTERED"}
+{"round":5,"who":"eridanus","act":"publish","uri":"http://127.0.0.1:26108","block":412,"seen_round":6,"outcome":"succeeded"}
+{"round":5,"who":"eridanus","act":"publish","uri":null,"block":412,"seen_round":5,"outcome":"succeeded"}
+{"round":5,"who":"eridanus","act":"publish","uri":"http://127.0.0.1:26108","block":null,"seen_round":5,"outcome":"succeeded"}
+{"round":"5","who":"eridanus","act":"publish","uri":"http://127.0.0.1:26108","block":412,"seen_round":5,"outcome":"succeeded"}
+{"round":9,"who":"fornax","act":"clear","block":0,"seen_round":9,"outcome":"succeeded"}
+{"round":5,"who":"eridanus","act":"publish","uri":"http://127.0.0.1:26108","block":412,"seen_round":5.0,"outcome":"succeeded"}
+{"round":1,"who":"eridanus","act":"publish","uri":"http://127.0.0.1:26108","block":412,"seen_round":true,"outcome":"succeeded"}

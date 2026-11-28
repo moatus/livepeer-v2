@@ -698,22 +698,42 @@ def check_record(s: scenario.Scenario) -> None:
 
 def check_formats(s: scenario.Scenario) -> None:
     """Each record example is read by the record's own reader."""
-    for name, reader in (("round-2.jsonl", None), ("refused.jsonl", record.check_act)):
+    for name, reader in (("round-2.jsonl", None), ("refused.jsonl", record.check_act),
+                         ("address-acts.jsonl", record.check_act)):
         for number, line in enumerate(record.read_lines(FORMATS / name), 1):
             try:
                 (reader or (record.check_round if "chain_round" in line else record.check_act))(line)
             except record.RecordError as error:
                 FAILURES.append(f"{name} line {number}: {error}")
-    for line in record.read_lines(FORMATS / "wrong" / "record-booked-no-capacity.jsonl"):
-        try:
-            record.check_act(line)
-        except record.RecordError:
-            continue
-        FAILURES.append(f"wrong/record-booked-no-capacity.jsonl was read: {line}")
+    for name in ("record-booked-no-capacity.jsonl", "record-address.jsonl"):
+        for line in record.read_lines(FORMATS / "wrong" / name):
+            try:
+                record.check_act(line)
+            except record.RecordError:
+                continue
+            FAILURES.append(f"wrong/{name} was read: {line}")
     try:
         record.check_run(json.loads((FORMATS / "run.json").read_text()))
     except record.RecordError as error:
         FAILURES.append(f"run.json: {error}")
+    # A run folder's address lines carry a block with a chain and none without.
+    live_line, fast_line = record.read_lines(FORMATS / "address-acts.jsonl")[1], dict(
+        record.read_lines(FORMATS / "address-acts.jsonl")[1], block=None)
+    for name, line in (("live-start", fast_line), ("live-start as fast", live_line)):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "run"
+            shutil.copytree(FORMATS / "live-start", folder)
+            if name.endswith("as fast"):
+                run = json.loads((folder / "run.json").read_text())
+                (folder / "run.json").write_text(json.dumps({**run, "way": "fast"}))
+            with open(folder / "acts.jsonl", "a") as out:
+                out.write(json.dumps(line) + "\n")
+            try:
+                record.read(folder)
+                FAILURES.append(f"{name} with the address line {line} was read")
+            except record.RecordError as error:
+                expect(f"{name}: an address line of the other way is refused", "a block with a chain" in str(error),
+                       True)
 
 
 def explorer_of(line: dict) -> dict:

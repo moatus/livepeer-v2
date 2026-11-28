@@ -104,6 +104,10 @@ OPERATOR_ACTS = {
 OFFER_ACTS = ("offer", "withdraw-offer")
 ACTS = {**STAKE_ACTS, **OPERATOR_ACTS}
 VALIDATOR_ACTS = ("opt-in", "vote")
+# A node's address on the Registry (R-01): published while the node has an
+# offer in force, cleared once it has none. Not decided by a strategy: each
+# follows from the node's entry and its acts on offers.
+ADDRESS_ACTS = ("publish", "clear")
 
 
 @dataclass(frozen=True)

@@ -34,6 +34,8 @@ never renamed.
 | `live-market/` | A live run of `market-calendar.toml`, as its run folder: a buy or a refusal in every round and one after, the trader's trades, tickets settled before and after a buy, and the node cut's change in force from round 8, read from the chain |
 | `operators.toml` | A scenario file whose orchestrators act: a later entry, `may_offer`, a switch cost, and every orchestrator strategy that acts, with demand moving from caption to dub at round 2 |
 | `operator-acts.jsonl` | Lines of `acts.jsonl` for every act of an orchestrator on its entry, terms and offers: `operators.toml`'s own, the fast way, then each refusal |
+| `address-acts.jsonl` | A `publish` and a `clear` line as a live run records them: the URI, the block of the receipt and the round each was first seen in |
+| `wrong/record-address.jsonl` | Address lines the record's reader refuses: a clear with a URI, an empty URI, a change seen in a round other than its own, a refused one, a publication with a block and no URI or a URI and no block, a round that is not a whole number, block 0 |
 | `market-calendar-faults.toml` | `market-calendar.toml`'s market and a node cut announced in round 2 that counts from round 9, with two nodes, and atlas down in rounds 5 and 6 and back in round 7 |
 | `owners.toml` | A scenario whose actor holds an app, the node it pays and a holder on that node, tied together by `owner`, with `set_terms`, `flip_terms`, `claim_after_clean_round` and `follow_yield`: every key and strategy of "Owners" |
 | `live-buyback/` | A live run of `../two-apps.toml` with `[buyback]` added, as its run folder: after the drain, the test pool seeded at the file's price and one buy that burned what it bought, read from the chain |
@@ -449,6 +451,35 @@ node's `switch_cost_micro_usdc`, booked once, in that round, as part of its
 `cost`. An offer alone adds a capability; a withdrawal alone drops one;
 withdrawing every offer is leaving: the registry has no way out
 (`IRegistry`), so a node that has left stays registered with its stake.
+
+**A node's address.** Apps find nodes from the chain: a node publishes its
+address on the Registry (R-01, `setServiceURI` from its operator key), and
+an app is shown the offers of a node whose address is published and of no
+other. A node publishes once it has an offer in force and clears its
+address (sets it empty) once it has none: the starting nodes at setup,
+with no line, as their registration has none; a node entering later in
+its round, after its offers; a node whose acts of a round leave it no
+offer (leaving), in that round, after them. Neither is decided by a
+strategy, and a node stopped by a fault keeps its address. Each is a line
+of `acts.jsonl` after the acts that caused it:
+`{"round":r,"who":<node>,"act":"publish","uri":u,"block":b,"seen_round":s,"outcome":"succeeded"}`
+and the same without `uri` for `"act":"clear"`. `uri` is the address
+published, `block` the block its receipt was mined in, and `seen_round` the
+file round by which the on-chain directory and every app showed the
+change, which is the line's own round, or the run stops. A round has two
+such steps: its entries, made visible before the apps decide, so an
+entering node is a candidate for the round's jobs; and the operators' acts
+on offers, after the jobs, so a node leaves on what the round's jobs
+paid it. Live, each step's publications and clears are sent together, and
+everything the step waits on (the directory's addresses, the directory's
+offers and every app's view) shares one deadline, 60 s from the step's
+start; the Registry's listing is then walked once to check that it holds
+the published nodes. A run without a chain publishes and
+clears at the same moments, with `uri` and `block` null, seen at once; in
+a live run's record every line has a block, and in one without a chain
+none. The starting nodes' publications at setup have no line, as their
+registration has none: a live run prints the block they were mined by on
+its console. Neither is a ledger step.
 
 **Order in a round.** Nodes entering in the round enter; the apps decide
 and their jobs are done; then orchestrators, then delegators decide, from

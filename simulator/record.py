@@ -13,7 +13,7 @@ from pathlib import Path
 
 import figures
 import scenario
-from world import ACTS, VALIDATOR_ACTS, RoundRead, StakeAct
+from world import ACTS, ADDRESS_ACTS, VALIDATOR_ACTS, RoundRead, StakeAct
 
 RECONCILED = "RECONCILED"
 SETTLED_OVER_BOOKED = "SETTLED_OVER_BOOKED"
@@ -32,9 +32,9 @@ LEDGER_ACTS = {
     "withdraw-unbonded": "withdraw_unbonded", "withdraw-parts": "withdraw_parts",
     "withdraw-fees": "withdraw_fees", "claim": "claim", "set-cut": "set_cut", "set-fee-share": "set_fee_share",
 }
-# Acts that move no LPT or USDC in the ledger: offers are the simulator's own, and
+# Acts that move no LPT or USDC in the ledger: offers and addresses are the simulator's own, and
 # a vote or an opt-in reaches the ledger as the score its claim read.
-NO_LEDGER_STEP = ("offer", "withdraw-offer", "opt-in", "vote", "stop", "start", "swap", "mint")
+NO_LEDGER_STEP = ("offer", "withdraw-offer", "publish", "clear", "opt-in", "vote", "stop", "start", "swap", "mint")
 
 JOB = ("round", "who", "act", "capability", "to", "outcome", "booked_micro_usdc")
 # A refused job's codes for which the node took no payment, so it books 0: Builder
@@ -91,6 +91,12 @@ ANNOUNCED = CHANGED + ("announced_chain_round",)  # a change in time, by [[annou
 FAULT_LINES = {scenario.NODE_SERVICE: ("round", "who", "act", "service", "from_round", "back_round", "outcome"),
                scenario.KEEPER_SERVICE: ("round", "who", "act", "service", "from_round", "late_blocks", "outcome")}
 FAULT_ACTS = ("stop", "start")
+# A node's address published or cleared on the Registry (R-01): the URI it
+# published, the block its receipt was mined in (both null without a chain),
+# and the file round in which the directory and every app first showed the
+# change: the line's own round.
+ADDRESS_LINES = {"publish": ("round", "who", "act", "uri", "block", "seen_round", "outcome"),
+                 "clear": ("round", "who", "act", "block", "seen_round", "outcome")}
 KEEPER_NAME = "Keeper"  # who a keeper fault's line names: the run's own account
 # run.json's `faults`, one entry per [[faults]] entry in the file's order (a record
 # of a file without faults has no key).
@@ -169,6 +175,17 @@ def fault_line(round_: int, f: scenario.Fault, act: str) -> dict:
     else:
         line["late_blocks"] = f.late_blocks
     line["outcome"] = "succeeded"
+    return line
+
+
+def address_line(round_: int, who: str, act: str, uri: str | None, block: int | None, seen_round: int) -> dict:
+    """A node's address published or cleared in the file's round: its URI
+    (for a publication), the block its receipt was mined in and the round it
+    was first seen in; null where the world has no chain."""
+    line = {"round": round_, "who": who, "act": act}
+    if act == "publish":
+        line["uri"] = uri
+    line.update(block=block, seen_round=seen_round, outcome="succeeded")
     return line
 
 
@@ -458,6 +475,18 @@ def check_act(line: dict) -> None:
         if line["service"] == scenario.KEEPER_SERVICE and act != "stop":
             raise RecordError(f"a keeper fault's line is a stop: {line!r}")
         return
+    if act in ADDRESS_ACTS:
+        keys(f"a {act} line", line, ADDRESS_LINES[act])
+        whole = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1  # noqa: E731
+        # With a chain, a block and (for a publication) the URI; without one, neither.
+        live = line["block"] is not None
+        if (line["outcome"] != "succeeded" or not whole(line["round"]) or not whole(line["seen_round"])
+                or line["seen_round"] != line["round"]
+                or (live and not whole(line["block"]))
+                or (act == "publish" and (line["uri"] is None if live else line["uri"] is not None))
+                or (act == "publish" and live and not (isinstance(line["uri"], str) and line["uri"] != ""))):
+            raise RecordError(f"a {act} line's values: {line!r}")
+        return
     if act in TRADE_ACTS:
         for sends in TRADE_ACTS[act]:
             got = tuple(k for k in line if k in ("usdc_micro_usdc", "lpt_wei"))
@@ -604,6 +633,8 @@ def read(folder: Path) -> tuple[scenario.Scenario, dict, list[dict], list[dict]]
     acts, rounds = read_lines(folder / "acts.jsonl"), read_lines(folder / "rounds.jsonl")
     for line in acts:
         check_act(line)
+        if line["act"] in ADDRESS_ACTS and (line["block"] is None) != (run["way"] == "fast"):
+            raise RecordError(f"a {line['act']} line of a {run['way']} run: {line!r}: a block with a chain, none without")
     for line in rounds:
         check_round(line)
     check_rollups(s, acts, rounds)
