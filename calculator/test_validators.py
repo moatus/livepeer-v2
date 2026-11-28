@@ -13,6 +13,19 @@ class ValidatorContinuity(unittest.TestCase):
             'vectors/october-main-text-v2.json').read_text())
         cls.parameters = Parameters.from_strings(cls.document['parameters'])
 
+    def test_empty_replay_ignores_stake_history(self):
+        for inputs in (dict(steps=[]),
+                       dict(steps=[], stakes=[dict(from_round='bad')])):
+            with self.subTest(inputs=inputs):
+                self.assertEqual(validators(inputs, self.parameters),
+                                 dict(observed=[], refused=[]))
+
+    def test_decreasing_rounds_are_refused(self):
+        observe = dict(step='1', round='1', action='observe', target='X')
+        inputs = dict(steps=[observe, dict(observe, round='0')], stakes=[])
+        with self.assertRaisesRegex(ValueError, '^validator rounds decrease$'):
+            validators(inputs, self.parameters)
+
     def test_later_same_round_stake_entry_wins(self):
         for amounts, members in [(('0', '10'), ['A']), (('10', '0'), [])]:
             with self.subTest(amounts=amounts):
