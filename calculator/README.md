@@ -1,6 +1,6 @@
 # Independent calculator
 
-Implements `rulebook/october-main-text-v8.md` using Python 3.12 and its
+Implements `rulebook/october-main-text-v9.md` using Python 3.12 and its
 standard library. It was built from the rulebook and shared examples,
 without reading contract implementations. Python's arbitrary-size integers
 allow exact products and powers without dependencies or floating point.
@@ -36,7 +36,7 @@ divided once, as R-08 and R-19 require. Claims recompute from the earning
 round's inputs with the claim's score.
 
 Ledger cases replay registration, funding, redemption, payout, observation and
-release in fresh in-memory state. The default check covers 118 v8, 114 v7, 97 v4, 93 v3, 74 v2, 35 v1 and 26 v0 cases. No state survives a batch calculation; explicit Ledger objects retain it. The check also runs ledger input regressions.
+release in fresh in-memory state. The default check covers 121 v9, 118 v8, 114 v7, 97 v4, 93 v3, 74 v2, 35 v1 and 26 v0 cases. No state survives a batch calculation; explicit Ledger objects retain it. The check also runs ledger input regressions.
 Decreasing rounds, conflicting details for one ticket ID (including refused
 attempts), and observations without a node raise `ValueError` with a
 `ledger input error` message, rather than returning a rule refusal code.
@@ -99,7 +99,7 @@ Emission and bought rewards have separate cuts and one combined holder pot.
 Closing burns of rounds without buys are recorded without adding output buy
 rounds. A buy requires `lpt_supply_wei` and cannot spend more than the network
 USDC held; either violation is a ledger input error. `check_vectors.py`
-enables the wider group 8 range only for v8; earlier profiles retain the
+enables the wider group 8 range for v8 and v9; earlier profiles retain the
 full-burn restriction.
 
 `Ledger(inputs, parameters)` opens a persistent replay. `inputs` holds the
@@ -137,3 +137,8 @@ Settings' checks on deployment parameters. With case `observe_pool: true`
 (a strict boolean),
 the result's `pool_states`
 lists `{step, usdc_micro_usdc, lpt_wei}` after every step, including refusals.
+
+From v9, ledger service URI publications maintain an ordered listing. Changes
+keep a node’s place; clearing removes it and republishing appends it. Listing
+observations include size and optional active reads based on permanent registration.
+Operator authorization precedes registration checks, as R-01 requires.

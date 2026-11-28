@@ -17,6 +17,16 @@ class LedgerInputs(unittest.TestCase):
         cls.inputs = next(c['inputs'] for c in document['cases']
                           if c['id'] == 'ledger-replay')
 
+    def test_listing_order_and_refusals(self):
+        from check_vectors import decimal_strings
+        document = json.loads((Path(__file__).resolve().parent.parent /
+                               'vectors/october-main-text-v9.json').read_text())
+        for case in document['cases']:
+            if case['id'] in ('ledger-listing', 'ledger-listing-clear', 'ledger-listing-refused'):
+                with self.subTest(case=case['id']):
+                    self.assertEqual(decimal_strings(ledger(case['inputs'], self.parameters)),
+                                     case['expected'])
+
     def test_bond_read(self):
         doc = json.loads((Path(__file__).resolve().parent.parent /
                           'vectors/october-main-text-v8.json').read_text())

@@ -527,6 +527,7 @@ class Ledger:
         self.deposits, self.earmarks, self.paid = {}, {}, {}
         self.fees, self.released = {}, {}
         self.payouts, self.pending = {}, {}
+        self.listing = {}
         self.used = set()
         self.observed, self.refused = [], []
         self.network = 0
@@ -602,6 +603,23 @@ class Ledger:
         self.lpt.advance(round_number)
         if action == "register":
             self.payouts.setdefault(node, node)
+        elif action == "set_service_uri":
+            if not self.operators.may_act(s.get("caller", node), node):
+                code = "NOT_AUTHORIZED"
+            elif node not in self.payouts:
+                code = "NOT_REGISTERED"
+            elif s["uri"]:
+                self.listing[node] = s["uri"]
+            else:
+                self.listing.pop(node, None)
+        elif action == "observe_listing":
+            observation = {"step": s["step"],
+                           "listing": [{"node": n, "uri": uri}
+                                       for n, uri in self.listing.items()],
+                           "size": len(self.listing)}
+            if "active_of" in s:
+                observation["active"] = {n: n in self.payouts for n in s["active_of"]}
+            self.observed.append(observation)
         elif action == "set_payout":
             # R-01, R-26: the operator key, then registration.
             if not self.operators.may_act(s.get("caller", node), node):
