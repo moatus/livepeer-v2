@@ -8,8 +8,8 @@ drain. A round's steps, in both ways:
 3. every app decides from what it sees and the world does its jobs (the
    apps that send at once first, together);
 4. every orchestrator and delegator decides from the round's view and the
-   world does their acts on stake (strategies.py); the operator of a node
-   that is down decides nothing;
+   world does their acts on stake (strategies.py), the validators first;
+   a node that is down decides nothing, as operator or as validator;
 5. the authority's announcements of the round (the file's [[announcements]]);
 6. the market step, with [buyback] buys = "on_schedule": the chain's clock
    moves one TWAP interval, each trader's trades of the round, then one buy,
@@ -66,9 +66,12 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
                 rec.act(record.job_line(r, act, done["outcome"], done["code"], done["booked_micro_usdc"]))
         # The validators first: each opts in once its node's own bond counts,
         # and votes while a member, so every claim of the round reads the round's votes.
-        do(world, rec, r, {o.name: ([strategies.opt_in(o)] if r == strategies.opt_in_round(o) else [])
+        # A validator whose node is down acts in none of its down rounds: an
+        # opt-in due then is made, late, in the round the node is back.
+        validating = [o for o in s.orchestrators if o.validator and o.enter_round <= r and not s.down(o.name, r)]
+        do(world, rec, r, {o.name: ([strategies.opt_in(o)] if r == strategies.opt_in_made(s, o) else [])
                            + strategies.validate(s, o, seen(world, rec, o.name), lambda purpose, n=o.name: s.draw(n, r, purpose))
-                           for o in s.orchestrators if o.validator and o.enter_round <= r})
+                           for o in validating})
         decided = {o.name: [] if s.down(o.name, r) else
                    strategies.operate(o, operator_view(o, world, rec, r), lambda purpose, n=o.name: s.draw(n, r, purpose))
                    for o in s.orchestrators if o.enter_round <= r}

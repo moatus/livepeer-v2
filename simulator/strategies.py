@@ -443,6 +443,17 @@ def opt_in_round(o: scenario.Orchestrator) -> int:
     return 1 if o.enter_round <= 1 else o.enter_round + 1
 
 
+def opt_in_made(s: scenario.Scenario, o: scenario.Orchestrator) -> int:
+    """The file's round a validator's opt-in is made in: its opt_in_round,
+    or, when its node is down then, the first round after it that the node
+    is up (a late opt-in). The node is back by the file's last round, since
+    every fault of a node ends within the file."""
+    r = opt_in_round(o)
+    while s.down(o.name, r):
+        r += 1
+    return r
+
+
 def opt_in(o: scenario.Orchestrator) -> StakeAct:
     """The validator role's act at the run's start: its node opts in (R-13)."""
     return StakeAct(o.name, "opt-in", {"node": o.name})

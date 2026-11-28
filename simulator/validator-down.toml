@@ -1,0 +1,61 @@
+# A validator whose node is down acts in none of its down rounds. atlas is
+# down in rounds 1 and 2, so its opt-in, due in round 1, is made late, in
+# round 3, and it is seated from round 4; borealis is down in round 4 and
+# casts no vote then. fornax fails half its jobs, so the honest validators
+# have votes to cast.
+name = "validator-down"
+seed = 87
+rounds = 5
+
+[deployment]
+validator_set_size = 5
+reward_delay_rounds = 1
+
+[capabilities]
+caption   = { runner = "hello-world" }
+summarize = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+strategy = "claim_due"
+validator = "honest"
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 1000
+strategy = "claim_due"
+validator = "honest"
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "cygnus"
+self_stake_lpt = 1000
+validator = "honest"
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "fornax"
+self_stake_lpt = 1000
+strategy = "claim_due"
+fail_millionths = 500000
+offers = [{ capability = "summarize", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 2, summarize = 4 }
+
+[[faults]]
+service = "orchestrator"
+node = "atlas"
+from_round = 1
+back_round = 3
+
+[[faults]]
+service = "orchestrator"
+node = "borealis"
+from_round = 4
+back_round = 5

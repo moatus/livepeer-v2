@@ -71,6 +71,7 @@ from pathlib import Path
 import figures
 import record
 import scenario
+import strategies
 
 NAME = "report.html"
 LPT = scenario.LPT_WEI
@@ -471,6 +472,7 @@ def offers_by_round(s, acts: list[dict], rounds: list[dict]) -> list[dict] | Non
         out.append({"round": line["round"],
                     "offers": {n: {c: x["price_micro_usdc"] for c, x in o["offers"].items()}
                                for n, o in line["orchestrators"].items()},
+                    "down": [n for n in line["orchestrators"] if s is not None and s.down(n, line["round"])],
                     "switches": [{"node": n, **x, "cost": switch_cost.get(n, 0)}
                                  for n, o in line["orchestrators"].items() for x in o["switches"]],
                     "refused": refused, "unserved": {a: x["unserved"] for a, x in line["apps"].items() if x["unserved"]}})
@@ -526,7 +528,17 @@ def validators(s: scenario.Scenario, acts: list[dict], rounds: list[dict], per: 
     for o in s.orchestrators:
         if o.validator == "colluding":
             groups.setdefault(o.validator_group, []).append(o.name)
+    # A validator whose node was down: its down rounds, and the round its
+    # opt-in was due and made in, when it was made later than due.
+    down = {}
+    for o in s.orchestrators:
+        if o.validator and any(f.node == o.name for f in s.faults):
+            made = [a["round"] for a in acts if a["act"] == "opt-in" and a["who"] == o.name]
+            due = strategies.opt_in_round(o)
+            down[o.name] = {"rounds": [r for r in range(1, s.rounds + 1) if s.down(o.name, r)],
+                            "opt_in_due": due, "opt_in_made": made[0] if made and made[0] != due else None}
     return {"kinds": kinds, "late_rounds": {o.name: o.late_rounds for o in s.orchestrators if o.validator == "late"},
+            "down": down,
             "groups": [groups[g] for g in sorted(groups)],
             "holders_hold": all(d.strategy == "hold" for d in s.delegators),
             "failing": {o.name: o.fail_millionths for o in s.orchestrators if o.fail_millionths},
@@ -1294,6 +1306,11 @@ def validators_said(f: dict) -> list[str]:
             said.append(f"{names(who)} ({kind}) {KIND_SAID[kind]}")
     seated = max((len(x["members"]) for x in rounds), default=0)
     out.append(f"Of {len(kinds)} validators, {seated} were seated: " + "; ".join(said) + ".")
+    for n, x in v.get("down", {}).items():
+        late = (f" Its opt-in, due in round {x['opt_in_due']}, was made late, in round {x['opt_in_made']}, the round"
+                " it was back." if x["opt_in_made"] is not None else "")
+        out.append(f"{n}'s node was down in {rounds_said(str(len(x['rounds'])))} ({', '.join(map(str, x['rounds']))}),"
+                   f" and as a validator it made no opt-in or vote while down; its standing votes stood.{late}")
     for g in v["groups"]:
         others = [n for n in f["nodes"] if n not in g]
         clean = [n for n in others if not v["served"][n]["failed"]]
@@ -1534,13 +1551,14 @@ def render(f: dict) -> str:
     if f["offers"]:
         body.append("<h2>Offers, switches and jobs not served</h2>")
         body.append('<p class="note">Each node\'s offers in force at the round\'s end, capability and price in USDC a job'
-                    " (none: it has not entered, or has left); each switch, serving another capability, with its assumed"
+                    " (none: it has not entered, or has left; down: its node is stopped, so no app sees its offers); each switch, serving another capability, with its assumed"
                     " cost, part of the node's cost in that round; the jobs refused at each node, by the door's code, and"
                     " each app's jobs not served.</p>")
         rows = []
         for r in f["offers"]:
             rows.append([r["round"]]
-                        + [", ".join(f"{c} {usdc(p)}" for c, p in r["offers"].get(n, {}).items()) or "none" for n in nodes]
+                        + ["down" if n in r.get("down", ()) else
+                           ", ".join(f"{c} {usdc(p)}" for c, p in r["offers"].get(n, {}).items()) or "none" for n in nodes]
                         + ["; ".join(f"{x['node']}: {x['from']} to {x['to']}, {usdc(x['cost'])}" for x in r["switches"]),
                            "; ".join(f"{n}: " + ", ".join(f"{k} {v}" for k, v in sorted(codes.items()))
                                      for n, codes in sorted(r["refused"].items())),

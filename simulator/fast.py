@@ -53,8 +53,9 @@ buy, all in the round after the last. What the case bought or refused, and
 what the network held before and after, is run.json's `buyback`.
 A fault of [[faults]] changes no ledger step. A down node's offers are in
 no view in its down rounds, so every route chooses among the other nodes,
-and its operator decides nothing; since every job here settles in the round
-it was sent, a stopped node holds no ticket and its cohort is empty. A
+and it decides nothing, as operator or as validator; since every job here
+settles in the round it was sent, a stopped node holds no ticket and its
+cohort is empty. A
 stopped keeper cannot be shown: there are no blocks, and every rule counts
 rounds started (R-18), so a late round changes no figure; its fault is
 recorded with its length in blocks null.

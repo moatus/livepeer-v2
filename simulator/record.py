@@ -910,11 +910,14 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
 def faults_hold(s: scenario.Scenario, run: dict, acts: list[dict]) -> str | None:
     """A record of [[faults]] holds together when its fault lines are the
     file's, round by round; run.json lists each fault of the file, in its
-    order, with its rounds; no job is sent to a node in its down rounds; and
-    no ticket is in two cohorts."""
+    order, with its rounds; no job is sent to a node in its down rounds, and
+    its validator makes no opt-in or vote in them; and no ticket is in two
+    cohorts."""
     for a in acts:
         if a["act"] == "job" and a["to"] is not None and s.down(a["to"], a["round"]):
             return f"{a['who']}'s job of round {a['round']} is sent to {a['to']}, which is down in that round"
+        if a["act"] in VALIDATOR_ACTS and s.down(a["who"], a["round"]):
+            return f"{a['who']}'s {a['act']} of round {a['round']} is made while its node is down"
     lines = [a for a in acts if a["act"] in FAULT_ACTS and "service" in a]
     want = [fault_line(r, f, act) for r in range(1, s.rounds + 1) for f, act in fault_lines(s, r)]
     last = max((a["round"] for a in acts), default=0)
