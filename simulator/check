@@ -2866,13 +2866,14 @@ def check_fault_compare(_: scenario.Scenario) -> None:
 
 
 def check_compare_paid(_: scenario.Scenario) -> None:
-    """compare names the network's share of tickets one run paid for and the
-    other did not: market-calendar-faults.toml against the same file with
+    """compare names the network's share of the tickets the apps booked:
+    market-calendar-faults.toml against the same file with
     studio sending one job fewer from round 10, after the node cut has risen
     to 70%, gives three 250,000 tickets fewer, each 75,000 to the network,
     and no reconciliation error."""
     text = (FORMATS / "market-calendar-faults.toml").read_text()
     fewer = text.replace('demand = { caption = 3 }\n', 'demand = { caption = 3 }\ndemand_from = [ { round = 10, demand = { caption = 2 } } ]\n', 1)
+    fewer = fewer.replace('name = "market-calendar-faults"', 'name = "market-calendar-faults-fewer"', 1)  # its own record folder
     expect("the variant changes studio's demand", fewer != text, True)
     folder = cli_fast(FORMATS / "market-calendar-faults.toml")
     with tempfile.TemporaryDirectory() as tmp:
@@ -2882,7 +2883,7 @@ def check_compare_paid(_: scenario.Scenario) -> None:
         if folder is None or other is None:
             return
         out = subprocess.run([str(HERE / "compare"), str(folder), str(other)], capture_output=True, text=True)
-    row = "| receipts: tickets one run paid for and the other did not, at the last node cut | | | 225,000 |"
+    row = "| receipts: the tickets the apps booked, each at its round's node cut | | | 225,000 |"
     expect("compare names the tickets one run paid for", row in out.stdout, True)
     expect("compare finds no reconciliation error", "no reconciliation error." in out.stdout, True)
 
@@ -2935,8 +2936,25 @@ def check_fault_cut(_: scenario.Scenario) -> None:
     b_run = {"first_chain_round": first, "faults": [{"cohort": []}]}
     got = cmp.receipts(a_rounds) - cmp.receipts(b_rounds)
     lost = cmp.lost_share(s, b_run) - cmp.lost_share(s, a_run)
-    cut = cmp.across_cut(s, a_rounds, b_rounds, a_run, b_run)
-    expect("the receipts' difference, and its two parts", (got, lost, cut), (-175000, -125000, -50000))
+    both = {4: {g: 1}, 8: {g: 1}}
+    cut = cmp.across_cut(s, a_rounds, b_rounds, a_run, b_run, both, both)
+    expect("the receipts' difference, and its parts", (got, lost, cut, cmp.paid_for(s, both, both)),
+           (-175000, -125000, -50000, 0))
+    # The same bookings, and one ticket of round 12 that B never settled nor
+    # lost: nothing explains B's 75,000 less, so it stays unexplained.
+    none = {"first_chain_round": first, "faults": [{"cohort": []}]}
+    a_rounds, b_rounds, twelve = lines({12: 1}), lines({}), {12: {g: 1}}
+    got = cmp.receipts(a_rounds) - cmp.receipts(b_rounds)
+    parts = (cmp.lost_share(s, none) - cmp.lost_share(s, none), cmp.paid_for(s, twelve, twelve),
+             cmp.across_cut(s, a_rounds, b_rounds, none, none, twelve, twelve))
+    expect("a ticket booked alike and settled in one run only: the receipts' difference, and its parts", (got, parts),
+           (75000, (0, 0, 0)))
+    # A ticket booked and settled in round 1 by A only, before the cut
+    # change: the network's share of it at round 1's cut, and no crossing.
+    a_rounds, one = lines({1: 1}), {1: {g: 1}}
+    got = cmp.receipts(a_rounds) - cmp.receipts(b_rounds)
+    expect("a ticket of A alone before the cut change: the receipts' difference, booked, crossing",
+           (got, cmp.paid_for(s, one, {}), cmp.across_cut(s, a_rounds, b_rounds, none, none, one, {})), (125000, 125000, 0))
 
 
 def check_fault_live(s0: scenario.Scenario) -> None:

@@ -21,14 +21,14 @@ spot price, the TWAP, the USDC spent, the LPT bought and burned, what stayed
 held, refusals) and reconciles the total spent in micro-USDC: its
 difference between the runs is the difference in the network's receipts
 less the difference in what is held at the end, and the receipts'
-difference has three named parts: the network share of lost tickets (none
-without a fault; each at the cut in force in its creation round, and on
-that side of a node-cut change, never as crossing it); the tickets
-settled across a node-cut change's first round at the other cut; and the
-network share of the tickets one run paid for and the other did not
-(settled or lost, by gross, at the node cut in force at the file's last
-round), none when both runs' apps paid for the same tickets. A spend
-difference they leave is printed as a reconciliation error. The LPT burned is given apart, in wei, beside each
+difference has three named parts: the network share of the tickets the
+apps' jobs booked, each at the cut in force in its round (none when both
+runs booked the same); less that of lost tickets (none without a fault;
+each at the cut in force in its creation round); and the tickets booked
+before a node-cut change's first round and settled from it, paid at the
+cut after (none for a gross with a ticket neither settled nor lost). A
+spend difference they leave, such as a booked ticket that never settled
+and was not lost, is printed as a reconciliation error. The LPT burned is given apart, in wei, beside each
 run's spend and average price paid.
 
 With [[faults]] it adds each fault: a node's stop and start blocks and its
@@ -129,28 +129,6 @@ def receipts(rounds: list[dict]) -> int:
     return sum(o["fees"] - o["kept"] for line in rounds for o in line["orchestrators"].values())
 
 
-def settled_before(rounds: list[dict], r: int) -> dict[int, int]:
-    """Tickets settled before the file's round r, {gross: count}."""
-    out: dict[int, int] = {}
-    for line in rounds:
-        if line["round"] < r:
-            for o in line["orchestrators"].values():
-                for g, k in record.tickets_of(o).items():
-                    out[g] = out.get(g, 0) + k
-    return out
-
-
-def lost_before(run: dict, r: int) -> dict[int, int]:
-    """A run's lost cohort tickets created before the file's round r, {gross: count}."""
-    first = run["first_chain_round"] or 1
-    out: dict[int, int] = {}
-    for f in run.get("faults") or []:
-        for x in f.get("cohort") or []:
-            if x["state"] == "lost" and x["created_chain_round"] - first + 1 < r:
-                out[x["face_micro_usdc"]] = out.get(x["face_micro_usdc"], 0) + 1
-    return out
-
-
 def lost_share(s: scenario.Scenario, run: dict) -> int:
     """The network's share of a run's lost cohort tickets (R-03), each at the
     cut in force in the file round of its creation."""
@@ -192,51 +170,77 @@ def fault_lines(run1: dict, run2: dict) -> list[str]:
     return out
 
 
-def paid_for(s: scenario.Scenario, rounds1: list[dict], rounds2: list[dict], run1: dict, run2: dict) -> int:
-    """A − B of the network's share of the tickets the apps paid for, settled
-    or lost, by gross, each at the node cut in force at the file's last round.
-    across_cut counts the tickets on the near side of each node-cut change, so
-    what the two runs' tickets differ by in number is left at the last cut."""
-    after = max((line["round"] for line in rounds1 + rounds2), default=0) + 1  # the drain's rounds too
-    one, two = settled_before(rounds1, after), settled_before(rounds2, after)
-    for side, run in ((one, run1), (two, run2)):
-        for g, n in lost_before(run, after).items():
-            side[g] = side.get(g, 0) + n
-    out = 0
-    for g in set(one) | set(two):
-        more = one.get(g, 0) - two.get(g, 0)
-        if more:
-            kept = rule_figures.round_figures(1, {"n": g}, {"n": 0}, s.in_force(s.rounds), {"n": {g: 1}})["nodes"]["n"]["kept"]
-            out += more * (g - kept)
+def share(s: scenario.Scenario, g: int, r: int) -> int:
+    """The network's share of one ticket of gross g settled in the file's round r (R-03)."""
+    return g - rule_figures.round_figures(1, {"n": g}, {"n": 0}, s.in_force(r), {"n": {g: 1}})["nodes"]["n"]["kept"]
+
+
+def booked(s: scenario.Scenario, acts: list[dict]) -> dict[int, dict[int, int]]:
+    """The tickets each round's jobs paid for, from what they booked:
+    {file round: {gross: count}}, a job's booking being whole faces of its node."""
+    face = {o.name: o.face_micro_usdc for o in s.orchestrators}
+    out: dict[int, dict[int, int]] = {}
+    for a in acts:
+        if a["act"] == "job" and a.get("booked_micro_usdc"):
+            g = face[a["to"]]
+            out.setdefault(a["round"], {})[g] = out.setdefault(a["round"], {}).get(g, 0) + a["booked_micro_usdc"] // g
     return out
 
 
-def across_cut(s: scenario.Scenario, rounds1: list[dict], rounds2: list[dict], run1: dict, run2: dict) -> int:
-    """A − B of the network's receipts from tickets settled on the other side
-    of a node-cut change's first round: for each gross, the tickets one run
-    settled before that round and the other from it, each at the share the
-    calculator gives it under the cut before and the cut after. A lost
-    ticket counts on the side of its creation round, the round lost_share
-    takes its cut from, so it is counted there once and never as crossing."""
-    out = 0
-    for a in s.announcements:
-        if a.group != "fee":
-            continue
-        k = a.counts_from_round
-        one, two = settled_before(rounds1, k), settled_before(rounds2, k)
-        for side, run in ((one, run1), (two, run2)):
-            for g, n in lost_before(run, k).items():
-                side[g] = side.get(g, 0) + n
-        for g in set(one) | set(two):
-            crossed = one.get(g, 0) - two.get(g, 0)
-            if crossed:
-                share = [g - rule_figures.round_figures(1, {"n": g}, {"n": 0}, s.in_force(r), {"n": {g: 1}})["nodes"]["n"]["kept"]
-                         for r in (k - 1, k)]
-                out += crossed * (share[0] - share[1])
+def before(by_round: dict[int, dict[int, int]], r: int) -> dict[int, int]:
+    """{gross: count} over the rounds before r."""
+    out: dict[int, int] = {}
+    for x, tickets in by_round.items():
+        if x < r:
+            for g, n in tickets.items():
+                out[g] = out.get(g, 0) + n
     return out
 
 
-def market_lines(s: scenario.Scenario, run1: dict, run2: dict, rounds1: list[dict], rounds2: list[dict]) -> list[str]:
+def paid_for(s: scenario.Scenario, booked1: dict, booked2: dict) -> int:
+    """A − B of the network's share of the tickets the apps' jobs booked, each
+    at the node cut in force in the round it was booked in."""
+    return sum(sign * n * share(s, g, r) for sign, by in ((1, booked1), (-1, booked2))
+               for r, tickets in by.items() for g, n in tickets.items())
+
+
+def across_cut(s: scenario.Scenario, rounds1: list[dict], rounds2: list[dict], run1: dict, run2: dict,
+               booked1: dict, booked2: dict) -> int:
+    """A − B of what tickets booked before a node-cut change's first round and
+    settled from it changed the network's receipts: each such ticket, booked,
+    neither settled nor lost before that round, is paid at the share after the
+    cut, not before. A lost ticket is on the side of its creation round, where
+    lost_share takes its cut. A gross with a ticket neither settled nor lost
+    by the record's end is given no crossing in that run: its difference is
+    left unexplained."""
+    out = 0
+    for sign, rounds, run, by in ((1, rounds1, run1, booked1), (-1, rounds2, run2, booked2)):
+        settled = {line["round"]: before(dict(enumerate(record.tickets_of(o) for o in line["orchestrators"].values())),
+                                         len(line["orchestrators"])) for line in rounds}
+        first = run["first_chain_round"] or 1
+        lost: dict[int, dict[int, int]] = {}
+        for f in run.get("faults") or []:
+            for x in f.get("cohort") or []:
+                if x["state"] == "lost":
+                    r, g = x["created_chain_round"] - first + 1, x["face_micro_usdc"]
+                    lost.setdefault(r, {})[g] = lost.setdefault(r, {}).get(g, 0) + 1
+        end = max([*settled, *by, *lost], default=0) + 1
+        whole = [before(d, end) for d in (by, settled, lost)]
+        open_ = {g for g in whole[0] if whole[0][g] != whole[1].get(g, 0) + whole[2].get(g, 0)}
+        for a in s.announcements:
+            if a.group != "fee":
+                continue
+            k = a.counts_from_round
+            b, st, lo = before(by, k), before(settled, k), before(lost, k)
+            for g in set(b) - open_:
+                crossed = b[g] - st.get(g, 0) - lo.get(g, 0)
+                if crossed:
+                    out += sign * crossed * (share(s, g, k) - share(s, g, k - 1))
+    return out
+
+
+def market_lines(s: scenario.Scenario, run1: dict, run2: dict, rounds1: list[dict], rounds2: list[dict],
+                 acts1: list[dict], acts2: list[dict]) -> list[str]:
     """Each round's market in both runs, then the spend reconciled in micro-USDC and the burn apart."""
     out = ["", "Market by round (A, B; times from each run's setup poke):", "",
            "| Round | Time A | Time B | Spot A | Spot B | TWAP x112 A | TWAP x112 B | Spent A | Spent B | Burned wei A |"
@@ -262,8 +266,9 @@ def market_lines(s: scenario.Scenario, run1: dict, run2: dict, rounds1: list[dic
     held = [run1["buyback"]["held_after_micro_usdc"], run2["buyback"]["held_after_micro_usdc"]]
     got = [receipts(rounds1), receipts(rounds2)]
     lost = lost_share(s, run2) - lost_share(s, run1)  # a lost ticket is a receipt its run did not get
-    cut = across_cut(s, rounds1, rounds2, run1, run2)
-    paid = paid_for(s, rounds1, rounds2, run1, run2)
+    booked1, booked2 = booked(s, acts1), booked(s, acts2)
+    cut = across_cut(s, rounds1, rounds2, run1, run2, booked1, booked2)
+    paid = paid_for(s, booked1, booked2)
     error = (spend[0] - spend[1]) - ((lost + cut + paid) - (held[0] - held[1]))
     out += ["", "The spend reconciled, micro-USDC (A − B):", "",
             "| | A | B | A − B |", "|---|---:|---:|---:|",
@@ -271,8 +276,8 @@ def market_lines(s: scenario.Scenario, run1: dict, run2: dict, rounds1: list[dic
             f"| the network's receipts | {got[0]:,} | {got[1]:,} | {got[0] - got[1]:,} |",
             f"| held at the end | {held[0]:,} | {held[1]:,} | {held[0] - held[1]:,} |",
             f"| receipts: the network share of lost tickets | | | {lost:,} |",
-            f"| receipts: tickets settled across a node-cut change at the other cut | | | {cut:,} |",
-            f"| receipts: tickets one run paid for and the other did not, at the last node cut | | | {paid:,} |",
+            f"| receipts: the tickets the apps booked, each at its round's node cut | | | {paid:,} |",
+            f"| receipts: tickets booked before a node-cut change and settled from it | | | {cut:,} |",
             f"| receipts not explained by those three parts | | | {(got[0] - got[1]) - lost - cut - paid:,} |"]
     out.append("")
     out.append(f"reconciliation error: {error:,} micro-USDC of the spend difference is not explained" if error else
@@ -354,7 +359,7 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
     if s1.faults:
         out += fault_lines(run1, run2)
     if s1.on_schedule and run1.get("buyback") and run2.get("buyback"):
-        out += market_lines(s1, run1, run2, rounds1, rounds2)
+        out += market_lines(s1, run1, run2, rounds1, rounds2, acts1, acts2)
     return out, same
 
 
