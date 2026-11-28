@@ -41,7 +41,8 @@ class NodeView:
     fee_share_millionths: int = 10**6
     # What a validator observes (a stand-in, formats/README.md "Validators"):
     # in each ended round of the run, oldest first, the jobs the apps sent
-    # to the node and how many of them did not succeed, as the apps recorded them.
+    # to the node and how many of them it failed, as the apps recorded them
+    # (a refusal for lack of capacity is not a failure: Tally).
     jobs_sent_by_round: tuple[int, ...] = ()
     jobs_failed_by_round: tuple[int, ...] = ()
     # Its score in each ended round of the run, oldest first, as read at the
@@ -147,18 +148,21 @@ class RoundRead:
 
 class Tally:
     """What a validator observes, kept by a world from its own job outcomes:
-    per node, the jobs sent to it in each ended round and how many did not succeed."""
+    per node, the jobs sent to it in each ended round and how many it failed.
+    A job the node refused for lack of capacity, before any payment, is sent
+    but not failed: a validator scores the service a node took on, and where
+    to send what a full node cannot take is the app's choice."""
 
     def __init__(self, nodes):
         self.sent = {n: [] for n in nodes}
         self.failed = {n: [] for n in nodes}
         self.now: dict[str, list[int]] = {}
 
-    def job(self, node: str | None, succeeded: bool) -> None:
+    def job(self, node: str | None, done: dict) -> None:
         if node is not None:
             counts = self.now.setdefault(node, [0, 0])
             counts[0] += 1
-            counts[1] += not succeeded
+            counts[1] += done["outcome"] != "succeeded" and done["code"] != "no_capacity"
 
     def end_round(self) -> None:
         for n in self.sent:

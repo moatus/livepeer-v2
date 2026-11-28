@@ -997,7 +997,7 @@ class LiveWorld:
         self.node_jobs[act.to] = self.node_jobs.get(act.to, 0) + 1
         fail = fails(self.s, act.to, self.chain_round - self.first + 1, self.node_jobs[act.to])
         done = self.step(act) if act.who in self.gateways else self.loop.run_until_complete(self.job(act, fail))
-        self.tally.job(act.to, done["outcome"] == "succeeded")
+        self.tally.job(act.to, done)
         return done
 
     def stake_act(self, act: StakeAct) -> dict:
@@ -1164,7 +1164,7 @@ class LiveWorld:
         out = [next(got) if a.to is not None else self.apply(a) for a in acts]
         for a, o in zip(acts, out):
             if a.to is not None:
-                self.tally.job(a.to, o["outcome"] == "succeeded")
+                self.tally.job(a.to, o)
         counts = {}
         for o in out:
             counts[o["code"] or "succeeded"] = counts.get(o["code"] or "succeeded", 0) + 1

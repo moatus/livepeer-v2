@@ -360,7 +360,7 @@ class FastWorld:
             return {"outcome": "refused", "code": "no_offering", "booked_micro_usdc": 0}
         self.node_jobs[act.to] = self.node_jobs.get(act.to, 0) + 1
         done = self.job(act, self.node_jobs[act.to])
-        self.tally.job(act.to, done["outcome"] == "succeeded")
+        self.tally.job(act.to, done)
         return done
 
     def job(self, act: Job, nth: int) -> dict:
@@ -407,7 +407,7 @@ class FastWorld:
                 if taken[key] > capacity:
                     out.append({"outcome": "refused", "code": "no_capacity", "booked_micro_usdc": 0})
                     self.node_jobs[act.to] = self.node_jobs.get(act.to, 0) + 1  # sent to the node: counted and seen
-                    self.tally.job(act.to, False)
+                    self.tally.job(act.to, out[-1])
                     continue
             out.append(self.apply(act))
         return out

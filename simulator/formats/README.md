@@ -602,9 +602,12 @@ score its round's votes set. A strategy is one of:
 What a validator observes is the simulator's assumption, not a rule of the
 network, and `run.json` lists it among the stand-ins: per node, in each
 ended round of the run, oldest first, `jobs_sent_by_round`, the jobs the
-apps sent it, and `jobs_failed_by_round`, how many of them did not
-succeed, as the apps recorded them (refused when asked, or failed after
-payment). It sees nothing else of the jobs: no prices paid, no app.
+apps sent it, and `jobs_failed_by_round`, how many of them failed, as
+the apps recorded them: refused when asked, or failed after payment. A job
+the node refused `no_capacity`, before payment, is sent but not failed: a
+validator scores the service a node took on, and where to send what a full
+node cannot take is the app's choice. It sees nothing else of the jobs: no
+prices paid, no app.
 
 Round 3 of `votes.jsonl` by hand. In round 2 studio sent fornax 4 jobs and
 1 failed, so atlas (honest) votes floor(3 × 10^6 / 4) = 750,000; cygnus

@@ -500,7 +500,10 @@ def check_at_once(_: scenario.Scenario) -> None:
             code=scenario.UNKNOWN_NAME)
     with tempfile.TemporaryDirectory() as tmp:
         two = dataclasses.replace(s, rounds=2)
-        acts, _, done = fast_run(two, text.replace("rounds = 5", "rounds = 2"), Path(tmp))
+        w = fast.FastWorld(two)
+        acts, _, done = fast_run(two, text.replace("rounds = 5", "rounds = 2"), Path(tmp), w)
+        expect("what validators observe of atlas: its capacity refusals sent, not failed", w.tally.of("atlas"),
+               ((5, 4), (0, 0)))
         recorded = [json.loads(line) for line in (FORMATS / "at-once-acts.jsonl").read_text().splitlines()]
         expect("at-once-acts.jsonl recomputes", recorded, [a for a in acts if a["act"] == "job"])
         expect("at-once.toml for two rounds, the fast way", done["code"], record.RECONCILED)
@@ -511,6 +514,12 @@ def check_at_once(_: scenario.Scenario) -> None:
         expect("clipper sent first: its jobs are served and studio's on atlas refused",
                [(a["who"], a["to"], a.get("code")) for a in acts[:6]],
                [("clipper", "atlas", None)] * 2 + [("studio", "atlas", "no_capacity")] * 2 + [("studio", "borealis", None)] * 2)
+    tally = world.Tally(["atlas"])
+    for code in (None, "no_capacity", "runner_error", "payment_unresolved"):
+        tally.job("atlas", {"outcome": "refused" if code else "succeeded", "code": code})
+    tally.end_round()
+    expect("what a validator observes: a job taken and then failed is failed, a capacity refusal is not",
+           tally.of("atlas"), ((4,), (2,)))
     view = world.View(1, world.offers_of(s))
     route = strategies.lowest_price_with_capacity
     studio, newsroom = s.apps[0], s.apps[2]
