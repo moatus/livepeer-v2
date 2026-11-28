@@ -1353,7 +1353,8 @@ def check_fast_stake(_: scenario.Scenario) -> None:
     the stake due a round shows is the next round's stake; each holder
     withdraws every part above zero of each claim made before the last
     round, and what its withdrawals received, of one round's part or two,
-    is the LPT the ledger holds for it."""
+    is the LPT the ledger holds for it. One withdrawal that received one wei
+    more is CALCULATOR_DIFFERS."""
     path = HERE / "stake-follows-fees.toml"
     folder = cli_fast(path)
     if folder is not None:
@@ -1364,6 +1365,11 @@ def check_fast_stake(_: scenario.Scenario) -> None:
             network = sum(o["fees"] - o["kept"] for line in rounds for o in line["orchestrators"].values())
             expect("the unchanged file, fast", (run["way"], run["outcome"]["code"], record.reconcile(s, run, acts, rounds)["code"]),
                    ("fast", record.RECONCILED, record.RECONCILED))
+            part = next(a for a in acts if a["act"] == "withdraw-parts" and a["outcome"] == "succeeded")
+            moved = [dict(a, received_wei=str(int(a["received_wei"]) + 1)) if a is part else a for a in acts]
+            got = record.reconcile(s, run, moved, rounds)
+            expect("a withdrawal that received one wei more than the calculator's parts",
+                   (got["code"], got["round"], part["who"] in got["detail"]), (record.CALCULATOR_DIFFERS, part["round"], True))
             expect("its one buy, in the round after the last, spending the network's half of the fees",
                    ([x["chain_round"] for x in b["steps"]], [x["refused"] for x in buy], b.get("held_before_micro_usdc"),
                     sum(x["bought"]["usdc_in_micro_usdc"] for x in buy if x["bought"]) + b.get("held_after_micro_usdc", 0)),
@@ -1980,7 +1986,10 @@ def check_reads_at_scale(_: scenario.Scenario) -> None:
 
 def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> None:
     """claim-round.jsonl as a whole record of two rounds, its changed values
-    listed as live-start's run.json lists them: it reconciles. A claim of a round
+    listed as live-start's run.json lists them: it holds together, and its
+    stake, which carries the file's earlier rounds, is not what the
+    calculator's replay from the file's starting bonds gives (CALCULATOR_DIFFERS
+    in its first round). A claim of a round
     that was not yet claimable where it ran, or a changed value missing from
     run.json, makes the record impossible: reconciliation gives INCOMPLETE and
     the reader refuses the folder."""
@@ -1999,7 +2008,7 @@ def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -
 
     def moved(to):
         return [{**a, "earned_round": to} if i == claim else a for i, a in enumerate(acts)]
-    cases = (("the record", acts, run, record.RECONCILED),
+    cases = (("the record", acts, run, record.CALCULATOR_DIFFERS),
              ("a claim of the round it ran in", moved(rounds[-1]["chain_round"]), run, record.INCOMPLETE),
              ("no changed parameters listed", acts, {**run, "changed_parameters": []}, record.INCOMPLETE),
              ("no stand-ins listed for them", acts, {**run, "stand_ins": listed[:1]}, record.INCOMPLETE))
@@ -2007,6 +2016,8 @@ def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -
     for what, these, r, want in cases:
         got = record.reconcile(s, r, these, rounds)
         expect(f"{what} reconciles to", got["code"], want)
+        if want == record.CALCULATOR_DIFFERS:
+            expect("the excerpt's difference", (got["round"], "wei of stake in chain round" in got["detail"]), (1, True))
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder / "scenario.toml").write_text(text)
@@ -2018,7 +2029,7 @@ def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -
                 read = True
             except record.RecordError:
                 read = False
-            expect(f"the reader reads {what}", read, want == record.RECONCILED)
+            expect(f"the reader reads {what}", read, want != record.INCOMPLETE)
 
 
 def check_report(_: scenario.Scenario) -> None:
