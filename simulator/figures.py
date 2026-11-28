@@ -14,7 +14,7 @@ from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RULEBOOK = "october-main-text-v8"  # the rulebook the record's figures are read under
+RULEBOOK = "october-main-text-v9"  # the rulebook the record's figures are read under (v9 holds every case of v8)
 SCORE = 10**6  # the full score: a node's eligible reward is its pay at it (R-11)
 
 
