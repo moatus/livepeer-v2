@@ -116,13 +116,17 @@ simulator/run simulator/stake-follows-fees.toml --fast   # no chain: a loop over
 simulator/run simulator/stake-follows-fees.toml          # a fresh local testnet, in minutes
 ```
 
-`--fast` needs only Python. The first run without it needs the internet
-once: it downloads about 30 pinned Python packages from the Python package
-index into a virtual environment, fetches Builder Core, the gateway SDK,
-the runner examples and the node from GitHub at their pinned commits, and
-builds the node and its discovery service with Go. Expect a few minutes for
-that; later runs reuse it from `.cache/` and start at once. The chain itself
-is local, with keys the run makes, and never touches a public chain. The
+`--fast` needs only Python. For the command above, the first run without
+it downloads about 30 pinned Python packages from the Python package index
+(or the index or cache pip is set to use) into a virtual environment,
+fetches Builder Core, the gateway SDK, the runner examples and the node
+from GitHub at their pinned commits, and builds the node and its discovery
+service with Go. A scenario with a gateway app also fetches the inference
+gateway and makes its own environment with `uv`. Expect a few minutes for
+that. The environment, the fetched sources and the built programs are kept
+under `.cache/` and reused while their pins are unchanged; every run still
+starts a fresh local chain and its helper programs, with keys the run
+makes, and never touches a public chain. The
 fast way takes, of the acts on stake, transfers, claims and withdrawals of
 parts, and refuses any other.
 
@@ -132,8 +136,9 @@ outcome, each node's stake share against its fee share by round, the
 reward earned (eligible), minted by claims and capped (never paid), fees,
 each app's jobs and payments, operators' profit and delegators' yield.
 `simulator/report <run folder>` makes it again from a kept folder. The
-console ends with the outcome: `RECONCILED` when every booking settled and
-every figure the rules define is the calculator's.
+console ends with the outcome: `RECONCILED` when what each app booked on
+each node settled, but for any tickets a fault lost, and the rule figures
+checked match the calculator's.
 
 To add an app, copy a scenario and add an entry; its jobs are in the
 record's `acts.jsonl` under `"who"` and on the page's Apps table:

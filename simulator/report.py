@@ -106,7 +106,7 @@ CAPPED_SAID = "what the stake cap and rounding left unpaid, and the whole part i
 
 def unpaid(t: dict) -> str:
     """The capped reward of the run, said plainly beside what was minted."""
-    return f"{lpt(t['capped_wei'])} LPT capped: never paid, left by the stake cap and rounding"
+    return f"{lpt(t['capped_wei'])} LPT capped, never paid: {CAPPED_SAID}"
 
 
 # --- reading ----------------------------------------------------------------------

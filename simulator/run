@@ -53,8 +53,8 @@ RUNS = upstream.CACHE / "runs"
 INSIDE = "LP2_SIMULATOR_ENVIRONMENT"
 # The one check of a live run --reconcile cannot repeat: it reads the chain.
 # What RECONCILED means, said after it on the console (formats/README.md, the outcome table).
-RECONCILED_SAID = ("what each app booked on each node settled, but for any tickets a fault lost, and every figure"
-                   " the rules define is the calculator's")
+RECONCILED_SAID = ("what each app booked on each node settled, but for any tickets a fault lost, and the rule"
+                   " figures checked match the calculator's")
 NOT_REPEATED = "each node's node amounts in FeeSettled against the record's kept, read from the chain by the live run"
 
 
@@ -72,8 +72,8 @@ def reading(run: dict) -> None:
     rounds = "model round" if run["way"] == "fast" else "chain round"
     say(f"  each round line gives the file's round and the {rounds} it is: file round 1 is {rounds}"
         f" {run['first_chain_round']}, the first in which every starting bond counts")
-    say("  fees settled is what the round's tickets paid the nodes; carried is what the apps had booked and was not"
-        " yet settled")
+    say("  fees settled is the face value of the tickets settled in the round, whatever round they were booked in,"
+        " the nodes' and the network's shares together; carried is what the apps had booked and was not yet settled")
 
 
 def show(outcome: dict) -> int:

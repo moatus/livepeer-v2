@@ -1230,6 +1230,46 @@ def check_run_folder(s: scenario.Scenario) -> None:
         expect("each record kept", [json.loads((x.folder / "run.json").read_text())["seed"] for x in recs], [0, 1, 2])
 
 
+def check_said(_: scenario.Scenario) -> None:
+    """What the console and the page say a figure is, held to what it is:
+    stake-follows-fees.toml's fees settled are the tickets' faces, the
+    network's half with the nodes'; with no demand, no round has fees, so the
+    whole node reward is capped, and the page's minted tile says why."""
+    out = run_fast(HERE / "stake-follows-fees.toml")
+    if out is None:
+        return
+    named = [line.split("the record: ", 1)[1] for line in out.stdout.splitlines() if "the record: " in line]
+    try:
+        said = [line for line in out.stdout.splitlines() if line.startswith("  fees settled is")]
+        if named:
+            _, run, acts, rounds = record.read(Path(named[0]))
+            network = sum(o["fees"] - o["kept"] for line in rounds for o in line["orchestrators"].values())
+            expect("the network has a share of the fees settled", network > 0, True)
+            expect("the console says fees settled hold the network's share",
+                   [all(w in x for w in ("face value", "the network's")) for x in said], [True])
+    finally:
+        if named:
+            shutil.rmtree(named[0], ignore_errors=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "no-demand.toml"
+        text = (HERE / "stake-follows-fees.toml").read_text()
+        path.write_text(text.replace("demand = { caption = 3, upscale = 1, dub = 2 }", "demand = { caption = 0 }", 1))
+        folder = cli_fast(path)
+        if folder is None:
+            return
+        try:
+            f = report.figures_of(folder)
+            page = report.render(f)
+            at = page.index('<div class="tiles">')
+            tiles = page[at:page.index("</div></div>", at)]
+            expect("no demand: no fees, and reward capped", (f["run"]["fees"], int(f["run"]["capped_wei"]) > 0), (0, True))
+            minted = [x for x in tiles.split('<div class="tile">') if x.startswith("<b>no LPT minted</b>")]
+            expect("the minted tile says the capped reward of rounds with no fees",
+                   [report.E("rounds with no fees or no stake") in x for x in minted], [True])
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def check_fast(s: scenario.Scenario) -> None:
     """The fast way runs the file to RECONCILED: every job settles in its
     round, so nothing is carried and the fees are the bookings; it refuses
@@ -3101,7 +3141,7 @@ def main() -> int:
                        ("counted.toml reads", check_counted), ("the live port layout", check_ports), ("warnings", check_warnings), ("--reconcile again", check_reconcile_again),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
-                       ("the record's own sums", check_sums), ("a run's own folder", check_run_folder), ("the fast way", check_fast),
+                       ("the record's own sums", check_sums), ("a run's own folder", check_run_folder), ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),
                        ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
                        ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims),
                        ("votes.jsonl recomputes", check_votes),
