@@ -324,6 +324,7 @@ class GatewayApp:
         self.messages: list[dict] = []
         self.key = ""
         self.paid: list[dict] = []  # each booked call: its session, node, payer, ticket and price, and its request
+        self.started = int(time.time())  # the gateway's report window starts here
 
     def environment(self, signer: str, discovery: str, closed_port: int) -> dict:
         """The gateway's documented settings for this app."""
@@ -381,9 +382,11 @@ class GatewayApp:
 
     def wait_for_slot(self, url: str, seconds: float = SLOT_WAIT, every: float = 0.1) -> float:
         """Wait until its Builder Core sees the node's runner with a free slot
-        (a slot the call before may still hold for a moment after its answer),
-        so a call is never refused for a slot the run's own last call held. The
-        seconds waited; RuntimeError when none came free."""
+        (a slot the call before may still hold for a moment after its answer).
+        Its view of discovery may lag, so nothing relies on this: the reader
+        gives a gateway app's capability room for two calls, and a refused
+        call stops the run (play.py). The seconds waited; RuntimeError when
+        none came free."""
         began = time.monotonic()
         while time.monotonic() - began < seconds:
             got = self.seen() or []
@@ -423,6 +426,21 @@ class GatewayApp:
             raise RuntimeError(f"{self.name}'s gateway did not take its usage: {status} {str(got)[:200]}")
         return pending
 
+    def requests(self) -> list[dict] | None:
+        """Every request row the gateway's report gives since the app started,
+        following its pages (at most 1,000 a page); None when a page fails."""
+        from urllib.parse import quote
+        out, token = [], ""
+        while True:
+            status, page = self.fetch(self.base + f"/v1/gateway/requests?start_time={self.started - 60}&limit=1000"
+                                      + (f"&page={quote(token)}" if token else ""), {"authorization": f"Bearer {self.key}"})
+            if status != 200:
+                return None
+            out += page.get("data", [])
+            token = page.get("next_page") or ""
+            if not page.get("has_more") or not token:
+                return out
+
     def records_complete(self, settlements: list[dict], seconds: float = RECORD_WAIT) -> str:
         """Wait until the gateway's own record shows, for each paid call, the
         network's charge observed at its settled amount. A line saying so;
@@ -435,10 +453,9 @@ class GatewayApp:
         want = {c["request"]: f"{r['gross'] / 10**6:.6f}" for c, r in zip(self.paid, rows)}
         end, got = time.time() + seconds, {}
         while time.time() < end:
-            status, page = self.fetch(self.base + f"/v1/gateway/requests?start_time={int(time.time()) - 86400}"
-                                      "&limit=1000", {"authorization": f"Bearer {self.key}"})
-            if status == 200:
-                got = {r["id"]: f"{float(r['wholesale_amount']):.6f}" for r in page.get("data", [])
+            every = self.requests()
+            if every is not None:
+                got = {r["id"]: f"{float(r['wholesale_amount']):.6f}" for r in every
                        if r.get("wholesale_status") == "observed" and r.get("wholesale_amount") is not None}
                 if all(got.get(k) == v for k, v in want.items()):
                     return (f"{self.name}'s gateway records the network's charge of each of its {len(want)} paid"

@@ -774,8 +774,8 @@ class LiveWorld:
 
     def step(self, act: Job) -> dict:
         """One step of a gateway app's task through its gateway, held to the
-        node the task's route named, once its Builder Core sees a free slot
-        there. It books as an embedded app's job does (outcome_of), from the
+        node the task's route named, after a short wait for its Builder Core
+        to show a free slot there (gateway_app.wait_for_slot). It books as an embedded app's job does (outcome_of), from the
         Builder Core job the gateway ran for this call; a call the gateway ran
         no job for books 0, `gateway_refused`. The run stops when Builder Core
         ran it at another node, or when its payment left other than exactly

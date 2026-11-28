@@ -33,6 +33,7 @@ STAY = "stay_with_last"  # the route whose option, first_route, names another ro
 # whose task is `steps` calls one after another, each carrying the last answer.
 EMBEDDED, GATEWAY = "builder_core", "inference_gateway"
 GATEWAY_RUNNER = "tiny-model"  # the one runner a gateway app's calls reach: the demos' tiny model
+GATEWAY_CAPACITY = 2  # the least capacity of an offer a gateway app calls: its call, and the last call's slot
 DEPLOYMENT = "full-local.json"  # the deployment a live run pins, in deployments/: its signers' price limit binds every offer
 # Each strategy's options: keys of its entry that no other strategy takes, each required.
 OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",),
@@ -534,6 +535,10 @@ def gateway_app(raw: dict, name: str, demands: list[dict], capabilities: dict, o
             if terms is not None and terms.faces != 1:
                 raise ScenarioError(PRICE_NOT_ON_FACE, o.name, f"{capability}, which the gateway app {name} calls, is"
                                     f" {terms.faces} faces: each call settles one ticket, so its price is one face")
+            if terms is not None and terms.capacity < GATEWAY_CAPACITY:
+                raise ScenarioError(SCENARIO_UNREADABLE, o.name, f"{capability}, which the gateway app {name} calls,"
+                                    f" has capacity {terms.capacity}: a call may hold its slot for a moment after"
+                                    f" its answer, so a gateway app's capability has capacity {GATEWAY_CAPACITY} or more")
             if terms is not None and o.fail_millionths:
                 raise ScenarioError(SCENARIO_UNREADABLE, o.name, f"the {GATEWAY_RUNNER} runner has no failure to give:"
                                     f" a node offering {capability}, which {name} calls, fails no job")

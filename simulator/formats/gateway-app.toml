@@ -12,10 +12,10 @@ caption = { runner = "hello-world" }
 [[orchestrators]]
 name = "atlas"
 self_stake_lpt = 1000
-# A chat capacity of 1: a call's session may hold its slot for a moment after
-# the call is answered, and the live run waits for it to come free.
+# A chat capacity of 4, though calls go one at a time: a call's session may
+# hold its slot for a moment after the call is answered (2 at least).
 offers = [                                # face 500000: each chat call settles one ticket
-  { capability = "chat",    price_micro_usdc = 500000, capacity = 1, cost_micro_usdc = 100000 },
+  { capability = "chat",    price_micro_usdc = 500000, capacity = 4, cost_micro_usdc = 100000 },
   { capability = "caption", price_micro_usdc = 500000, capacity = 4, cost_micro_usdc = 60000 },
 ]
 
@@ -23,7 +23,7 @@ offers = [                                # face 500000: each chat call settles 
 name = "borealis"
 self_stake_lpt = 3000
 offers = [                                # face 1000000, so its chat is the dearer
-  { capability = "chat",    price_micro_usdc = 1000000, capacity = 1, cost_micro_usdc = 100000 },
+  { capability = "chat",    price_micro_usdc = 1000000, capacity = 4, cost_micro_usdc = 100000 },
   { capability = "caption", price_micro_usdc = 1000000, capacity = 4, cost_micro_usdc = 60000 },
 ]
 

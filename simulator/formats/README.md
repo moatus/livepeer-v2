@@ -122,8 +122,7 @@ A gateway app gives `steps`, a whole number from 1 (required, else
 counts tasks: its route names one node for each task, as for a job, with
 the same draws, and the task is `steps` jobs to that node, one after
 another, each a chat call carrying the conversation so far. Each step is an
-ordinary job line, and books as one. A step that does not succeed ends its
-task: its later steps are not sent and leave no line. A gateway app
+ordinary job line, and books as one. A gateway app
 - sends one call at a time: `send` is `one_after_another` (else
   `SCENARIO_UNREADABLE`);
 - calls one capability, named in its demand, whose runner is `tiny-model`,
@@ -132,10 +131,16 @@ task: its later steps are not sent and leave no line. A gateway app
 - is served only at one ticket face: every offer and `may_offer` of its
   capability is priced at one face of its node (else `PRICE_NOT_ON_FACE`,
   naming the node), and no node offering it has `fail_millionths` (else
-  `SCENARIO_UNREADABLE`). So each call settles one near-certain ticket.
-Live, before each call the run waits until the gateway's Builder Core sees
-a free slot at the named node, which the call before may hold for a moment
-after its answer, so a capacity of 1 refuses no call the fast way sends.
+  `SCENARIO_UNREADABLE`), and has `capacity` 2 or more (else
+  `SCENARIO_UNREADABLE`): a call may hold its slot for a moment after its
+  answer, so the next call needs room beside it. So each call settles one
+  near-certain ticket.
+A gateway call refused for any reason but `no_offering` stops the run
+(`INCOMPLETE`), in either way of running: a task is never cut short in one
+way and not the other. A task whose first call no node offers sends no
+other call, in both ways. Live, before each call the run also waits briefly
+for the gateway's Builder Core to show a free slot at the named node;
+nothing relies on that wait.
 After each call, its payment must have left exactly one new winning ticket
 of the app's payer in the named node's redeemer database, of the call's
 price, when the call booked it, and none when it booked 0; anything else

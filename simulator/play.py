@@ -61,13 +61,19 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         for app in s.apps:
             if app.send == scenario.AT_ONCE:
                 continue
-            ended = False  # a gateway app's step that did not succeed ends its task: the later steps are not sent
+            ended = False  # a gateway app's task no node offers: its later steps are not sent
             for act in jobs_of(app, world, rec, s, r):
                 if act.step > 1 and ended:
                     continue
                 done = world.apply(act)
-                ended = done["outcome"] != "succeeded"
                 rec.act(record.job_line(r, act, done["outcome"], done["code"], done["booked_micro_usdc"]))
+                ended = done["outcome"] != "succeeded"
+                if act.step and ended and done["code"] != "no_offering":
+                    # Any other refusal of a gateway call would end its task in one way of running and not
+                    # the other (a node's slot, a gateway's error): the run stops rather than reconcile less.
+                    raise record.RecordError(f"{app.name}'s call {act.step} of a task in round {r}, to {act.to},"
+                                             f" was refused {done['code']}: a gateway app's task ends only where"
+                                             " no node offers it")
         # The validators first: each opts in once its node's own bond counts,
         # and votes while a member, so every claim of the round reads the round's votes.
         # A validator whose node is down acts in none of its down rounds: an
