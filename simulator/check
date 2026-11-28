@@ -2865,6 +2865,28 @@ def check_fault_compare(_: scenario.Scenario) -> None:
         expect("the share chart shades atlas's down rounds", page.count("<title>atlas down</title>") >= 3, True)
 
 
+def check_compare_paid(_: scenario.Scenario) -> None:
+    """compare names the network's share of tickets one run paid for and the
+    other did not: market-calendar-faults.toml against the same file with
+    studio sending one job fewer from round 10, after the node cut has risen
+    to 70%, gives three 250,000 tickets fewer, each 75,000 to the network,
+    and no reconciliation error."""
+    text = (FORMATS / "market-calendar-faults.toml").read_text()
+    fewer = text.replace('demand = { caption = 3 }\n', 'demand = { caption = 3 }\ndemand_from = [ { round = 10, demand = { caption = 2 } } ]\n', 1)
+    expect("the variant changes studio's demand", fewer != text, True)
+    folder = cli_fast(FORMATS / "market-calendar-faults.toml")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "market-calendar-faults.toml"
+        path.write_text(fewer)
+        other = cli_fast(path)
+        if folder is None or other is None:
+            return
+        out = subprocess.run([str(HERE / "compare"), str(folder), str(other)], capture_output=True, text=True)
+    row = "| receipts: tickets one run paid for and the other did not, at the last node cut | | | 225,000 |"
+    expect("compare names the tickets one run paid for", row in out.stdout, True)
+    expect("compare finds no reconciliation error", "no reconciliation error." in out.stdout, True)
+
+
 def check_fault_upper_bound(_: scenario.Scenario) -> None:
     """The page's figure for a down node's jobs is what they would have paid
     it had every one been routed to it, at its own price: an upper bound.
@@ -3062,6 +3084,7 @@ def main() -> int:
                        ("faults: the stop's moment and the cohort", check_stop_moment),
                        ("faults: what a fault excuses", check_fault_reconcile),
                        ("faults: compare and the page", check_fault_compare),
+                       ("compare: tickets one run paid for and the other did not", check_compare_paid),
                        ("faults: the page's upper bound", check_fault_upper_bound),
                        ("faults: a lost ticket and a node-cut change", check_fault_cut),
                        ("faults: the live stop, start and cohorts", check_fault_live),
