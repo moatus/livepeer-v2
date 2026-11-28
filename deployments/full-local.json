@@ -1,8 +1,8 @@
 {
   "testnet": "full-local",
   "about": "What the full system testnet contains and every stand-in it uses. It is deployed fresh on a local chain at every run, so no address is fixed here: ./dev demo buyback and ./dev demo full each print the addresses of their run and write them to .cache/demo/run/addresses.json. Both read the chain, LPT and pool values below from this file, and check the buyback values below against those Parameters holds at deployment, so what runs is what this file says. Rewards's testnet, rewards-local.json, still runs with ./dev demo. Each contract whose code may be replaced (rulebook R-27) is deployed behind a proxy, at the address everyone uses; its side is the stop under which its code may be replaced at once, and addresses.json also gives the code each proxy runs.",
-  "rulebook": "rulebook/october-main-text-v8.md",
-  "vectors": "vectors/october-main-text-v8.json",
+  "rulebook": "rulebook/october-main-text-v9.md",
+  "vectors": "vectors/october-main-text-v9.json",
   "contracts": [
     {
       "contract": "Controller",
