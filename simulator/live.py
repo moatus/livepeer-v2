@@ -718,9 +718,13 @@ class LiveWorld:
 
     def offered(self) -> set:
         """Each (node, capability, advertised price) in force that discovery
-        can list: a node down in the round is left out, its offers standing."""
-        round_ = self.chain_round - self.first + 1 if self.chain_round else 0
-        return {x for n in self.offers if not self.s.down(n, round_) for x in self.offered_by(n)}
+        can list: a node a fault has stopped and not yet started again is left
+        out, its offers standing. It reads the stops and starts that have run,
+        not the file's schedule, so a wait before the round's faults (a later
+        node's entry) expects what discovery lists then."""
+        stopped = {self.s.faults[i].node for i, seen in self.down.items()
+                   if self.s.faults[i].service == scenario.NODE_SERVICE and seen.get("started_chain_round") is None}
+        return {x for n in self.offers if n not in stopped for x in self.offered_by(n)}
 
     def offered_by(self, node: str) -> set:
         """Each (node, capability, advertised price) of one node's offers in force, down or not."""
