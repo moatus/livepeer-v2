@@ -472,7 +472,7 @@ class LiveWorld:
                                                x.capability: self.advertising(o.name, x.capability, x.price_micro_usdc)
                                                for x in o.offers}}
                                   for o in s.orchestrators},
-                "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS) + record.stand_ins(s) + fault
+                "stand_ins": record.manifest_stand_ins(s, [x["stand_in"] for x in c.MANIFEST["stand_ins"]]) + list(STAND_INS) + record.stand_ins(s) + fault
                 + (list(gateway_app.STAND_INS) if self.gateways else []),
                 "changed_parameters": (record.changed_parameters(s, counts_from) if counts_from else [])
                 + record.calendar_parameters(s, first),

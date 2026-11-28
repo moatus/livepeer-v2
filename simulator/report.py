@@ -161,18 +161,25 @@ def accounts(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> tupl
         return None, f"the calculator refuses {len(refused)} of the withdrawals at the run's end, the first with {refused[0]['code']}"
     paid = every["paid_micro_usdc"]
     parts = every.get("fees_withdrawn_micro_usdc", {})
-    rulebook_cut = scenario.rulebook_parameters()["node_cut_millionths"]
     faces = {o.name: o.face_micro_usdc for o in s.orchestrators}
     owners = {x.name: x.owner for x in (*s.orchestrators, *s.apps, *s.delegators)}
+    network_of: dict[tuple, int] = {}
+
+    def to_network(face: int, r: int) -> int:
+        """The network's share of one ticket of this face settled in the file's round r (R-03), the calculator's."""
+        changed = s.in_force(r)
+        key = (face, tuple(sorted(changed.items())))
+        if key not in network_of:
+            network_of[key] = face - figures.round_figures(1, {"n": face}, {"n": 0}, changed, {"n": {face: 1}})["nodes"]["n"]["kept"]
+        return network_of[key]
     out = {}
     for a in s.apps:
         spent = network = own = 0
         for line in rounds:
-            c = s.in_force(line["round"]).get("node_cut_millionths", rulebook_cut)
             for n, v in line["apps"][a.name]["settled"].items():
                 face = faces[n]
                 spent += v
-                network += v // face * (face - face * c // MILLION) + (v % face)
+                network += v // face * to_network(face, line["round"]) + (v % face)
                 own += v if a.owner is not None and owners.get(n) == a.owner else 0
         out[a.name] = {"kind": "app", "owner": a.owner, "usdc_paid": spent, "usdc_network": network,
                        "usdc_to_own_nodes": own}
@@ -293,10 +300,12 @@ def figures_of(folder: Path) -> dict:
     if refused is None and s is not None:
         out["unsettled"] = [{"app": app, "node": node, "micro_usdc": v}
                             for (app, node), v in sorted(record.balance(acts, rounds).items()) if v > 0]
-    changed = s.deployment if s is not None else {}
-    delay = (changed.get("reward_delay_rounds") or scenario.rulebook_parameters()["reward_delay_rounds"])
+    # the reward delay in force in each round (R-25)
+    delays = [(s.in_force(r["round"]) if s is not None else {}).get("reward_delay_rounds")
+              or scenario.rulebook_parameters()["reward_delay_rounds"] for r in per]
+    delay = delays[0]
     last = per[-1]["chain_round"]
-    closes = [r["chain_round"] + delay + record.CLAIM_WINDOW for r in per]
+    closes = [r["chain_round"] + d + record.CLAIM_WINDOW for r, d in zip(per, delays)]
     out["never_minted"] = {"delay": delay, "window": record.CLAIM_WINDOW, "last_chain_round": last,
                            "first_closes": closes[0], "final_rounds": sum(1 for c in closes if c < last)}
     delegators(out, s, run, acts, rounds, claims, refused)
