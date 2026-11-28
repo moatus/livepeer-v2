@@ -662,6 +662,10 @@ class FastWorld:
         out["held_after_micro_usdc"] = calc["held_micro_usdc"]
         return out
 
+    def explored(self, last: bool = False) -> list[tuple[int, dict]]:
+        """No explorer: no figures of it."""
+        return []
+
     def end_round(self) -> RoundRead:
         """The round as the calculator's ledger holds it: its fees by node,
         each node's stake at its start, and its jobs' tickets, which must add

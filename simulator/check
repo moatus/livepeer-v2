@@ -7,6 +7,7 @@ Exit 0 passed, 1 failed, 2 could not run.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import html
 import dataclasses
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1738,6 +1740,170 @@ def check_round_bounds(s: scenario.Scenario) -> None:
         loop.close()
     expect("a job inside its round is sent", sent, [job])
 
+def check_reads_at_scale(_: scenario.Scenario) -> None:
+    """What the live world reads, at a hundred apps, against stand-ins: no
+    app's Builder Core reads discovery on a timer, since a hundred of them
+    polling each second in one process took most of a round from its jobs
+    and its acts on stake; once offers change, the run has every app read
+    discovery itself, once, and waits for no poll; the round's settled
+    tickets are read in batches, not one call each; the explorer's figures
+    of a round, which it publishes every 15 seconds, are not waited for at
+    the next round's start; and a holder's part of a claimed round that
+    cannot change is not asked again."""
+    import live
+    lc = live.c
+    s = scenario.read(FORMATS / "counted.toml")
+    s = dataclasses.replace(s, apps=[dataclasses.replace(s.apps[0], name=f"app-{i:03d}") for i in range(1, 101)])
+    node = s.orchestrators[0].name
+    listed = {(node, "caption", 249999)}
+    made: list = []
+
+    class Discovery:
+        def __init__(self):
+            self.snapshot, self.reads = types.SimpleNamespace(runners=()), 0
+
+        async def refresh(self):  # what the discovery service lists now
+            self.reads += 1
+            self.snapshot = types.SimpleNamespace(runners=tuple(types.SimpleNamespace(
+                orchestrator_url=f"http://{n}", app=cap, price_info=types.SimpleNamespace(price=p)) for n, cap, p in listed))
+
+    class Engine:
+        def __init__(self, settings):
+            self.settings, self.discovery = settings, Discovery()
+            made.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        @classmethod
+        async def create(cls, settings, supply):
+            return cls(settings)
+
+    stub = types.ModuleType("livepeer_builder")
+    stub.ActorContext = lambda **k: k
+    stub.EngineSettings = lambda **k: types.SimpleNamespace(**k)
+    stub.BuilderEngine = Engine
+    assembly = types.ModuleType("livepeer_builder.runtime.assembly")
+    assembly.EngineSupply = lambda **k: k
+    modules = ("livepeer_builder", "livepeer_builder.runtime", "livepeer_builder.runtime.assembly")
+    saved_modules = {m: sys.modules.get(m) for m in modules}
+    sys.modules.update({"livepeer_builder": stub, "livepeer_builder.runtime": types.ModuleType("livepeer_builder.runtime"),
+                        "livepeer_builder.runtime.assembly": assembly})
+    saved_port, saved_wait = dict(lc.PORT), live.OFFERS_WAIT
+    lc.PORT.update({f"signer-{a.name}": 1 for a in s.apps})
+    live.OFFERS_WAIT = 2
+    loop = asyncio.new_event_loop()
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.s, w.say, w.engines, w.gateways, w.loop, w.discovery_url = s, (lambda line: None), {}, {}, loop, "http://discovery"
+    w.stack = contextlib.AsyncExitStack()
+    w.offered = w.listed = lambda: listed
+    w.url = lambda n: f"http://{n}"
+    try:
+        loop.run_until_complete(w.open_engines())
+        intervals = {e.settings.discovery_interval_s for e in made}
+        expect("no app reads discovery on a timer within a day", all(i >= 24 * 3600 for i in intervals), True)
+        try:
+            w.seen()
+        except lc.Failed as failed:
+            FAILURES.append(f"the offers in force, once listed, were not seen by every app: {failed}")
+        expect("every app read discovery once, as the run asked", sorted({e.discovery.reads for e in made}), [1])
+    finally:
+        loop.run_until_complete(w.stack.aclose())
+        loop.close()
+        for m, was in saved_modules.items():
+            if was is None:
+                sys.modules.pop(m, None)
+            else:
+                sys.modules[m] = was
+        lc.PORT.clear()
+        lc.PORT.update(saved_port)
+        live.OFFERS_WAIT = saved_wait
+    # The settled tickets: one log each, every transaction read in batches.
+    found = [{"data": "0x" + "%064x" % i * 4, "topics": ["0x", "0x" + "%064x" % 9, "0x" + "11" * 32, "0x" + "22" * 32],
+              "blockNumber": "0x1", "transactionIndex": "0x0", "transactionHash": "0x%064x" % i} for i in range(3000)]
+    asked: list[int] = []
+
+    def rpc_batch(calls):
+        asked.append(len(calls))
+        return [{"result": {"from": "0x" + "11" * 20, "input": "0x"}} for _ in calls]
+    saved = {k: getattr(lc, k) for k in ("logs", "rpc_batch", "decode_ticket")}
+    saved_c = dict(lc.C)
+    lc.logs, lc.rpc_batch, lc.decode_ticket = (lambda *a, **k: found), rpc_batch, (lambda data: {})
+    lc.C["Broker"] = "0x" + "cc" * 20
+    try:
+        got = lc.settlements()
+    finally:
+        for k, v in saved.items():
+            setattr(lc, k, v)
+        lc.C.clear()
+        lc.C.update(saved_c)
+    expect("3,000 settled tickets, each read", len(got), 3000)
+    expect("their transactions read in one batched call, not one call each: calls, and transactions asked",
+           (len(asked), sum(asked)), (1, 3000))
+    # The explorer's figures of a round are read once the next round's work
+    # is done, before its end is waited for, never between a round's end and
+    # the next round's work; the last round's once the rounds are over.
+    steps: list = []
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.s, w.say, w.chain_round, w.round_start, w.down, w.validating = s, (lambda line: None), 7, 0, {}, False
+    w.explorer_due, w.explorer_reads, w.market_read, w.node_jobs = None, [], None, {}
+    w.tally = world.Tally([o.name for o in s.orchestrators])
+    w.wait_round_end = lambda r: steps.append(("round ended", r))
+    w.settled = lambda r: ({}, {}, {})
+    w.stakes = lambda r: {}
+    w.offers_at_end = lambda r: {}
+    w.explorer_round = lambda r, block: steps.append(("explorer read", r)) or {"block": block}
+    saved_logs, saved_c = lc.logs, dict(lc.C)
+    lc.logs = lambda *a, **k: [{"blockNumber": "0x32"}]
+    lc.C.update({"RoundClock": "0x" + "dd" * 20, "Claims": "0x" + "bb" * 20})
+    try:
+        reads = [w.end_round()]
+        steps.append(("work", 8))
+        reads.append(w.end_round())
+        given = w.explored()
+        last = w.explored(last=True)
+    finally:
+        lc.logs = saved_logs
+        lc.C.clear()
+        lc.C.update(saved_c)
+    expect("the explorer read after the next round's work, before its end is waited for", steps,
+           [("round ended", 7), ("work", 8), ("explorer read", 7), ("round ended", 8), ("explorer read", 8)])
+    expect("the explorer's figures given by chain round, the last once the rounds are over",
+           (given, last, [x.explorer for x in reads]), ([(7, {"block": 50})], [(8, {"block": 50})], [None, None]))
+    # A holder's parts: one read as 0 or as withdrawn is fixed and not asked
+    # again; one still due is, as is each round newly claimed.
+    parts = {("n1", 9): (0, False), ("n1", 10): (5, False), ("n2", 9): (7, True), ("n2", 10): (3, False),
+             ("n1", 11): (0, False), ("n2", 11): (4, False)}
+    seen_parts: list = []
+
+    def answered(items):
+        seen_parts.append(sorted((by_addr[a[1]], a[2]) for _, _, a in items))
+        return [parts[(by_addr[a[1]], a[2])] for _, _, a in items]
+    by_addr = {"0x" + "%040x" % 1: "n1", "0x" + "%040x" % 2: "n2"}
+    saved_calls, saved_answers, saved_addr, saved_c = lc.calls, live.answers, dict(lc.ADDR), dict(lc.C)
+    lc.calls, live.answers = (lambda items, block="latest": [1] * len(items)), answered
+    lc.ADDR.update({"holder": "0x" + "%040x" % 9, "n1": "0x" + "%040x" % 1, "n2": "0x" + "%040x" % 2})
+    lc.C.update({"StakeLedger": "0x" + "aa" * 20, "Claims": "0x" + "bb" * 20})
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.parts_final = {}
+    view = lambda rounds: {n: types.SimpleNamespace(claimed_rounds=rounds) for n in ("n1", "n2")}  # noqa: E731
+    try:
+        first = w.holder("holder", view((9, 10)))
+        later = w.holder("holder", view((9, 10, 11)))
+    finally:
+        lc.calls, live.answers = saved_calls, saved_answers
+        for kept, was in ((lc.ADDR, saved_addr), (lc.C, saved_c)):
+            kept.clear()
+            kept.update(was)
+    expect("a holder's parts due, as read", (first["parts_due"], later["parts_due"]),
+           ({"n1": [10], "n2": [10]}, {"n1": [10], "n2": [10, 11]}))
+    expect("a holder's parts asked: every claimed round, then only those still due and those newly claimed",
+           seen_parts, [[("n1", 9), ("n1", 10), ("n2", 9), ("n2", 10)], [("n1", 10), ("n1", 11), ("n2", 10), ("n2", 11)]])
+
+
 def check_together(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> None:
     """claim-round.jsonl as a whole record of two rounds, its changed values
     listed as live-start's run.json lists them: it reconciles. A claim of a round
@@ -3148,6 +3314,7 @@ def main() -> int:
                        ("the fast way asks the validators case at most twice a round", check_validator_calls), ("what came of a mined act", check_mined),
                        ("a node's redemption out of gas is sent again", check_redeem_again),
                        ("each live round's work in its chain round", check_round_bounds),
+                       ("what a live round reads, at a hundred apps", check_reads_at_scale),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
                        ("the buy after the drain", check_buyback), ("the report's headline", check_headline),
                        ("the market's worked number", check_worked), ("market-calendar.toml", check_market),

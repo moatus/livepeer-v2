@@ -946,10 +946,15 @@ def round_started_at() -> int:
 def settlements() -> list[dict]:
     """Every ticket the Broker settled, with what the node sent to redeem it."""
     out = []
-    for log in logs(C["Broker"], "FeeSettled(uint256,address,address,bytes32,uint256,uint256,uint256,address)"):
+    found = logs(C["Broker"], "FeeSettled(uint256,address,address,bytes32,uint256,uint256,uint256,address)")
+    # Each transaction read in batches, not one call each: a run reads thousands.
+    txs = rpc_batch([("eth_getTransactionByHash", [log["transactionHash"]]) for log in found])
+    for log, got in zip(found, txs):
+        if "error" in got or not got.get("result"):
+            raise Failed(f"eth_getTransactionByHash {log['transactionHash']}: {got.get('error', 'no transaction')}")
+        tx = got["result"]
         d = log["data"][2:]
         word = lambda i: int(d[64 * i:64 * (i + 1)], 16)  # noqa: E731
-        tx = rpc("eth_getTransactionByHash", [log["transactionHash"]])
         ticket = decode_ticket(tx["input"])
         out.append({"round": int(log["topics"][1], 16), "node": "0x" + log["topics"][2][-40:],
                     "payer": "0x" + log["topics"][3][-40:], "hash": "0x" + d[0:64], "gross": word(1),

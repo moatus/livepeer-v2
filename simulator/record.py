@@ -719,6 +719,11 @@ class Record:
         self.write_run()
         return line
 
+    def explorer(self, chain_round: int, figures: dict) -> None:
+        """What the explorer showed for an ended chain round, read after its line was written."""
+        self.run["explorer"]["rounds"][str(chain_round)] = figures
+        self.write_run()
+
     def unsettled(self) -> dict[tuple[str, str], int]:
         """Each app and node whose booked to date differs from its settled to date."""
         return {k: v for k, v in balance(self.acts, self.rounds).items() if v}

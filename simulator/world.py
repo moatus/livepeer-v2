@@ -119,7 +119,8 @@ class RoundRead:
     """What a world read of a round once it ended: the chain round, and per
     node its fees settled in that round and its stake; per app and node what
     it settled in that round. `explorer` is what the explorer showed for the
-    same chain round, or None in a world without one."""
+    same chain round, or None: in a world without one, and live, where the
+    figures are read a round later and given by the world's explored()."""
     chain_round: int
     fees_micro_usdc: dict[str, int]
     stake_wei: dict[str, int]

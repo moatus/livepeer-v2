@@ -15,7 +15,8 @@ drain. A round's steps, in both ways:
    moves one TWAP interval, each trader's trades of the round, then one buy,
    and a poke when the buy was refused;
 7. the round ends: the world's read of it becomes its line of the record
-   (record.py).
+   (record.py). Live, the explorer's figures for the round before are read
+   first, once this round's work is done, and join the record then.
 
 A drain round runs steps 1 and 6 only, and one more market step follows the
 last round played.
@@ -95,6 +96,7 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
                 raise record.RecordError(f"the {a.group} announcement of round {r} was refused {done['code']}")
         market(s, world, rec, r)
         line = rec.round(r, world.end_round())
+        explored(world, rec)
         if s.rounds <= QUIET_AFTER or r % (s.rounds // 10) == 0 or r == s.rounds:
             say(f"  round {r} ({rounds_of(rec)} {line['chain_round']}): {rec.jobs(r)} job(s),"
                 f" fees settled {line['fees_micro_usdc']:,} micro-USDC, carried {line['carried_micro_usdc']:,}")
@@ -109,15 +111,24 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         r = s.rounds + drained
         market(s, world, rec, r)
         line = rec.round(r, world.end_round())
+        explored(world, rec)
         say(f"  drain, round {r} ({rounds_of(rec)} {line['chain_round']}): fees settled {line['fees_micro_usdc']:,},"
             f" carried {line['carried_micro_usdc']:,}")
     market(s, world, rec, None)
+    explored(world, rec, last=True)
     return r
 
 
 def rounds_of(rec: record.Record) -> str:
     """What a round line's chain_round is called on the console: a fast run has no chain."""
     return "model round" if rec.run.get("way") == "fast" else "chain round"
+
+
+def explored(world, rec: record.Record, last: bool = False) -> None:
+    """The explorer's figures of ended rounds the world has read since the
+    last look, into the record; with `last`, the last round's too."""
+    for chain_round, figures in world.explored(last):
+        rec.explorer(chain_round, figures)
 
 
 def jobs_of(app: scenario.App, world, rec: record.Record, s: scenario.Scenario, r: int) -> list:

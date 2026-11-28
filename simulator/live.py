@@ -22,11 +22,15 @@ starts it again once the round has lasted 50 + late_blocks blocks. Each round, o
 delegators act on stake through lp2-stake, as their own keys, and the
 round's view is read once for them all. Each app
 is Builder Core embedded, with no usage source and a selection policy that
-offers only the node its act names, and that polls the discovery service
-every second; or, with via = "inference_gateway", the unmodified inference
-gateway as its own process (gateway_app.py), each task's steps sent to it
-one at a time, each held to the node the task's route named. Rounds are the
-chain's: the keeper starts each one once its blocks have passed.
+offers only the node its act names, and that reads the discovery service
+when the run asks it to: once setup's offers are listed, after a round's
+acts on offers, and when a node stops or starts. No app reads it on a
+timer, so a hundred apps in one process spend nothing on discovery while
+their jobs run. With via = "inference_gateway", an app is the unmodified
+inference gateway as its own process (gateway_app.py), each task's steps
+sent to it one at a time, each held to the node the task's route named.
+Rounds are the chain's: the keeper starts each one once its blocks have
+passed.
 
 Every offer is a runner that registers with its node by heartbeat: the
 unchanged hello-world example, started by the simulator's launcher
@@ -83,6 +87,10 @@ RUNNERS = {"hello-world": ("hello-world/runner.py", "/hello"),
 # Accounts the run makes for itself; a participant may not take their names.
 CLOSED_PORT = "gateway/no-batteries"  # where nothing listens: the gateways' Batteries address
 RESERVED = {"deployer", "Treasury", "Keeper", "Redeemer", "G", "Upgrader", "Pauser", "Claims", "StakeLedger"}
+# seconds between an app's own reads of discovery: past any run, so an app reads
+# it only when the run asks (refresh_engines). Every app polling each second
+# took most of a round's time from its jobs at 100 apps.
+ENGINE_READS_S = 24 * 3600
 OFFERS_WAIT = 60   # seconds: the most a runner's registration or leaving should take to reach every app
 ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should take to end
 EXPLORER_WAIT = 120
@@ -376,6 +384,9 @@ class LiveWorld:
         self.ended_block = 0
         self.public: tuple[int, dict] | None = None   # (chain round, the nodes as anyone sees them)
         self.delays: dict[int, int] = {}              # the reward delay in force for each earning round
+        self.explorer_due: tuple[int, int] | None = None  # the last ended round whose explorer figures are not read: (chain round, its end block)
+        self.explorer_reads: list[tuple[int, dict]] = []  # read and not yet given to the record
+        self.parts_final: dict[tuple[str, str, int], tuple[int, bool]] = {}  # (holder, node, claimed round): a part that cannot change
         self.scanned = 0                              # the last block searched for redemptions out of gas
         self.redeemed_again: list[str] = []           # each node's redemption the run sent again
         self.redeem_settled = 0                       # of those, the ones whose resend settled
@@ -640,7 +651,7 @@ class LiveWorld:
 
     def seen(self) -> None:
         """Wait until the discovery service lists exactly the offers in force,
-        at their advertised prices, and every app's Builder Core has polled them."""
+        at their advertised prices, and every app's Builder Core has read them."""
         want = self.offered()
         wait("the discovery service to list the offers in force", lambda: self.listed() == want, OFFERS_WAIT, every=0.25)
         urls = {self.url(o.name): o.name for o in self.s.orchestrators}
@@ -653,16 +664,15 @@ class LiveWorld:
                     return False
             return True
 
-        async def polled():
-            end = time.monotonic() + OFFERS_WAIT
-            while time.monotonic() < end:
-                if all({(urls.get(r.orchestrator_url), r.app, int(r.price_info.price) if r.price_info and r.price_info.price
+        def read() -> bool:
+            self.refresh_engines()
+            return all({(urls.get(r.orchestrator_url), r.app, int(r.price_info.price) if r.price_info and r.price_info.price
                          is not None else None) for r in engine.discovery.snapshot.runners} == want
-                       for engine, _, _ in self.engines.values()) and gateways_see():
-                    return
-                await asyncio.sleep(0.25)
+                       for engine, _, _ in self.engines.values()) and gateways_see()
+        try:
+            wait("every app's Builder Core to read the offers in force", read, OFFERS_WAIT, every=0.25)
+        except c.Failed:
             raise c.Failed(f"an app's Builder Core did not see the offers in force, {sorted(want)}, within {OFFERS_WAIT} s")
-        self.loop.run_until_complete(polled())
 
     def in_round(self, what: str) -> None:
         """Stop the run unless the chain is still in the logical round's chain
@@ -761,7 +771,7 @@ class LiveWorld:
                 database_url=f"sqlite+aiosqlite:///{c.RUN / f'builder-{a.name}.db'}",
                 discovery_url=self.discovery_url, signer_url=f"http://127.0.0.1:{c.PORT[f'signer-{a.name}']}",
                 max_paid_attempts=1, allocation_mode="per_application", shared_payment_key=f"local-{a.name}",
-                shared_allocation_id=None, cost_sync_interval_s=3600, discovery_interval_s=1.0)
+                shared_allocation_id=None, cost_sync_interval_s=3600, discovery_interval_s=ENGINE_READS_S)
             engine = await self.stack.enter_async_context(
                 await BuilderEngine.create(settings, supply=EngineSupply(selection=policy, usage_source=None)))
             actor = ActorContext(actor_id=a.name, permissions=frozenset({"discover", "jobs.run", "jobs.read", "costs.read"}))
@@ -917,14 +927,23 @@ class LiveWorld:
 
     def holder(self, name: str, nodes: dict[str, NodeView]) -> dict:
         """A delegator's own: its bond staying at each node, and each node's
-        claimed rounds whose part it may withdraw."""
+        claimed rounds whose part it may withdraw.
+
+        A claimed round's part is fixed by its claim (the round's bond and
+        pot), and once withdrawn it stays so: a part read as 0, or as
+        withdrawn, is not asked again. Only a part still due is, so a
+        holder's reads do not grow with every round claimed."""
         ledger, claims, me = c.C["StakeLedger"], c.C["Claims"], c.ADDR[name]
         staying = c.calls([(ledger, "stayingOf(address,address)", (me, c.ADDR[n])) for n in nodes])
-        asked = [(n, r) for n, v in nodes.items() for r in v.claimed_rounds]
-        parts = answers([(claims, "partOf(address,address,uint256)", (me, c.ADDR[n], r)) for n, r in asked])
+        claimed = [(n, r) for n, v in nodes.items() for r in v.claimed_rounds]
+        asked = [(n, r) for n, r in claimed if (name, n, r) not in self.parts_final]
+        for (n, r), (amount, withdrawn) in zip(asked, answers(
+                [(claims, "partOf(address,address,uint256)", (me, c.ADDR[n], r)) for n, r in asked])):
+            if not amount or withdrawn:
+                self.parts_final[(name, n, r)] = (amount, withdrawn)
         due: dict[str, list[int]] = {}
-        for (n, r), (amount, withdrawn) in zip(asked, parts):
-            if amount and not withdrawn:
+        for n, r in asked:
+            if (name, n, r) not in self.parts_final:
                 due.setdefault(n, []).append(r)
         return {"bonds_wei": {n: b for n, b in zip(nodes, staying) if b}, "parts_due": due}
 
@@ -1156,8 +1175,13 @@ class LiveWorld:
 
     def end_round(self) -> RoundRead:
         """Wait for the chain round to end, then read it: the chain's
-        settlements and stakes, and the explorer's figures for it."""
+        settlements and stakes. The explorer's figures for it are read at
+        the next round's end (read_explorer_due, explored)."""
         r = self.chain_round
+        # The last round's explorer figures, now that this round's work is
+        # done: the explorer publishes every 15 seconds, and waiting for it
+        # at a round's start took that from the round's jobs and acts.
+        self.read_explorer_due()
         self.wait_round_end(r)
         ended = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
         for seen in self.down.values():
@@ -1177,11 +1201,28 @@ class LiveWorld:
         market, self.market_read = self.market_read, None
         self.tally.end_round()
         self.node_jobs = {}
-        read = RoundRead(r, fees, stake, settled, self.explorer_round(r, ended), minted, tickets, market,
+        read = RoundRead(r, fees, stake, settled, None, minted, tickets, market,
                          offers=self.offers_at_end(r))
+        self.explorer_due = (r, ended)
         if self.validating:
             read = self.validated(read, ended)
         return read
+
+    def read_explorer_due(self) -> None:
+        """The explorer's figures for the last ended round, once it has
+        published them, for explored() to give the record."""
+        if self.explorer_due is not None:
+            r, ended = self.explorer_due
+            self.explorer_due = None
+            self.explorer_reads.append((r, self.explorer_round(r, ended)))
+
+    def explored(self, last: bool = False) -> list[tuple[int, dict]]:
+        """Each ended round's explorer figures read since the last call, by
+        chain round; with `last`, the last round's too, once the rounds are over."""
+        if last:
+            self.read_explorer_due()
+        out, self.explorer_reads = self.explorer_reads, []
+        return out
 
     def voted(self) -> list[dict]:
         """Every vote Scores took over the run, from its Voted events and
@@ -1384,10 +1425,9 @@ class LiveWorld:
                 "started_block": None, "started_chain_round": None, "candidates": held}
 
     def refresh_engines(self) -> None:
-        """Each app's Builder Core reads discovery again now."""
+        """Each app's Builder Core reads discovery again now, all at once."""
         async def all_of():
-            for engine, _, _ in self.engines.values():
-                await engine.discovery.refresh()
+            await asyncio.gather(*[engine.discovery.refresh() for engine, _, _ in self.engines.values()])
         self.loop.run_until_complete(all_of())
 
     def keeper_back(self) -> None:
