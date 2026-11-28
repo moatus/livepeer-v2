@@ -31,6 +31,19 @@ contract Broker is IFeeShareTicketBroker {
     uint256 private constant TICKET_VALIDITY = 2;
     /// Release wait (R-22): a request may be released from its round + 3.
     uint256 private constant RELEASE_WAIT = 3;
+    /// What a redemption's write to a per-round slot (a round's fee
+    /// total, a node's fees, a node's pot) costs more when the slot holds
+    /// 0 than when it already holds a value is 17,100 gas: 20,000 to set a
+    /// slot from 0 against 2,900 to change one that is not 0 (EIP-2200),
+    /// reading it cold costing the same either way (EIP-2929). A
+    /// redemption that raises such a slot from a value spends those 17,100
+    /// gas (_spend), so that it needs the same gas limit whether or not it
+    /// is its round's first: a limit sized in one round, where the slots
+    /// hold values, is exactly enough in the next, where they do not. One
+    /// turn of _spend's loop costs 45 gas as this contract is compiled
+    /// (solc 0.8.30, optimizer off), and 380 x 45 = 17,100, so the
+    /// difference is spent to the unit.
+    uint256 private constant TURNS_PER_REWRITE = 380;
     /// Half the secp256k1 order: a larger s is the malleable twin of a
     /// signature and is refused, so a submitter cannot re-roll the win test.
     uint256 private constant HALF_N = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
@@ -232,8 +245,7 @@ contract Broker is IFeeShareTicketBroker {
         uint256 nodeAmount = _nodeAmount(paid, round);
         uint256 networkAmount = paid - nodeAmount;
         _setNetworkHeld(networkHeld() + networkAmount);
-        feesOf[round][t.recipient] += paid;
-        totalFees[round] += paid;
+        _addFees(round, t.recipient, paid);
 
         address payout = registry.payoutOf(t.recipient);
         emit FeeSettled(round, t.recipient, t.sender, ticketHash, paid, nodeAmount, networkAmount, payout);
@@ -362,6 +374,17 @@ contract Broker is IFeeShareTicketBroker {
         return amount / ONE * m + amount % ONE * m / ONE;
     }
 
+    /// Adds a fee (never 0) to its node's and its round's totals, and
+    /// spends for each that already held a value what writing it from 0
+    /// would have cost more.
+    function _addFees(uint256 round, address node, uint256 paid) private {
+        uint256 fees = feesOf[round][node];
+        uint256 total = totalFees[round];
+        feesOf[round][node] = fees + paid;
+        totalFees[round] = total + paid;
+        _spend(_count(fees != 0) + _count(total != 0));
+    }
+
     /// What one ticket's node amount `half` adds to `node`'s pot for
     /// `round`: half less floor(half x k / 10^6), with k the share in force
     /// in `round`, so the odd unit of the kept floor falls to the pot. 0,
@@ -372,8 +395,34 @@ contract Broker is IFeeShareTicketBroker {
         if (part == 0 || stakeLedger == address(0)) return 0;
         uint256 kept = ONE - part;
         toPot = half - _millionths(half, kept);
-        feePots[round][node].pot += toPot;
+        FeePot storage p = feePots[round][node];
+        uint256 pot = p.pot;
+        p.pot = pot + toPot;
+        // A pot raised from a value spends what raising it from 0 would
+        // have cost more; adding 0 to a pot costs the same either way.
+        _spend(_count(pot != 0) * _count(toPot != 0));
         emit FeeShared(round, node, ticketHash, kept, toPot);
+    }
+
+    /// Spends 17,100 gas in execution for each of `rewrites`,
+    /// to the unit: a loop of a fixed number of turns of fixed cost, so
+    /// the gas does not depend on the gas left. Spent, not refunded: a
+    /// node sizes a redemption's gas limit by estimating it and sends that
+    /// limit, and a limit must cover what execution uses before any
+    /// refund.
+    function _spend(uint256 rewrites) private pure {
+        uint256 turns = rewrites * TURNS_PER_REWRITE;
+        assembly {
+            for {} turns { turns := sub(turns, 1) } {}
+        }
+    }
+
+    /// 1 for true, 0 for false, with no branch: each slot's rewrite is
+    /// counted at the same cost whichever it is.
+    function _count(bool b) private pure returns (uint256 n) {
+        assembly {
+            n := b
+        }
     }
 
     /// The holders' part in force in `round`, from a fee share's word: the

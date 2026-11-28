@@ -13,6 +13,10 @@
 
 assembly: Broker._partIn(uint256,uint256) uses assembly | - INLINE ASM
     Selects the first or second holders' part of a fee share's word by arithmetic, xor(next, mul(xor(before, next), lt(round, from))), so a redemption costs the same gas whichever part is in force (R-24); Solidity's lt yields a bool it will not multiply; memory-safe, it reads and writes only its stack values.
+assembly: Broker._count(bool) uses assembly | - INLINE ASM
+    Turns a bool into 1 or 0 with no branch, so that counting a redemption's rewrites costs the same gas whichever slots held a value and its pad (_spend) stays exact; memory-safe, it reads and writes only its stack values.
+assembly: Broker._spend(uint256) uses assembly | - INLINE ASM
+    An empty loop of a fixed count of turns, which spends a fixed 17,100 gas per rewrite of a per-round slot so a redemption needs the same gas limit whether or not it is its round's first; Solidity would add a checked counter whose cost differs; memory-safe, it reads and writes only its stack values.
 assembly: Buyback._div512(uint256,uint256,uint256) uses assembly | - INLINE ASM
     Remco Bloemen's 512-bit division as OpenZeppelin's Math.mulDiv writes it, which R-16 rule 4's bound needs at full width; memory-safe, it reads and writes only its stack values, and the bound it gives is checked against the shared examples.
 assembly: Buyback._mul512(uint256,uint256) uses assembly | - INLINE ASM
