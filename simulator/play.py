@@ -96,7 +96,7 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         market(s, world, rec, r)
         line = rec.round(r, world.end_round())
         if s.rounds <= QUIET_AFTER or r % (s.rounds // 10) == 0 or r == s.rounds:
-            say(f"  round {r} (chain round {line['chain_round']}): {rec.jobs(r)} job(s),"
+            say(f"  round {r} ({rounds_of(rec)} {line['chain_round']}): {rec.jobs(r)} job(s),"
                 f" fees settled {line['fees_micro_usdc']:,} micro-USDC, carried {line['carried_micro_usdc']:,}")
             if s.delegators or any(o.strategy != "hold" for o in s.orchestrators):
                 say(stake_summary(line, rec.by_round.get(r, [])))
@@ -109,10 +109,15 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         r = s.rounds + drained
         market(s, world, rec, r)
         line = rec.round(r, world.end_round())
-        say(f"  drain, round {r} (chain round {line['chain_round']}): fees settled {line['fees_micro_usdc']:,},"
+        say(f"  drain, round {r} ({rounds_of(rec)} {line['chain_round']}): fees settled {line['fees_micro_usdc']:,},"
             f" carried {line['carried_micro_usdc']:,}")
     market(s, world, rec, None)
     return r
+
+
+def rounds_of(rec: record.Record) -> str:
+    """What a round line's chain_round is called on the console: a fast run has no chain."""
+    return "model round" if rec.run.get("way") == "fast" else "chain round"
 
 
 def jobs_of(app: scenario.App, world, rec: record.Record, s: scenario.Scenario, r: int) -> list:

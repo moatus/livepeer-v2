@@ -88,7 +88,8 @@ def environment() -> tuple[Path, dict]:
     python = venv / "bin" / "python"
     if not (venv / ".installed").is_file():
         shutil.rmtree(venv, ignore_errors=True)
-        print("  making the Python environment from simulator/requirements.txt", flush=True)
+        print("  making the Python environment from simulator/requirements.txt: once, about 30 pinned packages"
+              " downloaded from the Python package index", flush=True)
         sh(["python3", "-m", "venv", str(venv)])
         sh([str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check", "--require-hashes",
             "--only-binary", ":all:", "--no-deps", "-r", str(REQUIREMENTS)])

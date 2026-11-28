@@ -109,16 +109,45 @@ says what each one does, what it needs and where its logs are.
 
 ## Simulate
 
-`simulator/run simulator/stake-follows-fees.toml` runs a scenario on a
-fresh local testnet (minutes); `--fast` runs the same file with no chain,
-as a loop over the calculator (seconds; of the acts on stake it takes
-transfers, claims and withdrawals of parts, and refuses any other). Each run leaves a folder under `.cache/simulator/runs/`, named
-for the scenario and the time, whose `report.html` opens in any browser:
-the outcome, each node's stake share against its fee share by round, the
-reward eligible, minted and capped, fees, operators' profit and
-delegators' yield. `simulator/report <run folder>` makes it again from a
-kept folder. [`simulator/formats/`](simulator/formats/README.md) says what
-a scenario may say and what the record holds.
+Run these from the root of this checkout.
+
+```sh
+simulator/run simulator/stake-follows-fees.toml --fast   # no chain: a loop over the calculator, in seconds
+simulator/run simulator/stake-follows-fees.toml          # a fresh local testnet, in minutes
+```
+
+`--fast` needs only Python. The first run without it needs the internet
+once: it downloads about 30 pinned Python packages from the Python package
+index into a virtual environment, fetches Builder Core, the gateway SDK,
+the runner examples and the node from GitHub at their pinned commits, and
+builds the node and its discovery service with Go. Expect a few minutes for
+that; later runs reuse it from `.cache/` and start at once. The chain itself
+is local, with keys the run makes, and never touches a public chain. The
+fast way takes, of the acts on stake, transfers, claims and withdrawals of
+parts, and refuses any other.
+
+Each run leaves a folder under `.cache/simulator/runs/`, named for the
+scenario and the time, whose `report.html` opens in any browser: the
+outcome, each node's stake share against its fee share by round, the
+reward earned (eligible), minted by claims and capped (never paid), fees,
+each app's jobs and payments, operators' profit and delegators' yield.
+`simulator/report <run folder>` makes it again from a kept folder. The
+console ends with the outcome: `RECONCILED` when every booking settled and
+every figure the rules define is the calculator's.
+
+To add an app, copy a scenario and add an entry; its jobs are in the
+record's `acts.jsonl` under `"who"` and on the page's Apps table:
+
+```toml
+[[apps]]
+name = "my-app"
+budget_micro_usdc = 100000000      # 100 test USDC
+route = "lowest_price"             # which node each job goes to
+demand = { caption = 1 }           # jobs a round, by capability
+```
+
+[`simulator/formats/`](simulator/formats/README.md) says everything a
+scenario may say and what the record holds.
 
 ## Run a node
 

@@ -52,6 +52,9 @@ import upstream  # noqa: E402
 RUNS = upstream.CACHE / "runs"
 INSIDE = "LP2_SIMULATOR_ENVIRONMENT"
 # The one check of a live run --reconcile cannot repeat: it reads the chain.
+# What RECONCILED means, said after it on the console (formats/README.md, the outcome table).
+RECONCILED_SAID = ("what each app booked on each node settled, but for any tickets a fault lost, and every figure"
+                   " the rules define is the calculator's")
 NOT_REPEATED = "each node's node amounts in FeeSettled against the record's kept, read from the chain by the live run"
 
 
@@ -64,9 +67,19 @@ def warn(run: dict) -> None:
         say(f"  warning {w['code']}: {w['name']}: {w['detail']}")
 
 
+def reading(run: dict) -> None:
+    """How to read the round lines that follow, said once before round 1."""
+    rounds = "model round" if run["way"] == "fast" else "chain round"
+    say(f"  each round line gives the file's round and the {rounds} it is: file round 1 is {rounds}"
+        f" {run['first_chain_round']}, the first in which every starting bond counts")
+    say("  fees settled is what the round's tickets paid the nodes; carried is what the apps had booked and was not"
+        " yet settled")
+
+
 def show(outcome: dict) -> int:
     where = f" at round {outcome['round']}" if outcome["round"] is not None else ""
-    say(f"{outcome['code']}{where}{': ' + outcome['detail'] if outcome['detail'] else ''}")
+    detail = outcome["detail"] or (RECONCILED_SAID if outcome["code"] == record.RECONCILED else "")
+    say(f"{outcome['code']}{where}{': ' + detail if detail else ''}")
     return 0 if outcome["code"] == record.RECONCILED else 1
 
 
@@ -129,6 +142,7 @@ def fast(path: Path, s: scenario.Scenario) -> int:
     say(f"  the record: {folder}")
     warn(run)
     rec.write_run()  # the warnings in run.json before round 1
+    reading(run)
     for f in s.faults:
         if f.service == scenario.NODE_SERVICE:
             down = f"round {f.from_round}" if f.back_round == f.from_round + 1 else f"rounds {f.from_round} to {f.back_round - 1}"
@@ -201,6 +215,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
         for changed in run["changed_parameters"]:
             say(f"  stand-in: {changed['name']} is {changed['value']}, not the rulebook's {changed['rulebook']},"
                 f" from chain round {changed['counts_from_chain_round']}")
+        reading(run)
         r = 1  # from here an early stop names the round it stopped in
         play.play(s, world, rec, say)
         r = 2  # after the rounds, an early stop names the last round played

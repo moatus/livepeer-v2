@@ -104,6 +104,11 @@ KEYS = re.compile(r"^(.+): keys (\[.*\]), expected (\[.*\])$")
 CAPPED_SAID = "what the stake cap and rounding left unpaid, and the whole part in rounds with no fees or no stake"
 
 
+def unpaid(t: dict) -> str:
+    """The capped reward of the run, said plainly beside what was minted."""
+    return f"{lpt(t['capped_wei'])} LPT capped: never paid, left by the stake cap and rounding"
+
+
 # --- reading ----------------------------------------------------------------------
 
 def load(folder: Path) -> tuple[scenario.Scenario | None, dict, list[dict], list[dict], str | None]:
@@ -1207,7 +1212,8 @@ def summary(f: dict) -> list[str]:
     """What the run showed, in plain sentences: fees, stake against fees, reward, and the stand-ins that matter."""
     t, per, nodes = f["run"], f["per_round"], f["nodes"]
     out = [f"The apps paid {usdc(t['fees'])} USDC in fees: the nodes kept {usdc(t['kept'])} USDC and the network's share,"
-           f" {usdc(t['network'])} USDC, is allocated for the buyback."]
+           f" {usdc(t['network'])} USDC, is allocated for the buyback."
+           + (" Each app's jobs and payments are in the Apps table below." if f["apps"] else "")]
     half = last_half(f)
     said = []
     for n in nodes:
@@ -1225,8 +1231,8 @@ def summary(f: dict) -> list[str]:
             minted += f", and claims that differ from the calculator minted {lpt(unchecked)} LPT more, not counted"
     else:
         minted = "No node claimed, so no LPT was minted"
-    out.append(f"{minted}. The reward rule left {lpt(t['capped_wei'])} LPT capped (capped_wei): {CAPPED_SAID}. Another"
-               f" {lpt(t['unclaimed_wei'])} LPT was eligible but not claimed by the run's end.")
+    out.append(f"{minted}. Another {lpt(t['unclaimed_wei'])} LPT was earned (eligible) but not claimed by the run's end."
+               f" The reward rule left {lpt(t['capped_wei'])} LPT unpaid, the capped reward (capped_wei): {CAPPED_SAID}.")
     stand = []
     for x in f["stand_ins"]:
         m = CHANGED.match(x)
@@ -1447,15 +1453,17 @@ def headline(f: dict) -> str:
     end = ([r for r in per if not r["drain"]] or per)[-1]  # the file's last round the record holds: the drain is no measure
     unchecked = int(t["minted_unchecked_wei"])
     if unchecked:
-        minted = (f"{lpt(t['minted_wei'])} LPT", f"minted by claims the calculator agrees with, of {lpt(t['eligible_wei'])}"
-                  f" LPT eligible; {lpt(unchecked)} LPT more from claims that differ, not counted")
+        minted = (f"{lpt(t['minted_wei'])} LPT", f"minted: created by claims the calculator agrees with, of"
+                  f" {lpt(t['eligible_wei'])} LPT earned (eligible); {lpt(unchecked)} LPT more from claims that differ,"
+                  f" not counted; {lpt(t['unclaimed_wei'])} LPT earned and not claimed by the run's end; {unpaid(t)}")
     elif int(t["minted_wei"]):
-        minted = (f"{lpt(t['minted_wei'])} LPT", f"minted by claims, of {lpt(t['eligible_wei'])} LPT eligible")
+        minted = (f"{lpt(t['minted_wei'])} LPT", f"minted: created by claims, of {lpt(t['eligible_wei'])} LPT earned"
+                  f" (eligible); {lpt(t['unclaimed_wei'])} LPT earned and not claimed by the run's end; {unpaid(t)}")
     else:
-        minted = ("no LPT minted", f"no node claimed; {lpt(t['eligible_wei'])} LPT was eligible")
+        minted = ("no LPT minted", f"no node claimed; {lpt(t['eligible_wei'])} LPT was earned (eligible); {unpaid(t)}")
     tiles = [
         (f"{usdc(t['fees'])} USDC", f"fees paid; the network's share, allocated for the buyback, {usdc(t['network'])} USDC"),
-        (pct(balance(per)), f"of the nodes' emission earned over all {len(per)} rounds ({pct(balance(half))} over the last"
+        (pct(balance(per)), f"of the reward the rules offered the nodes, earned (eligible) over all {len(per)} rounds ({pct(balance(half))} over the last"
                             f" {len(half)} before the drain); the rest is capped: {CAPPED_SAID}"),
         minted,
         (", ".join(f"{n} {pct(mean_share(half, n, 'stake_share'))} against {pct(mean_share(half, n, 'fee_share'))}"
