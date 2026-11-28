@@ -835,7 +835,8 @@ def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], cl
     """Each operator's own LPT and each delegator's LPT reward and yield, and
     by strategy; or why not."""
     fee_share = any(a["act"] in ("set-fee-share", "withdraw-fees") for a in acts)
-    out["delegators_usdc"] = ("Nodes shared fees in this run; this page does not yet show delegators' USDC fees." if fee_share
+    out["delegators_usdc"] = ("Nodes shared fees with their holders in this run: the yields here are"
+                              " of LPT, and leave out each holder's USDC fee parts." if fee_share
                               else "No node shared its fees with its holders in this run: at the rulebook's default fee"
                               " share a node keeps all of its half, so no delegator earned USDC.")
     if s is None:

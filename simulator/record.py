@@ -263,8 +263,7 @@ def stand_ins(s: scenario.Scenario) -> list[str]:
                    f" {price(b.pool_usdc_micro_usdc, b.pool_lpt)} USDC per LPT, for a market's price and depth"
                    " ([buyback]): the LPT the buy takes and burns follows from it")
     if any(o.validator for o in s.orchestrators):
-        out.append("What a validator observes: for each node and ended round, the jobs the apps sent it and how many"
-                   " did not succeed, as the apps recorded them; nothing else (the simulator's, not a rule)")
+        out.append(OBSERVED_STAND_IN)
     out += [f"{o.name} fails {o.fail_millionths:,} millionths of the jobs sent to it, drawn per job: the simulator's"
             " launcher around the runner example fails the job after the node took its payment"
             for o in s.orchestrators if o.fail_millionths]
@@ -311,6 +310,12 @@ def warnings(s: scenario.Scenario, way: str) -> list[dict]:
             if tickets > TICKETS_A_ROUND]
 
 
+OBSERVED_STAND_IN = ("What a validator observes: for each node and ended round, the jobs the apps sent it and how many"
+                     " it failed, as the apps recorded them, a job it refused for lack of capacity before any payment"
+                     " counted as sent and not failed; nothing else (the simulator's, not a rule)")
+# The same stand-in as a record made before a capacity refusal stopped counting as a failure gives it.
+OBSERVED_STAND_IN_BEFORE = ("What a validator observes: for each node and ended round, the jobs the apps sent it and how"
+                            " many did not succeed, as the apps recorded them; nothing else (the simulator's, not a rule)")
 DOWN_STAND_IN = ("A down node's offers leave every view at once, so no job is sent to it: a real app may first"
                  " fail a job before discovery drops the node ([[faults]])")
 
@@ -923,7 +928,8 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
     want = changed_parameters(s, min(counts_from)) if len(counts_from) == 1 else changed_parameters(s, 0)
     if listed != want or (want and want[0]["counts_from_chain_round"] > (run["first_chain_round"] or 0)):
         return f"run.json's changed_parameters {listed} are not the file's [deployment], {s.deployment}, in force by its round 1"
-    missing = [x for x in stand_ins(s) if x not in run["stand_ins"]]
+    missing = [x for x in stand_ins(s) if x not in run["stand_ins"]
+               and not (x == OBSERVED_STAND_IN and OBSERVED_STAND_IN_BEFORE in run["stand_ins"])]
     if missing:
         return f"run.json's stand_ins do not list {'; '.join(missing)}"
     return faults_hold(s, run, acts)
