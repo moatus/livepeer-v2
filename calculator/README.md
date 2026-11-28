@@ -132,7 +132,7 @@ A buyback `swap` takes exactly one of `usdc_micro_usdc` (buy LPT) or
 Optional case `authority` enables `announce` steps with `caller`,
 `group: "1"` and `values: [node_cut, network_cut]`, using Settings'
 notice and refusals; other groups are unsupported inputs in this case.
-Jobs read the cut effective in their round. Settings is built only for cases
-with announcements. With case `observe_pool: true` (a strict boolean),
+Jobs read the cut effective in their round. Cases without announcements bypass
+Settings' checks on deployment parameters. With case `observe_pool: true` (a strict boolean),
 the result's `pool_states`
 lists `{step, usdc_micro_usdc, lpt_wei}` after every step, including refusals.
