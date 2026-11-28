@@ -16,33 +16,13 @@ mean, lowest and highest over the rounds both records have from round
 --from on (1 when not given), and each run's acts by kind and outcome, in
 all and in the round with most.
 
-With buys on schedule it adds each round's market (the pool's reserves and
-spot price, the TWAP, the USDC spent, the LPT bought and burned, what stayed
-held, refusals) and reconciles the total spent in micro-USDC: its
-difference between the runs is the difference in the network's receipts
-less the difference in what is held at the end, and the receipts'
-difference has three named parts: the network share of the tickets the
-apps' jobs booked, each at the cut in force in its round (none when both
-runs booked the same); less that of lost tickets (none without a fault;
-each at the cut in force in its creation round); and the tickets booked
-before a node-cut change's first round and settled from it, paid at the
-cut after (none for a gross with a ticket neither settled nor lost). A
-spend difference they leave, such as a booked ticket that never settled
-and was not lost, is printed as a reconciliation error. The LPT burned is given apart, in wei, beside each
-run's spend and average price paid.
-
-With [[faults]] it adds each fault: a node's stop and start blocks and its
-cohort by state, in tickets and micro-USDC, and a keeper round's length and
-late blocks. These are live only, so they are printed with their
-difference and never fail.
-
-It also prints the exact projection: for every act line its file round,
-`who`, `act` and scheduled inputs (a trade's input; an announcement's
-group, values and counts_from_round; a fault's service and rounds, and
-its late blocks; a job's capability, node and booking;
-an act on stake's arguments, its rounds as file rounds), leaving out
-chain-round offsets and what an act received. For files whose decisions
-read no fees the projection is equal in both ways.
+With buys on schedule it adds each round's market and reconciles the
+total spent between the runs against the network's receipts and what is
+held, printing any difference left as a reconciliation error. With
+[[faults]] it adds each fault's live figures, printed with their
+difference and never failing. It also prints the exact projection of the
+act lines, leaving out chain-round offsets and what an act received; for
+files whose decisions read no fees it is equal in both ways.
 
 A figure is a sum over rounds: the drain's rounds count, and a round one
 record lacks counts as zero there; a second difference is over the rounds
@@ -137,10 +117,7 @@ def lost_share(s: scenario.Scenario, run: dict) -> int:
     for f in run.get("faults") or []:
         for x in f.get("cohort") or []:
             if x["state"] == "lost":
-                g = x["face_micro_usdc"]
-                kept = rule_figures.round_figures(1, {"n": g}, {"n": 0}, s.in_force(x["created_chain_round"] - first + 1),
-                                                  {"n": {g: 1}})["nodes"]["n"]["kept"]
-                out += g - kept
+                out += share(s, x["face_micro_usdc"], x["created_chain_round"] - first + 1)
     return out
 
 

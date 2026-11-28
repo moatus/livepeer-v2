@@ -4,56 +4,15 @@ a browser, with no network and no script, to see what the run showed.
 It leads with the outcome and, in plain sentences, the fees, each node's
 stake against its fees, the reward minted and left unpaid, and the
 stand-ins that matter for reading it; then the figures a person would
-quote, then for
-each node its stake share and fee share by round, with its reward share,
-the smaller of the two (R-08), then eligible reward against what was
-minted and what the stake cap left, then the tables by round and for the
-run: fees and the network's share, each operator's fees kept less the
-file's assumed cost beside its LPT, and each delegator's yield, by strategy.
+quote, the charts by node and the tables by round and for the run. Each
+section's function says what it shows.
 
 Every figure is the record's, and every figure a rule defines is the
 calculator's: kept, eligible_wei and capped_wei come from figures.py for
 the record's fees, stake and tickets, and a delegator's or an operator's
 LPT from the calculator's ledger replaying the record's acts. Where the
 record's own figure differs from the calculator's, the page says so in
-that round. Delegators' yields (formats/README.md) are given, with each
-strategy's count, mean, minimum and maximum, only when that replay gives
-every node's stake and every holder's parts withdrawn as the record has
-them and every claim minted its earning round's eligible reward; a mint
-that differs is shown as an observation and left out of every minted
-figure. Nothing here computes a rule. A buy after the drain is shown
-as the chain gave it: its figures are the Bought
-event's and the Broker's balance, beside what reconciliation against the
-calculator's buyback case found, and `verify` fails a page of a buy that
-does not reconcile.
-
-In a file whose entries name an `owner`, its first lines say, for each
-owner, what its accounts paid and received together, and a table gives the
-same, USDC and LPT apart, from the record and the calculator's ledger
-replaying it.
-
-With buys on schedule, a market section shows the price by round (the
-pool's spot after each round's market step and the TWAP each buy used), the
-LPT burned against the LPT minted by round, what the trader moved the price
-from and to, what the buys spent of the network's share and burned, and
-each refused buy's reason in plain words. Each change announced in
-[[announcements]] is a mark at the round it counts from on the share and
-reward charts, with a sentence.
-
-Each fault of [[faults]] is shaded rounds on the share and reward charts,
-with sentences: a down node's fees before and during the fault, where its
-jobs went and what they would have paid it at its own price had every
-one of them been routed to it (an upper bound, not fees it lost), its cohort
-(the tickets it held at the stop: settled while down, settled late, lost or
-unresolved, with amounts, and those the run's own account sent again), and
-what the stake cap left in those rounds; a stopped keeper's round length in
-blocks against 50. A fast run says why it cannot show a stopped keeper.
-
-A fast run's page speaks of the fast model and its rounds, never of a
-chain; text the record carries for a live run is put in those words.
-
-A record in an older format, which today's reader refuses, still gets a
-page: it shows what the record holds and says in words what it lacks.
+that round. Nothing here computes a rule.
 
 The page carries its figures as a JSON block. `verify` makes the figures
 again from the record and the calculator, checks the block against them,

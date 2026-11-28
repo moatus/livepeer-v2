@@ -121,9 +121,10 @@ route, operators that act, holders of each strategy, validators, an actor
 paying itself fees, a trader and the buyback, a parameter change and a node
 down and back; its header says what it shows.
 
-`--fast` needs only Python. A live run needs what Quick start lists,
-`git`, Python, Foundry and Go, and Docker only for a scenario with a
-gateway app. For the command above, the first run without it downloads
+`--fast` needs only Python. Of the acts on stake it takes transfers,
+claims and withdrawals of parts, and stops the run at any other. A live
+run needs Docker only for a scenario with a gateway app. For the command
+above, the first run without it downloads
 about 30 pinned Python packages from the Python package index (or the
 index or cache pip is set to use) into a virtual environment, fetches
 Builder Core, the gateway SDK, the runner examples and the node from
@@ -131,15 +132,13 @@ GitHub at their pinned commits, and builds the node and its discovery
 service with Go. A scenario with a gateway app also fetches the inference
 gateway and makes its own environment with `uv`. Expect a few minutes for
 that. The rounds come after it: this file's 18 rounds and a drain round,
-at about 50 seconds each, take about 16 minutes, and a first run of it
-took about 19 minutes in all. The environment, the fetched sources and the
+at about 50 seconds each, take about 16 minutes. The environment, the fetched sources and the
 built programs are kept under `.cache/` and reused while their pins are
 unchanged; every run still starts a fresh local chain and its helper
 programs, with keys the run makes, and never touches a public chain. Runs
 one after another reuse the same ports; two live runs at the same time
 each need their own checkout and ports, as in `LP2_DEMO_PORT_BASE=24000
-simulator/run <file>` for the second. The fast way takes, of the acts on
-stake, transfers, claims and withdrawals of parts, and refuses any other.
+simulator/run <file>` for the second.
 
 Each run leaves a folder under `.cache/simulator/runs/`, named for the
 scenario's top-level `name` (not its file name) and the time, whose

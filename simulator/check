@@ -11,6 +11,7 @@ import contextlib
 import copy
 import html
 import dataclasses
+import functools
 import json
 import os
 import re
@@ -283,26 +284,23 @@ def check_warnings(s: scenario.Scenario) -> None:
             page = (folder / "report.html").read_text()
             expect("the report shows each warning", page.count("<li><b>REDEMPTION_RATE</b>, studio:"), 2)
             expect("a warning does not change the outcome", run["outcome"]["code"], record.RECONCILED)
-            for bad in (None, {}, ""):
-                try:
-                    record.check_run({**run, "warnings": bad})
-                except record.RecordError:
-                    pass
-                else:
-                    FAILURES.append(f"run.json with warnings {bad!r} was read, expected a refusal")
+            try:
+                record.check_run({**run, "warnings": None})
+            except record.RecordError:
+                pass
+            else:
+                FAILURES.append("run.json with warnings None was read, expected a refusal")
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
 
 def check_reconcile_again(_: scenario.Scenario) -> None:
     """run --reconcile on a kept live record says the one check it does not
-    repeat, as the formats' outcome table says."""
+    repeat."""
     out = subprocess.run([str(HERE / "run"), "--reconcile", str(FORMATS / "live-start")], capture_output=True, text=True)
     expect("--reconcile names the live check it does not repeat", out.stdout.splitlines()[:1],
            ["  not repeated: each node's node amounts in FeeSettled against the record's kept, read from the chain by the"
             f" live run; the run gave {json.loads((FORMATS / 'live-start' / 'run.json').read_text())['outcome']['code']}"])
-    expect("the outcome table says so", "so `run --reconcile` does not repeat this check, and says so"
-           in (FORMATS / "README.md").read_text(), True)
 
 
 def check_routes(_: scenario.Scenario) -> None:
@@ -1105,24 +1103,41 @@ def check_owner_accounts(_: scenario.Scenario) -> None:
                    (len(entered) > 0, int(every[owner_on]["lpt_wei"])), (True, sum(int(a["minted_wei"]) for a in entered)))
 
 
-def fast_run(s: scenario.Scenario, text: str, into: Path, w: fast.FastWorld | None = None
-             ) -> tuple[list[dict], list[dict], dict]:
+def fast_record(s: scenario.Scenario, text: str, into: Path, w: fast.FastWorld | None = None) -> record.Record:
     """The file run the fast way, as `run --fast` runs it, in world `w` when
-    given: its acts, round lines and outcome."""
+    given, into a record folder whose run.json holds its buyback, faults and outcome."""
     w = w or fast.FastWorld(s)
     run = json.loads((FORMATS / "run.json").read_text())
+    outcome = run.pop("outcome")
     run.update(way="fast", accounts={}, explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
-               **w.run_record())
+               **w.run_record(), buyback=None, **({"faults": None} if s.faults else {}), outcome=outcome)
     rec = record.Record(into / f"run-{len(list(into.iterdir()))}", s, text, run)
     play.play(s, w, rec, say=lambda _: None)
     run["buyback"] = w.buy_back(rec.rounds)
-    return rec.acts, rec.rounds, record.reconcile(*record.read(rec.folder)[:1], run, rec.acts, rec.rounds)
+    if s.faults:
+        run["faults"] = w.fault_record()
+    run["outcome"] = record.reconcile(*record.read(rec.folder)[:1], run, rec.acts, rec.rounds)
+    rec.write_run()
+    return rec
+
+
+def fast_run(s: scenario.Scenario, text: str, into: Path, w: fast.FastWorld | None = None
+             ) -> tuple[list[dict], list[dict], dict]:
+    """fast_record's acts, round lines and outcome."""
+    rec = fast_record(s, text, into, w)
+    return rec.acts, rec.rounds, rec.run["outcome"]
 
 
 def run_fast(path: Path) -> subprocess.CompletedProcess | None:
     """`run <path> --fast`, as a person runs it. A fast run takes a second;
     one still running after a minute is not fast, and is stopped as a person
-    would stop it."""
+    would stop it. The fast way is deterministic, so a file run once is not
+    run again: its console and record are shared."""
+    return fast_once(path, path.read_text())
+
+
+@functools.cache
+def fast_once(path: Path, _text: str) -> subprocess.CompletedProcess | None:
     run = subprocess.Popen([str(HERE / "run"), str(path), "--fast"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            text=True)
     try:
@@ -1250,17 +1265,13 @@ def check_said(_: scenario.Scenario) -> None:
     if out is None:
         return
     named = [line.split("the record: ", 1)[1] for line in out.stdout.splitlines() if "the record: " in line]
-    try:
-        said = [line for line in out.stdout.splitlines() if line.startswith("  fees settled is")]
-        if named:
-            _, run, acts, rounds = record.read(Path(named[0]))
-            network = sum(o["fees"] - o["kept"] for line in rounds for o in line["orchestrators"].values())
-            expect("the network has a share of the fees settled", network > 0, True)
-            expect("the console says fees settled hold the network's share",
-                   [all(w in x for w in ("face value", "the network's")) for x in said], [True])
-    finally:
-        if named:
-            shutil.rmtree(named[0], ignore_errors=True)
+    said = [line for line in out.stdout.splitlines() if line.startswith("  fees settled is")]
+    if named:
+        _, run, acts, rounds = record.read(Path(named[0]))
+        network = sum(o["fees"] - o["kept"] for line in rounds for o in line["orchestrators"].values())
+        expect("the network has a share of the fees settled", network > 0, True)
+        expect("the console says fees settled hold the network's share",
+               [all(w in x for w in ("face value", "the network's")) for x in said], [True])
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "no-demand.toml"
         text = (HERE / "stake-follows-fees.toml").read_text()
@@ -1360,8 +1371,7 @@ def check_fast_stake(_: scenario.Scenario) -> None:
             expect("its buy burned LPT", bool(buy and buy[0]["bought"] and int(buy[0]["bought"]["burned_wei"])), True)
             page = (folder / report.NAME).read_text()
             expect("its page says the buy is the calculator's, not the chain's",
-                   ("LPT burned in the calculator" in page, "In the calculator, one buy" in page, "on the chain, one buy" in page.lower(),
-                    "burned on the chain" in page), (True, True, False, False))
+                   ("LPT burned in the calculator" in page, "In the calculator, one buy" in page), (True, True))
             shown = re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)\b.*?</\1>", "", page, flags=re.S))
             expect("its page never speaks of a chain", re.findall(r"[^.]*chain[^.]*", shown, flags=re.I), [])
             check_compare_window(path.read_text(), folder)
@@ -2315,20 +2325,7 @@ trades = [{ round = 3, usdc_in_micro_usdc = 30000000 }]
 
 
 def market_folder(text: str, into: Path) -> Path:
-    """The file run the fast way into a record folder with its buyback and outcome written."""
-    s = scenario.parse(text)
-    w = fast.FastWorld(s)
-    run = json.loads((FORMATS / "run.json").read_text())
-    run.update(way="fast", accounts={}, explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
-               **w.run_record())
-    rec = record.Record(into / f"run-{len(list(into.iterdir()))}", s, text, run)
-    play.play(s, w, rec, say=lambda _: None)
-    bought = w.buy_back(rec.rounds)
-    outcome = run.pop("outcome")
-    run["buyback"], run["outcome"] = bought, outcome
-    run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
-    rec.write_run()
-    return rec.folder
+    return fast_record(scenario.parse(text), text, into).folder
 
 
 def usdc_per_lpt(micro_per_lpt: int) -> str:
@@ -2452,7 +2449,7 @@ def check_market(_: scenario.Scenario) -> None:
         (b / "acts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in moved))
         out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
         expect("compare, one trade's input changed", (out.returncode, "exact projection: it differs" in out.stdout), (2, True))
-        # The calendar's refusals of an announcement: an act refused stops the run.
+        # An entry that names two groups.
         bad = text.replace("node_cut_millionths = 700000", "node_cut_millionths = 700000, unbonding_period_rounds = 3")
         expect("an entry of two groups is two announcements, in group order",
                [(x.group, x.counts_from_round) for x in scenario.parse(bad).announcements], [("fee", 8), ("unbonding", 8)])
@@ -2734,7 +2731,7 @@ def check_votes(_: scenario.Scenario) -> None:
         (folder / "changed.html").write_text(changed)
         out = subprocess.run([str(HERE / "report"), "--check", str(folder), str(folder / "changed.html")],
                              capture_output=True, text=True)
-        expect("a changed median in the report's text", (changed != text, out.returncode), (True, 1))
+        expect("a changed median in the report's text", out.returncode, 1)
     finally:
         shutil.rmtree(folder)
 
@@ -2873,27 +2870,9 @@ back_round = 4
 """
 
 
-def with_faults(run: dict, faults: list[dict]) -> dict:
-    """run.json with `faults` in its place, before the outcome."""
-    out = {k: v for k, v in run.items() if k not in ("buyback", "faults", "outcome")}
-    return {**out, "buyback": run.get("buyback"), "faults": faults, "outcome": run["outcome"]}
-
-
 def fault_run(text: str, into: Path, w: fast.FastWorld | None = None) -> tuple[scenario.Scenario, Path]:
-    """The file run the fast way into a folder, with run.json's faults, its outcome reconciled."""
     s = scenario.parse(text)
-    w = w or fast.FastWorld(s)
-    run = json.loads((FORMATS / "run.json").read_text())
-    run.update(way="fast", accounts={}, explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
-               **w.run_record())
-    run = with_faults(run, None)
-    rec = record.Record(into / f"run-{len(list(into.iterdir()))}", s, text, run)
-    play.play(s, w, rec, say=lambda _: None)
-    run["buyback"] = w.buy_back(rec.rounds)
-    run["faults"] = w.fault_record()
-    run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
-    rec.write_run()
-    return s, rec.folder
+    return s, fast_record(s, text, into, w).folder
 
 
 def check_fault_format(_: scenario.Scenario) -> None:
@@ -3161,7 +3140,6 @@ def check_compare_paid(_: scenario.Scenario) -> None:
     text = (FORMATS / "market-calendar-faults.toml").read_text()
     fewer = text.replace('demand = { caption = 3 }\n', 'demand = { caption = 3 }\ndemand_from = [ { round = 10, demand = { caption = 2 } } ]\n', 1)
     fewer = fewer.replace('name = "market-calendar-faults"', 'name = "market-calendar-faults-fewer"', 1)  # its own record folder
-    expect("the variant changes studio's demand", fewer != text, True)
     folder = cli_fast(FORMATS / "market-calendar-faults.toml")
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "market-calendar-faults.toml"

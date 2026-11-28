@@ -35,8 +35,8 @@ What it assumes, against a run on a chain: a job settles in the round it
 was sent; the jobs sent at once in a round all overlap, so an offer serves
 as many of them as its capacity and refuses the rest `no_capacity`, booking
 nothing, while jobs sent one after another never overlap; no latency, no
-gas. An act on stake other than a transfer, a claim or a withdrawal of
-parts is refused: the fast world has no ledger step for it yet.
+gas. Any other act on stake (bond, unbond, rebond, withdraw-unbonded,
+withdraw-fees) stops the run: the fast world has no ledger step for it.
 With [buyback] buys = "on_schedule", every round's market step is the
 calculator's buyback case (record.market_steps) at the fast way's times: the
 seed at 0 and the poke at 1 in the setup round, and each round's step at
@@ -607,8 +607,6 @@ class FastWorld:
         labels = []
         for who, mine in acts.items():
             for act in mine:
-                if act.act not in VALIDATOR_ACTS:
-                    raise FastWorldError(f"{act!r}: not an act of the validators case")
                 label = f"v{len(self.vsteps) + 1}"
                 step = {"step": label, "round": str(self.chain_round), "action": act.act.replace("-", "_"),
                         "node": act.args["node"]}
@@ -645,7 +643,7 @@ class FastWorld:
         out = {"pool_usdc_micro_usdc": b.pool_usdc_micro_usdc, "pool_lpt_wei": str(b.pool_lpt * scenario.LPT_WEI),
                "split_millionths": figures.buyback_split(), "held_before_micro_usdc": 0, "steps": [],
                "held_after_micro_usdc": 0}
-        case = lambda: record.after_drain_figures(self.s, record.buyback_steps(rounds, out, self.announced, self.first))  # noqa: E731
+        case = lambda: record.case_figures(self.s, record.buyback_steps(rounds, out, self.announced, self.first))  # noqa: E731
         out["held_before_micro_usdc"] = case()["held_micro_usdc"]
         out["steps"] = steps
         calc = case()

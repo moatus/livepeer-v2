@@ -34,12 +34,11 @@ QUIET_AFTER = 20  # a longer run prints every tenth of its rounds
 SCORES: list = [None, 0, {}]  # the record's round lines, how many there were, and the scores by node read from them
 
 
-def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
+def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> None:
     """The file's rounds, then the drain, in any world: in each round every
-    app decides from what it sees and the world does its acts. The last round played.
+    app decides from what it sees and the world does its acts.
     Every participant decides from the file without its owners."""
     s = scenario.unowned(s)
-    r = 0
     for r in range(1, s.rounds + 1):
         # A node entering in this round starts, registers, bonds its own stake
         # and makes its offers before any participant sees the round.
@@ -117,7 +116,6 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
             f" carried {line['carried_micro_usdc']:,}")
     market(s, world, rec, None)
     explored(world, rec, last=True)
-    return r
 
 
 def rounds_of(rec: record.Record) -> str:

@@ -500,8 +500,7 @@ def parse(text: str) -> Scenario:
         trades = path(raw["trades"], raw["name"], top["rounds"])
         valid(raw["name"])
         count = raw.get("count")
-        width = max(2, len(str(count or 0)))
-        for name in [raw["name"]] if count is None else [f"{raw['name']}-{i:0{width}d}" for i in range(1, count + 1)]:
+        for name in [raw["name"]] if count is None else numbered(raw["name"], count):
             traders.append(Trader(claim(name), raw["strategy"], trades))
     if traders and not (pool and pool.buys == "on_schedule"):
         raise ScenarioError(SCENARIO_UNREADABLE, traders[0].name, 'a trader needs [buyback] with buys = "on_schedule"')
@@ -843,18 +842,7 @@ def deployment(raw: dict) -> dict[str, int]:
     rulebook = rulebook_parameters()
     where = "[deployment]"
     for key, value in raw.items():
-        if key not in rulebook:
-            raise ScenarioError(UNKNOWN_FIELD, where, f"{key} is not a parameter of the shared examples")
-        if not isinstance(value, int) or isinstance(value, bool):
-            raise ScenarioError(SCENARIO_UNREADABLE, where, f"{key} is a whole number")
-        if key in NOT_TAKEN:
-            raise ScenarioError(UNKNOWN_NAME, where, f"the simulator does not change {key}")
-        if key not in ADJUSTABLE:
-            raise ScenarioError(NOT_ADJUSTABLE, where, f"{key} has no group of R-25: it is fixed at deployment")
-        _, least, most = ADJUSTABLE[key]
-        least = rulebook[key] if least is None else least
-        if not least <= value <= most:
-            raise ScenarioError(VALUE_OUT_OF_RANGE, where, f"{key} is {least} to {most}")
+        checked_value(where, key, value, rulebook, rulebook)
     values = {**rulebook, **raw}
     shares = [k for k, (group, _, _) in ADJUSTABLE.items() if group == "emission"]
     if sum(values[k] for k in shares) != MILLION:

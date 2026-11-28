@@ -7,8 +7,8 @@
 # apps sent a node, the share that succeeded (formats/README.md,
 # "Validators"). With two colluders of five, the median of each node's
 # votes is set by the others: fornax's falls under atlas' honest votes, and
-# every node that serves keeps 100%. scores-colluders-majority.toml is this
-# file with a third colluder.
+# every node that serves keeps 100%. Make borealis `colluding` to give the
+# colluders three of five seats, and the median.
 # [deployment] values, each listed in run.json as a stand-in:
 #   validator_set_size 5: every one of the five validators is seated.
 #   reward_delay_rounds 1: a round is claimable the round after, so every

@@ -1,51 +1,19 @@
 """The live world: a scenario on a fresh local testnet, through the real doors.
 
 It deploys the full local system as the demo does (deployments/full-local.json,
-demo/common.py), funds each app's budget as its Broker deposit, starts one
-unmodified orchestrator per node with its face, one signer per app, the node's discovery service given the run's list, the
-keeper, and the explorer with a labels file naming every account. Each
-delegator gets a key and its LPT and bonds to the node it starts on, with
-lp2-stake, before the file's round 1. A scenario's [deployment] is
-announced by the Parameters' authority at setup, and the run mines through
-the 7 rounds of notice before it starts; an [[announcements]] entry is
-announced in its round's chain round, and its notice is real. With
-[buyback] buys = "on_schedule", the pool is seeded and poked at setup and
-each round's market step (play.py) moves the chain's clock one TWAP
-interval, sends each trader's trades and calls buy(), and poke() when the
-buy was refused, from the run's own account. A fault of [[faults]] kills a
-node's process (SIGKILL, as the demo's restart does) at step 1 of its first
-down round, reads the tickets its redeemer database still held unredeemed,
-and starts it again with the same keys, ports, data directory and runner
-file at step 1 of its round back, each time until discovery has dropped or
-listed its offers again; or stops the keeper once its round has started and
-starts it again once the round has lasted 50 + late_blocks blocks. Each round, orchestrators and
-delegators act on stake through lp2-stake, as their own keys, and the
-round's view is read once for them all. Each app
-is Builder Core embedded, with no usage source and a selection policy that
-offers only the node its act names, and that reads the discovery service
-when the run asks it to: once setup's offers are listed, after a round's
-acts on offers, and when a node stops or starts. No app reads it on a
-timer, so a hundred apps in one process spend nothing on discovery while
-their jobs run. With via = "inference_gateway", an app is the unmodified
-inference gateway as its own process (gateway_app.py), each task's steps
-sent to it one at a time, each held to the node the task's route named.
-Rounds are the chain's: the keeper starts each one once its blocks have
-passed.
+demo/common.py) and starts one unmodified orchestrator per node, one signer per
+app, the discovery service, the keeper and the explorer. The round's steps are
+play.py's; each method below gives its step's detail.
 
-Every offer is a runner that registers with its node by heartbeat: the
-unchanged hello-world example, started by the simulator's launcher
-(hello.py) with the offer's capability as its app id, its price less one
-and its capacity. `withdraw-offer` stops that runner with SIGINT, which runs
-the example's own unregistration; `offer` starts one. Once a round's acts on
-offers are done, the run waits until the discovery service lists exactly
-the offers in force and every app's Builder Core has read them, so the
-next round's jobs see them and no job goes to an offer that has gone. A
-node that enters later is started in its round, before anyone sees it: it
-registers and bonds its own stake through lp2-stake, each app funds an
-earmark toward it, and its runners register. A reward cut and a fee share
-are lp2-stake's set-cut and set-fee-share, read back from the contracts.
-A round's entry, jobs and acts all happen in its chain round: work that
-runs into the next stops the run, so none is recorded under the wrong one.
+Each app is Builder Core embedded, with a selection policy that offers only the
+node its act names and that reads the discovery service only when the run asks
+it to, never on a timer; with via = "inference_gateway" it is the unmodified
+inference gateway as its own process (gateway_app.py). Every offer is a runner
+that registers with its node by heartbeat: the unchanged hello-world example,
+started by the simulator's launcher (hello.py). Rounds are the chain's: the
+keeper starts each one once its blocks have passed. A round's entry, jobs and
+acts all happen in its chain round: work that runs into the next stops the run,
+so none is recorded under the wrong one.
 
 This is the one module of the simulator that starts processes or reads the
 chain; the others take what it reads.
@@ -441,7 +409,6 @@ class LiveWorld:
             c.new_key(who)
             if who not in ("deployer", "Treasury", "Redeemer"):
                 self.keys[who] = c.keystore(who, pw)
-        self.node_bin, self.pw = node_bin, pw
         c.deploy_system(c.FULL)
         self.say(f"  local chain {c.RPC}; contracts deployed ({DEPLOYMENT})")
         counts_from = self.change_parameters(pw)
@@ -501,7 +468,9 @@ class LiveWorld:
         fault = [f"Test fault: {self.at_price[0]} advertises {self.at_price[1]} at exactly its price"] if self.at_price else []
         return {"first_chain_round": first, "accounts": accounts,
                 "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
-                                           "advertised_micro_usdc": {x.capability: self.advertised(o.name, x) for x in o.offers}}
+                                           "advertised_micro_usdc": {
+                                               x.capability: self.advertising(o.name, x.capability, x.price_micro_usdc)
+                                               for x in o.offers}}
                                   for o in s.orchestrators},
                 "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS) + record.stand_ins(s) + fault
                 + (list(gateway_app.STAND_INS) if self.gateways else []),
@@ -590,11 +559,8 @@ class LiveWorld:
             raise c.Failed(f"lp2-stake {argv[0]} as {who}: {(out + chr(10) + err)[-300:]}")
         c.receipt(out.splitlines()[-1].split("tx ")[-1].rstrip(")"))
 
-    def advertised(self, node: str, offer: scenario.Offer) -> int:
-        """What the node advertises for the offer: its price less one, or the price itself under the test fault."""
-        return self.advertising(node, offer.capability, offer.price_micro_usdc)
-
     def advertising(self, node: str, capability: str, price: int) -> int:
+        """What the node advertises for an offer: its price less one, or the price itself under the test fault."""
         return price if self.at_price == (node, capability) else price - 1
 
     def start_offer(self, node: str, capability: str, price: int, capacity: int) -> None:
@@ -1208,10 +1174,9 @@ class LiveWorld:
     def look_explorer(self) -> None:
         """One look, never a wait, for the explorer's figures of each ended
         round not yet read, oldest first, for explored() to give the record.
-        The explorer publishes every 15 seconds: waiting for it at a round's
-        start took that from the round's jobs and acts, and waiting for it
-        at all would hold up the redemptions sent again and the keeper's
-        restart that each look of a round's end makes (wait_round_end)."""
+        The explorer publishes every 15 seconds, and a round's end does not
+        wait for it: each look of a round's end also sends redemptions again
+        and restarts the keeper (wait_round_end)."""
         while self.explorer_due:
             r, ended = self.explorer_due[0]
             doc = self.explorer_doc(r, ended)
@@ -1653,7 +1618,7 @@ class LiveWorld:
             poked = c.send(c.KEY["deployer"], c.C["Buyback"], "poke()", gas=bb.GAS)
             poke = self.scheduled("poke", r, poked, bb.refusal_of(poked))
             self.bb["steps"].append(poke)
-        for step in [*(json.loads(json.dumps(line)) for line in lines), buy, *([poke] if poke else [])]:
+        for step in [*lines, buy, *([poke] if poke else [])]:
             if step["chain_round"] != here:
                 raise c.Failed(f"the market step of chain round {here} spilled into chain round {step['chain_round']}")
         usdc, lpt = bb.reserves()

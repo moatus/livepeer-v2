@@ -1099,13 +1099,6 @@ def buyback_steps(rounds: list[dict], buyback: dict, acts: list[dict] | tuple = 
     return steps
 
 
-def after_drain_figures(s: scenario.Scenario, steps: list[dict]) -> dict:
-    """The calculator's buyback case for buyback_steps, with the authority
-    named when the steps announce."""
-    announces = any(x["action"] == "announce" for x in steps)
-    return figures.buyback(steps, s.deployment, authority="G" if announces else None)
-
-
 def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict], acts: list[dict] | None = None
                     ) -> tuple[str, str] | None:
     """A run's buy against the file, the deployment and the calculator:
@@ -1134,10 +1127,9 @@ def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict], acts: l
     if b["split_millionths"] != figures.buyback_split():
         return CALCULATOR_DIFFERS, (f"run.json's buyback split is {b['split_millionths']}, the deployment's"
                                     f" {figures.buyback_split()}")
-    calc = after_drain_figures(s, buyback_steps(rounds, b, acts or (), run.get("first_chain_round") or 1))
+    calc = case_figures(s, buyback_steps(rounds, b, acts or (), run.get("first_chain_round") or 1))
     bought = {x["step"]: {k: str(x[k]) for k in BOUGHT} for x in calc["bought"]}
-    refused = {x["step"]: {"code": x["code"], **({"args": [str(a) for a in x["args"]]} if x.get("args") else {})}
-               for x in calc["refused"]}
+    refused = {x["step"]: refusal(x) for x in calc["refused"]}
     for i, x in enumerate(b["steps"], 1):
         label = f"{x['action']}-{i}"
         got = None if x["bought"] is None else {k: str(v) for k, v in x["bought"].items()}
@@ -1253,7 +1245,8 @@ def market_of(s: scenario.Scenario, case: list[dict], at: int) -> dict:
 
 
 def case_figures(s: scenario.Scenario, case: list[dict]) -> dict:
-    """The calculator's buyback case for these steps, with the pool after each."""
+    """The calculator's buyback case for these steps, with the authority
+    named when the steps announce, and the pool after each."""
     announces = any(x["action"] == "announce" for x in case)
     return figures.buyback(case, s.deployment, authority="G" if announces else None, observe_pool=True)
 
