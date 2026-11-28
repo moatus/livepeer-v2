@@ -1213,6 +1213,23 @@ def check_expired_claims(text: str) -> None:
     expect("claimable after the expired ones", (list(shown), w.unclaimed["atlas"]), (took, took))
 
 
+def check_run_folder(s: scenario.Scenario) -> None:
+    """Two runs of one file in the same second each get a folder of their
+    own: the second takes the name with -2, the third -3, and every record is kept."""
+    text = (FORMATS / "first-loop.toml").read_text()
+    run = json.loads((FORMATS / "run.json").read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        named = Path(tmp) / "runs" / "first-loop-20261128T000000Z"
+        try:
+            recs = [record.Record(named, s, text, {**run, "seed": n}) for n in range(3)]
+        except FileExistsError as error:
+            FAILURES.append(f"a second run of one file in the same second was refused its folder: {error}")
+            return
+        expect("each run's folder", [x.folder.name for x in recs],
+               [named.name, f"{named.name}-2", f"{named.name}-3"])
+        expect("each record kept", [json.loads((x.folder / "run.json").read_text())["seed"] for x in recs], [0, 1, 2])
+
+
 def check_fast(s: scenario.Scenario) -> None:
     """The fast way runs the file to RECONCILED: every job settles in its
     round, so nothing is carried and the fees are the bookings; it refuses
@@ -3084,7 +3101,7 @@ def main() -> int:
                        ("counted.toml reads", check_counted), ("the live port layout", check_ports), ("warnings", check_warnings), ("--reconcile again", check_reconcile_again),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
-                       ("the record's own sums", check_sums), ("the fast way", check_fast),
+                       ("the record's own sums", check_sums), ("a run's own folder", check_run_folder), ("the fast way", check_fast),
                        ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
                        ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims),
                        ("votes.jsonl recomputes", check_votes),

@@ -649,13 +649,29 @@ def differences(got, want, at: str = "") -> list[str]:
 
 # --- the folder -------------------------------------------------------------------
 
+def reserve(folder: Path) -> Path:
+    """The folder, made now and empty, for one run alone. When another run
+    already has the name (two runs of one file started in the same second),
+    the first free of <name>-2, <name>-3, ...: each is made by one mkdir,
+    which fails when it exists, so two runs never share a folder and
+    neither record is lost."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while True:
+        at = folder if n == 1 else folder.with_name(f"{folder.name}-{n}")
+        try:
+            at.mkdir()
+            return at
+        except FileExistsError:
+            n += 1
+
+
 class Record:
     """A run folder being written: the scenario as run, then each act and
     each round as it happens, and run.json, rewritten at each change."""
 
     def __init__(self, folder: Path, s: scenario.Scenario, text: str, run: dict):
-        self.folder, self.s, self.run = Path(folder), s, run
-        self.folder.mkdir(parents=True)
+        self.folder, self.s, self.run = reserve(Path(folder)), s, run
         (self.folder / "scenario.toml").write_text(text)
         (self.folder / "acts.jsonl").write_text("")
         (self.folder / "rounds.jsonl").write_text("")

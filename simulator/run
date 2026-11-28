@@ -11,7 +11,8 @@ a few minutes), starts the live world, and plays the file's rounds: in
 each, every app decides from what it sees and the world does its acts;
 then the drain, until every app's settled equals its booked on every node
 or two more rounds have ended. It leaves .cache/simulator/runs/<name>-<UTC
-time>/ (formats/README.md), whose run.json ends with the outcome, and
+time>/ (formats/README.md; <name>-<UTC time>-2/ and on when another run of
+the file started in the same second), whose run.json ends with the outcome, and
 report.html beside it, the page of what the run showed (report.py;
 simulator/report makes it again from a kept folder).
 --fast runs the same file and the same decisions with no chain, as a loop
@@ -122,6 +123,7 @@ def fast(path: Path, s: scenario.Scenario) -> int:
     run = frame(s, "fast", started, start["first_chain_round"], {"lp2_core": lp2_core()}, None,
                 start["stand_ins"], start["changed_parameters"])
     rec = record.Record(folder, s, path.read_text(), run)
+    folder = rec.folder  # another run of the file in the same second has the plain name: this one's has a suffix
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, fast")
     say(f"  the record: {folder}")
@@ -186,6 +188,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
         say(f"refused: {error}")
         return 1
     rec = record.Record(folder, s, path.read_text(), run)
+    folder = rec.folder  # another run of the file in the same second has the plain name: this one's has a suffix
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, live")
     say(f"  the record: {folder}")
