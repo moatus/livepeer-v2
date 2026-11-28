@@ -177,7 +177,8 @@ def live(path: Path, s: scenario.Scenario) -> int:
     started = time.gmtime()
     folder = RUNS / f"{s.name}-{time.strftime('%Y%m%dT%H%M%SZ', started)}"
     pins = {"lp2_core": lp2_core(), "node": world_module.c.MANIFEST["node"]["commit"],
-            **{part: commit for part, (_, commit) in upstream.PINS.items()}}
+            **{part: commit for part, (_, commit) in upstream.PINS.items()
+               if part not in upstream.GATEWAY_PARTS or s.gateway_apps}}
     run = frame(s, "live", started, None, pins, world_module.DEPLOYMENT.removesuffix(".json"), [], [])
     try:
         world = world_module.LiveWorld(s, say)

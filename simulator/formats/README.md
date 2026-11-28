@@ -15,6 +15,7 @@ never renamed.
 | `routes.toml` | A scenario file with both routes, one app on each, and an app whose demand steps up at round 3 and stops at round 5 |
 | `route-draws.jsonl` | Every route draw `routes.toml`'s `stake_weighted` app takes in round 2, with the point it gives among the nodes' stakes and the node chosen |
 | `at-once.toml` | A scenario file whose runner holds each job 3 s, two apps that send at once, and the routes `lowest_price_with_capacity` and `stay_with_last` |
+| `gateway-app.toml` | A scenario file with a gateway app, whose tasks are three chat calls each through the inference gateway, beside an embedded app, on two nodes at different prices: every key of "Gateway apps" |
 | `at-once-acts.jsonl` | `at-once.toml`'s jobs in rounds 1 and 2 as a run without a chain records them: atlas full, two of clipper's jobs refused `no_capacity` each round, booking 0 |
 | `wrong/<CODE>.toml`, `wrong/<CODE>-<what>.toml` | Files the reader refuses, each with the code its name begins with: at least one for each scenario code |
 | `wrong/record-booked-no-capacity.jsonl` | A job line the record's reader refuses: a job refused `no_capacity` that books its price |
@@ -112,6 +113,34 @@ for each node, not on whose; the comparison holds only where the runner's
 `hold_ms` makes the batch overlap live. Keep each app and node under about
 8 tickets a round: the unmodified node settles at most about 10 a payer
 and node a round and loses the rest.
+
+**Gateway apps.** An app's `via` is `builder_core` (the default: Builder
+Core embedded in the simulator) or `inference_gateway` (else
+`UNKNOWN_NAME`): the unmodified inference gateway, one process for the app.
+A gateway app gives `steps`, a whole number from 1 (required, else
+`SCENARIO_UNREADABLE`; on an embedded app `UNKNOWN_FIELD`). Its demand
+counts tasks: its route names one node for each task, as for a job, with
+the same draws, and the task is `steps` jobs to that node, one after
+another, each a chat call carrying the conversation so far. Each step is an
+ordinary job line, and books as one. A step that does not succeed ends its
+task: its later steps are not sent and leave no line. A gateway app
+- sends one call at a time: `send` is `one_after_another` (else
+  `SCENARIO_UNREADABLE`);
+- calls one capability, named in its demand, whose runner is `tiny-model`,
+  the demos' model (else `SCENARIO_UNREADABLE`); an embedded app never
+  demands a `tiny-model` capability (else `SCENARIO_UNREADABLE`);
+- is served only at one ticket face: every offer and `may_offer` of its
+  capability is priced at one face of its node (else `PRICE_NOT_ON_FACE`,
+  naming the node), and no node offering it has `fail_millionths` (else
+  `SCENARIO_UNREADABLE`). So each call settles one near-certain ticket, and
+  the gateway's record of what the network charged pairs each node's
+  settlements, in chain order, with its calls there.
+Live, a step the gateway ran no Builder Core job for books 0 with the code
+`gateway_refused`, and one Builder Core ran but the gateway did not answer
+with success books as Builder Core's job did, with the code
+`gateway_failed`; a live run of a gateway app with `[[faults]]` is not
+built and is refused `SCENARIO_UNREADABLE`. The gateway's own retail price
+is not recorded.
 
 **Routes.** An app's `route` names how it chooses the node for each job,
 from the offers and stakes it sees at the round's start. It is one of:

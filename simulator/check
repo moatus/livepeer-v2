@@ -341,6 +341,52 @@ def check_routes(_: scenario.Scenario) -> None:
             code=scenario.UNKNOWN_NAME)
 
 
+def check_gateway_app(_: scenario.Scenario) -> None:
+    """gateway-app.toml: a gateway app's task is its steps, each to the node
+    its route named for the task, the fast way; a step that does not succeed
+    ends its task; and the reader's refusals of a gateway app's terms."""
+    path = FORMATS / "gateway-app.toml"
+    s = scenario.read(path)
+    app = next(a for a in s.apps if a.via == scenario.GATEWAY)
+    folder = cli_fast(path)
+    if folder is None:
+        return
+    lines = [json.loads(x) for x in (folder / "acts.jsonl").read_text().splitlines()]
+    for r in range(1, s.rounds + 1):
+        mine = [x for x in lines if x["round"] == r and x["who"] == app.name]
+        tasks = s.jobs(app, "chat", r)
+        expect(f"{app.name}'s jobs in round {r}: its steps for each task", len(mine), tasks * app.steps)
+        expect(f"{app.name}'s steps of each task in round {r} to one node",
+               all(len({x["to"] for x in mine[i:i + app.steps]}) == 1 for i in range(0, len(mine), app.steps)), True)
+    expect("both nodes take tasks", {x["to"] for x in lines if x["who"] == app.name}, {"atlas", "borealis"})
+    text = path.read_text()
+    unoffered = text.replace('name = "gateway-app"', 'name = "gateway-app-unoffered"')
+    unoffered = re.sub(r'^  \{ capability = "chat",.*\n', "", unoffered, flags=re.M)  # no node offers chat
+    with tempfile.TemporaryDirectory() as tmp:
+        bare = Path(tmp) / "unoffered.toml"
+        bare.write_text(unoffered)
+        folder = cli_fast(bare)
+        if folder is not None:
+            mine = [json.loads(x) for x in (folder / "acts.jsonl").read_text().splitlines()]
+            mine = [x for x in mine if x["who"] == app.name]
+            expect("a task whose first step is refused sends no other step",
+                   [(x["round"], x["code"]) for x in mine],
+                   [(r, "no_offering") for r in range(1, s.rounds + 1) for _ in range(s.jobs(app, "chat", r))])
+    gateway = 'via = "inference_gateway"'
+    refused(("steps on an embedded app", text.replace('demand = { caption = 2 }', 'demand = { caption = 2 }\nsteps = 2')),
+            code=scenario.UNKNOWN_FIELD)
+    refused(("an unknown way to the network", text.replace(gateway, 'via = "batteries"')), code=scenario.UNKNOWN_NAME)
+    refused(("steps 0", text.replace("steps = 3", "steps = 0")),
+            ("a gateway app without steps", text.replace("steps = 3", "")),
+            ("a gateway app that sends at once", text.replace(gateway, gateway + '\nsend = "at_once"')),
+            ("a gateway app calling a hello-world capability", text.replace("demand = { chat = 2 }", "demand = { caption = 2 }")),
+            ("a gateway app calling two capabilities", text.replace("demand = { chat = 2 }", "demand = { chat = 2, caption = 1 }")),
+            ("an embedded app calling the tiny model", text.replace("demand = { caption = 2 }", "demand = { chat = 2 }")),
+            ("a node that fails jobs serving a gateway app",
+             text.replace("self_stake_lpt = 3000", "self_stake_lpt = 3000\nfail_millionths = 100000")),
+            code=scenario.SCENARIO_UNREADABLE)
+
+
 def check_at_once(_: scenario.Scenario) -> None:
     """formats/at-once.toml: jobs sent at once, a runner that holds a job, the
     two routes that read capacity and the last choice, and what a refused
@@ -2843,6 +2889,7 @@ def main() -> int:
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
                        ("routes and demand steps", check_routes), ("decide", check_decide),
                        ("jobs at once, and what a refused job books", check_at_once),
+                       ("a gateway app's tasks and terms", check_gateway_app),
                        ("the launcher holds a job", check_hold),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
                        ("counted.toml reads", check_counted), ("the live port layout", check_ports), ("warnings", check_warnings), ("--reconcile again", check_reconcile_again),

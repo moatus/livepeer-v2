@@ -61,8 +61,12 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> int:
         for app in s.apps:
             if app.send == scenario.AT_ONCE:
                 continue
+            ended = False  # a gateway app's step that did not succeed ends its task: the later steps are not sent
             for act in jobs_of(app, world, rec, s, r):
+                if act.step > 1 and ended:
+                    continue
                 done = world.apply(act)
+                ended = done["outcome"] != "succeeded"
                 rec.act(record.job_line(r, act, done["outcome"], done["code"], done["booked_micro_usdc"]))
         # The validators first: each opts in once its node's own bond counts,
         # and votes while a member, so every claim of the round reads the round's votes.

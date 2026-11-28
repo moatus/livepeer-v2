@@ -23,8 +23,10 @@ delegators act on stake through lp2-stake, as their own keys, and the
 round's view is read once for them all. Each app
 is Builder Core embedded, with no usage source and a selection policy that
 offers only the node its act names, and that polls the discovery service
-every second. Rounds are the chain's: the keeper starts each one once its
-blocks have passed.
+every second; or, with via = "inference_gateway", the unmodified inference
+gateway as its own process (gateway_app.py), each task's steps sent to it
+one at a time, each held to the node the task's route named. Rounds are the
+chain's: the keeper starts each one once its blocks have passed.
 
 Every offer is a runner that registers with its node by heartbeat: the
 unchanged hello-world example, started by the simulator's launcher
@@ -58,6 +60,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import gateway_app
 import record
 import scenario
 import upstream
@@ -74,7 +77,9 @@ c.RUN = upstream.CACHE / "live"
 c.RPC_FILE = c.RUN / "rpc-url"
 
 # Each runner a scenario's capability may name: the example app and the path a job calls.
-RUNNERS = {"hello-world": ("hello-world/runner.py", "/hello")}
+RUNNERS = {"hello-world": ("hello-world/runner.py", "/hello"),
+           # The demos' model server, reached by a gateway app's calls only (gateway_app.py).
+           scenario.GATEWAY_RUNNER: (None, "/v1/chat/completions")}
 # Accounts the run makes for itself; a participant may not take their names.
 RESERVED = {"deployer", "Treasury", "Keeper", "Redeemer", "G", "Upgrader", "Pauser", "Claims", "StakeLedger"}
 OFFERS_WAIT = 60   # seconds: the most a runner's registration or leaving should take to reach every app
@@ -88,6 +93,7 @@ SETUP_AT_ONCE = 32  # accounts whose setup is sent at once, and the deployer's s
 ACTING = 16        # participants whose acts on stake are sent at once
 REWARD_CUT_SET = "RewardCutSet(address,uint256,uint256)"
 FEE_SHARE_SET = "FeeShareSet(address,uint256,uint256)"
+FEE_SETTLED = "FeeSettled(uint256,address,address,bytes32,uint256,uint256,uint256,address)"
 REDEEM = "redeemWinningTicket((address,address,uint256,uint256,uint256,bytes32,bytes),bytes,uint256)"
 CLAIMED = "Claimed(address,uint256,address,uint256,uint256,uint256,uint256)"
 PARTS_WITHDRAWN = "PartsWithdrawn(address,address,uint256[],uint256)"
@@ -194,7 +200,9 @@ def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
     app (its signer and metrics), then discovery and one runner for each offer
     a node may make, its offers' and may_offer's. The
     whole layout must lie below PORT_LIMIT, under the ephemeral range, or the
-    run is refused before anything starts."""
+    run is refused before anything starts. With gateway apps, last, one port
+    for each one's gateway and one where nothing listens, which they are given
+    as Batteries' address."""
     ports, at = {}, base + FIRST_PORT
     for o in s.orchestrators:
         ports[f"orch-{o.name}"], ports[f"orch-{o.name}/metrics"] = at, at + 1  # no name holds a /
@@ -208,6 +216,12 @@ def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
         for x in o.offers + o.may_offer:
             ports[f"offer-{o.name}-{x.capability}"] = at
             at += 1
+    for a in s.gateway_apps:
+        ports[f"gateway-{a.name}"] = at
+        at += 1
+    if s.gateway_apps:
+        ports["gateway-no-batteries"] = at
+        at += 1
     last = at - 1
     if last >= PORT_LIMIT:
         raise c.NotRun(f"the file needs {last + 1 - base} ports from LP2_DEMO_PORT_BASE {base}, to {last}: a port at"
@@ -340,6 +354,7 @@ async def on_node(url: str, run):
 
 class LiveWorld:
     keeper_due: tuple[int, int] | None = None  # a stopped keeper: (its fault's index, the block it starts at)
+    gateways: dict = {}  # each gateway app's gateway (gateway_app.GatewayApp), once started
 
     def __init__(self, s: scenario.Scenario, say=print):
         self.s, self.say = s, say
@@ -349,6 +364,10 @@ class LiveWorld:
         for capability, runner in s.capabilities.items():
             if runner not in RUNNERS:
                 raise scenario.ScenarioError(scenario.UNKNOWN_NAME, capability, f"no runner is named {runner}")
+        if s.gateway_apps and s.faults:
+            raise scenario.ScenarioError(scenario.SCENARIO_UNREADABLE, s.gateway_apps[0].name,
+                                         "a live run of a gateway app with [[faults]] is not built")
+        self.gateways = {}
         self.at_price = test_fault(s)
         self.loop = asyncio.new_event_loop()
         self.stack = contextlib.AsyncExitStack()
@@ -384,12 +403,18 @@ class LiveWorld:
         s = self.s
         self.ports()
         c.open_log()
-        c.preflight(["chain", "explorer", "sim-discovery", "sim-discovery-metrics",
-                     *[k for k in c.PORT if k.startswith(("orch-", "signer-", "offer-"))]], docker=False)
+        gateways = bool(s.gateway_apps)
+        c.preflight(["chain", "explorer", "sim-discovery", "sim-discovery-metrics", *(["model"] if gateways else []),
+                     *[k for k in c.PORT if k.startswith(("orch-", "signer-", "offer-", "gateway-"))]], docker=gateways)
         node_bin = self.node_bin = c.fetch_node()
         c.build_ours()
         self.runner_source = upstream.source("runner_examples")
         discovery = upstream.discovery()
+        if gateways:
+            self.gateway_python = upstream.gateway_environment()
+            c.start_model(c.fetch_model())
+            self.say(f"  the tiny model's server on port {c.PORT['model']}; the inference gateway at"
+                     f" {upstream.PINS['inference_gateway'][1][:12]}")
         c.start_chain()
         pw = self.pw = c.RUN / "pw"
         pw.write_text(os.urandom(16).hex())
@@ -444,6 +469,7 @@ class LiveWorld:
                              "--index-dir", str(c.RUN / "explorer-index"), "--listen", f"127.0.0.1:{c.PORT['explorer']}",
                              "--labels", str(labels), "--requests-per-second", "500"])
         self.loop.run_until_complete(self.open_engines())
+        self.start_gateways()
         self.seen()
         self.keeper = [str(c.RUN / "bin" / "lp2-keeper"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys["Keeper"]),
                        "--keystore-password-file", str(pw), "--controller-address", c.C["Controller"],
@@ -464,7 +490,8 @@ class LiveWorld:
                 "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
                                            "advertised_micro_usdc": {x.capability: self.advertised(o.name, x) for x in o.offers}}
                                   for o in s.orchestrators},
-                "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS) + record.stand_ins(s) + fault,
+                "stand_ins": [x["stand_in"] for x in c.MANIFEST["stand_ins"]] + list(STAND_INS) + record.stand_ins(s) + fault
+                + (list(gateway_app.STAND_INS) if self.gateways else []),
                 "changed_parameters": (record.changed_parameters(s, counts_from) if counts_from else [])
                 + record.calendar_parameters(s, first),
                 "node": c.MANIFEST["node"]["commit"]}
@@ -559,7 +586,15 @@ class LiveWorld:
 
     def start_offer(self, node: str, capability: str, price: int, capacity: int) -> None:
         """An offer: the launcher's runner for it, registering with the node by
-        heartbeat at the price less one and the capacity."""
+        heartbeat at the price less one and the capacity; for the tiny-model
+        runner, the model server's registration (gateway_app.offer)."""
+        if self.s.capabilities[capability] == scenario.GATEWAY_RUNNER:
+            c.start(f"offer-{node}-{capability}", [
+                sys.executable, str(upstream.HERE / "gateway_app.py"), "offer", self.url(node), str(self.secret),
+                capability, usd(self.advertising(node, capability, price)), str(capacity),
+                f"http://127.0.0.1:{c.PORT['model']}", c.MANIFEST["model"]["sha256"]])
+            self.offers[node][capability] = (price, capacity)
+            return
         c.start(f"offer-{node}-{capability}", [
             sys.executable, str(upstream.HERE / "hello.py"),
             str(self.runner_source / RUNNERS[self.s.capabilities[capability]][0]), str(c.PORT[f"offer-{node}-{capability}"]),
@@ -609,12 +644,20 @@ class LiveWorld:
         wait("the discovery service to list the offers in force", lambda: self.listed() == want, OFFERS_WAIT, every=0.25)
         urls = {self.url(o.name): o.name for o in self.s.orchestrators}
 
+        def gateways_see() -> bool:
+            """Each gateway's Builder Core sees exactly the offers in force of its app's capability."""
+            for g in self.gateways.values():
+                got = g.offers()
+                if got is None or {(urls.get(u), cap, p) for u, cap, p in got} != {x for x in want if x[1] == g.capability}:
+                    return False
+            return True
+
         async def polled():
             end = time.monotonic() + OFFERS_WAIT
             while time.monotonic() < end:
                 if all({(urls.get(r.orchestrator_url), r.app, int(r.price_info.price) if r.price_info and r.price_info.price
                          is not None else None) for r in engine.discovery.snapshot.runners} == want
-                       for engine, _, _ in self.engines.values()):
+                       for engine, _, _ in self.engines.values()) and gateways_see():
                     return
                 await asyncio.sleep(0.25)
             raise c.Failed(f"an app's Builder Core did not see the offers in force, {sorted(want)}, within {OFFERS_WAIT} s")
@@ -700,6 +743,8 @@ class LiveWorld:
         from livepeer_builder.runtime.assembly import EngineSupply
         # One at a time: two engines created at once in one process failed on their schema.
         for a in self.s.apps:
+            if a.via == scenario.GATEWAY:
+                continue
             policy = OnlyNode()
             settings = EngineSettings(
                 database_url=f"sqlite+aiosqlite:///{c.RUN / f'builder-{a.name}.db'}",
@@ -710,6 +755,57 @@ class LiveWorld:
                 await BuilderEngine.create(settings, supply=EngineSupply(selection=policy, usage_source=None)))
             actor = ActorContext(actor_id=a.name, permissions=frozenset({"discover", "jobs.run", "jobs.read", "costs.read"}))
             self.engines[a.name] = (engine, actor, policy)
+
+    def start_gateways(self) -> None:
+        """Each gateway app's gateway, with its own signer, the run's discovery
+        service and the closed port as Batteries' address, until it is ready."""
+        chain = {"rpc": c.RPC, "broker": c.C["Broker"], "fee_topic": c.topic(FEE_SETTLED),
+                 "nodes": {self.url(o.name): c.ADDR[o.name] for o in self.s.orchestrators}}
+        for a in self.s.gateway_apps:
+            g = gateway_app.GatewayApp(a.name, a.calls, c.PORT[f"gateway-{a.name}"], self.gateway_python, c.RUN)
+            env = g.environment(f"http://127.0.0.1:{c.PORT[f'signer-{a.name}']}", self.discovery_url,
+                                c.PORT["gateway-no-batteries"], {**chain, "payer": c.ADDR[a.name]})
+            began = time.monotonic()
+            try:
+                g.start(c.PROCS, env)
+            except RuntimeError as error:
+                raise c.Failed(str(error)) from None
+            self.gateways[a.name] = g
+            self.say(f"  {a.name}'s inference gateway ready on port {g.port} in {time.monotonic() - began:.1f} s")
+
+    def step(self, act: Job) -> dict:
+        """One step of a gateway app's task through its gateway, held to the
+        node the task's route named. It books as an embedded app's job does
+        (outcome_of), from the Builder Core job the gateway ran; a call the
+        gateway ran no job for books 0, `gateway_refused`. A job Builder Core
+        ran at another node than the one named stops the run."""
+        import types
+        url = self.url(act.to)
+        began = time.monotonic()
+        try:
+            status, job = self.gateways[act.who].call(act.step, url, ROUND_WAIT)
+        except RuntimeError as error:
+            raise c.Failed(str(error)) from None
+        if job is None:
+            self.say(f"    {act.who} step {act.step} to {act.to}: the gateway answered {status} and ran no job")
+            return {"outcome": "refused", "code": "gateway_refused", "booked_micro_usdc": 0}
+        ran = {a["orchestrator_url"] for a in job["attempts"] if a["orchestrator_url"]}
+        if ran - {url}:
+            raise c.Failed(f"{act.who}'s step {act.step} was held to {act.to} ({url}) and the gateway's Builder Core ran"
+                           f" it at {sorted(ran)}")
+
+        def ns(value):
+            if isinstance(value, dict):
+                return types.SimpleNamespace(**{k: ns(v) for k, v in value.items()})
+            return [ns(v) for v in value] if isinstance(value, list) else value
+        done = outcome_of(ns(job), act.price_micro_usdc)
+        if status != 200 and done["outcome"] == "succeeded":
+            done = {**done, "outcome": "refused", "code": "gateway_failed",
+                    "evidence": f"the gateway answered {status} to a job Builder Core ran"}
+        self.say(f"    {act.who} step {act.step} to {act.to}: HTTP {status} in {time.monotonic() - began:.1f} s,"
+                 f" Builder Core ran it at {act.to}, {done['outcome']}" + (f" {done['code']}: {done['evidence']}"
+                                                                          if done["code"] else ""))
+        return done
 
     # --- the world --------------------------------------------------------------
 
@@ -738,7 +834,7 @@ class LiveWorld:
         if self.public is None or self.public[0] != self.chain_round:
             self.public = (self.chain_round, self.read_public())
         nodes = self.public[1]
-        if name in self.engines:
+        if name in self.engines or any(a.name == name for a in self.s.gateway_apps):
             me = {"deposit_micro_usdc": c.call(c.C["Broker"], "getSenderInfo(address)", c.ADDR[name])}
         elif name in self.votes:
             me = {"member": name in self.members(self.chain_round), "votes": dict(self.votes[name])}
@@ -809,7 +905,7 @@ class LiveWorld:
         self.in_round(f"{act.who}'s {act.capability} job")
         self.node_jobs[act.to] = self.node_jobs.get(act.to, 0) + 1
         fail = fails(self.s, act.to, self.chain_round - self.first + 1, self.node_jobs[act.to])
-        done = self.loop.run_until_complete(self.job(act, fail))
+        done = self.step(act) if act.who in self.gateways else self.loop.run_until_complete(self.job(act, fail))
         self.tally.job(act.to, done["outcome"] == "succeeded")
         return done
 
@@ -1497,6 +1593,8 @@ class LiveWorld:
                 for n in self.names():
                     if row.get("address", "").lower() == c.ADDR[n].lower():
                         names[n] = row.get("label")
+        for g in self.gateways.values():
+            self.say("  " + g.wholesale())
         return {"block": network.get("block") or 0, "chain_block": target, "names": names}
 
     def close(self) -> None:

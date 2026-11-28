@@ -62,11 +62,14 @@ class View:
 @dataclass(frozen=True)
 class Job:
     """An app's act: one job of a capability, sent to the node its route
-    named (None when no node offers it) at the price the route saw."""
+    named (None when no node offers it) at the price the route saw. A
+    gateway app's job is one step of a task, numbered from 1; any other
+    app's is step 0."""
     who: str
     capability: str
     to: str | None
     price_micro_usdc: int
+    step: int = 0
 
 
 # A holder's or a node's act on stake and rewards, as lp2-stake spells it,

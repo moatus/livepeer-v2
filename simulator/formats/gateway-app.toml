@@ -1,0 +1,42 @@
+# A gateway app beside an embedded one: each of assistant's tasks is three
+# chat calls through the inference gateway, each carrying the answers before
+# it, all three to the node its route named for the task.
+name = "gateway-app"
+seed = 11
+rounds = 3
+
+[capabilities]
+chat    = { runner = "tiny-model" }       # the demos' model, reached through the gateway
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+# A chat capacity of 4, though calls go one at a time: a call's session may
+# still hold its slot for a moment after the call has been answered.
+offers = [                                # face 500000: each chat call settles one ticket
+  { capability = "chat",    price_micro_usdc = 500000, capacity = 4, cost_micro_usdc = 100000 },
+  { capability = "caption", price_micro_usdc = 500000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 3000
+offers = [                                # face 1000000, so its chat is the dearer
+  { capability = "chat",    price_micro_usdc = 1000000, capacity = 4, cost_micro_usdc = 100000 },
+  { capability = "caption", price_micro_usdc = 1000000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[apps]]
+name = "assistant"
+via = "inference_gateway"                 # through the gateway, one call at a time
+steps = 3                                 # calls a task
+budget_micro_usdc = 30000000
+route = "stake_weighted"                  # each task to a node in proportion to its stake
+demand = { chat = 2 }                     # tasks a round
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }

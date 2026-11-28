@@ -366,7 +366,7 @@ def figures_of(folder: Path) -> dict:
            "buyback": None, "market": None, "changes": [], "faults": [], "delegators": None, "delegators_why": None,
            "delegators_usdc": None, "mint_differs": [], "stand_ins": run.get("stand_ins", []),
            "warnings": run.get("warnings", []), "offers": None,
-           "validators": None, "owners": None}
+           "validators": None, "owners": None, "apps": []}
     if s is not None and refused is None:
         out["reconciled_again"] = record.reconcile(s, run, acts, rounds)
     if not rounds:
@@ -450,8 +450,28 @@ def figures_of(folder: Path) -> dict:
         every, why = accounts(s, acts, rounds) if not out["mint_differs"] else (None, out["delegators_why"])
         out["owners"] = {"owners": owners_of(s, every) if every else None, "why": why, "accounts": every}
     out["offers"] = offers_by_round(s, acts, rounds)
+    out["apps"] = apps_of(s, acts, rounds)
     if s is not None and refused is None and "members" in rounds[0]:
         out["validators"] = validators(s, acts, rounds, per)
+    return out
+
+
+def apps_of(s, acts: list[dict], rounds: list[dict]) -> list[dict]:
+    """Each app: how its jobs reach the network, its route, its jobs sent and
+    succeeded (a gateway app's in steps, with its tasks), what it booked and
+    what it settled at each node."""
+    out = []
+    for a in s.apps if s is not None else ():
+        jobs = [x for x in acts if x["act"] == "job" and x["who"] == a.name]
+        settled: dict[str, int] = {}
+        for line in rounds:
+            for n, v in line["apps"].get(a.name, {}).get("settled", {}).items():
+                settled[n] = settled.get(n, 0) + v
+        tasks = sum(s.jobs(a, c, r) for r in range(1, s.rounds + 1) for c in a.demand_at(r)) \
+            if a.via == scenario.GATEWAY else None
+        out.append({"name": a.name, "via": a.via, "steps": a.steps if tasks is not None else None, "tasks": tasks,
+                    "route": a.route, "jobs": len(jobs), "succeeded": sum(1 for x in jobs if x["outcome"] == "succeeded"),
+                    "booked": sum(x["booked_micro_usdc"] for x in jobs), "settled": dict(sorted(settled.items()))})
     return out
 
 
@@ -1548,6 +1568,16 @@ def render(f: dict) -> str:
                      lpt(x["minted_wei"]), own])
     body.append(table(["node", "fees USDC", "kept USDC", "assumed cost USDC", "profit USDC", "eligible LPT",
                        "minted LPT", "operator's own LPT"], rows))
+    if f["apps"]:
+        body.append("<h2>Apps</h2>")
+        body.append('<p class="note">How each app reaches the network: Builder Core embedded, or the inference gateway,'
+                    " each task its calls in turn, each carrying the answers before it, all to the node its route named"
+                    " for the task. A gateway app's jobs are its calls; a call that did not succeed ended its task.</p>")
+        body.append(table(["app", "through", "route", "jobs", "succeeded", "booked USDC", "settled USDC, by node"],
+                          [[x["name"], "Builder Core embedded" if x["tasks"] is None else
+                            f"the inference gateway: {x['tasks']} task(s) of {x['steps']} call(s)", x["route"], x["jobs"],
+                            x["succeeded"], usdc(x["booked"]), "; ".join(f"{n} {usdc(v)}" for n, v in x["settled"].items())]
+                           for x in f["apps"]]))
     if f["offers"]:
         body.append("<h2>Offers, switches and jobs not served</h2>")
         body.append('<p class="note">Each node\'s offers in force at the round\'s end, capability and price in USDC a job'

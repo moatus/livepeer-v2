@@ -29,6 +29,10 @@ MILLION = 10**6
 MAX_FACES = 100  # a price is 1 to 100 whole faces of its node
 ONE_AFTER_ANOTHER, AT_ONCE = "one_after_another", "at_once"  # an app's `send`
 STAY = "stay_with_last"  # the route whose option, first_route, names another route
+# An app's `via`: Builder Core embedded (the default), or the inference gateway,
+# whose task is `steps` calls one after another, each carrying the last answer.
+EMBEDDED, GATEWAY = "builder_core", "inference_gateway"
+GATEWAY_RUNNER = "tiny-model"  # the one runner a gateway app's calls reach: the demos' tiny model
 DEPLOYMENT = "full-local.json"  # the deployment a live run pins, in deployments/: its signers' price limit binds every offer
 # Each strategy's options: keys of its entry that no other strategy takes, each required.
 OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",),
@@ -120,6 +124,13 @@ class App:
     send: str = ONE_AFTER_ANOTHER  # how a round's jobs go: one after another, or all at once
     first_route: str | None = None  # stay_with_last: the route of a job with no last choice to stay with
     owner: str | None = None  # the actor whose accounts it is among, for the report only; in no view
+    via: str = EMBEDDED  # how its jobs reach the network
+    steps: int = 1  # a gateway app's calls a task; its demand counts tasks
+
+    @property
+    def calls(self) -> str:
+        """A gateway app's one capability (scenario.gateway_app)."""
+        return next(c for d in (self.demand, *(x for _, x in self.demand_from)) for c in d)
 
     def demand_at(self, round_: int) -> dict[str, int]:
         """The base demand in force in the file's round: `demand`, or the
@@ -234,6 +245,10 @@ class Scenario:
     announcements: tuple[Announcement, ...] = ()  # in the order they are sent
     faults: tuple[Fault, ...] = ()  # in the file's order
 
+    @property
+    def gateway_apps(self) -> tuple[App, ...]:
+        return tuple(a for a in self.apps if a.via == GATEWAY)
+
     def down(self, node: str, round_: int) -> bool:
         """The node is stopped by a fault in the file's round."""
         return any(f.node == node and f.down(round_) for f in self.faults)
@@ -293,7 +308,7 @@ ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face
                 "flip_rounds": int, "reward_cut_millionths": int, "fee_kept_millionths": int, "owner": str}
 OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micro_usdc": int}
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
-       "demand_from": list, "send": str, "first_route": str, "owner": str}
+       "demand_from": list, "send": str, "first_route": str, "owner": str, "via": str, "steps": int}
 # The keys a counted entry may give as a list, one item per member: the
 # orchestrator's own and each offer's. Every other key is one value for all members.
 LISTED = ("self_stake_lpt", "ticket_face_micro_usdc")
@@ -324,11 +339,11 @@ OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from",
             "fee_rounds", "hold_ms", "send", "first_route", "buys", "may_offer", "enter_round",
             "switch_cost_micro_usdc", "patience_rounds", "step_millionths", "unpaid_rounds", "least_fees_micro_usdc",
             "validator", "late_rounds", "validator_group", "fail_millionths", "yield_rounds", "flip_rounds", "owner",
-            "reward_cut_millionths", "fee_kept_millionths"}
+            "reward_cut_millionths", "fee_kept_millionths", "via", "steps"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
 POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds", "pool_usdc_micro_usdc", "pool_lpt",
             "usdc_in_micro_usdc", "lpt_in", "add_usdc_micro_usdc", "add_lpt", "enter_round", "patience_rounds",
-            "step_millionths", "unpaid_rounds", "late_rounds", "yield_rounds", "flip_rounds"}
+            "step_millionths", "unpaid_rounds", "late_rounds", "yield_rounds", "flip_rounds", "steps"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -438,8 +453,17 @@ def parse(text: str) -> Scenario:
                                     f" {top['rounds']}; round {step['round']} does not")
             demand(step["demand"], capabilities, name, f"demand_from round {step['round']}")
             steps.append((step["round"], dict(step["demand"])))
+        via = raw.get("via", EMBEDDED)
+        known(via, (EMBEDDED, GATEWAY), name, "way to the network")
+        if via == GATEWAY:
+            gateway_app(raw, name, [raw["demand"], *(d for _, d in steps)], capabilities, orchestrators)
+        elif "steps" in raw:
+            raise ScenarioError(UNKNOWN_FIELD, name, f"steps is an option of via = \"{GATEWAY}\"")
+        elif any(capabilities[c] == GATEWAY_RUNNER for d in [raw["demand"], *(d for _, d in steps)] for c in d):
+            raise ScenarioError(SCENARIO_UNREADABLE, name, f"the {GATEWAY_RUNNER} runner is reached through the"
+                                f" inference gateway: an app demanding it has via = \"{GATEWAY}\"")
         apps.append(App(name, raw["budget_micro_usdc"], raw["route"], dict(raw["demand"]), vary, tuple(steps), send,
-                        raw.get("first_route"), owner(raw, name)))
+                        raw.get("first_route"), owner(raw, name), via, raw.get("steps", 1)))
 
     nodes = [o.name for o in orchestrators]
     if apps and not any(o.enter_round == 1 for o in orchestrators):
@@ -485,6 +509,34 @@ def parse(text: str) -> Scenario:
                     tuple(orchestrators), tuple(apps), tuple(delegators), changed, pool, hold_ms, tuple(traders),
                     calendar(table_list(top, "announcements"), changed, top["rounds"]),
                     faults(table_list(top, "faults"), {o.name: o.enter_round for o in orchestrators}, top["rounds"]))
+
+
+def gateway_app(raw: dict, name: str, demands: list[dict], capabilities: dict, orchestrators: list) -> None:
+    """A gateway app's own terms: its steps, one call at a time, and only
+    capabilities of the gateway's runner, each offered at one ticket face by
+    nodes that never fail a job. Its settlements are paired with its calls by
+    their order, which holds only while each call is one near-certain ticket
+    and the next call waits for it (formats/README.md, "Gateway apps")."""
+    if "steps" not in raw:
+        raise ScenarioError(SCENARIO_UNREADABLE, name, f"via = \"{GATEWAY}\" needs steps")
+    if raw.get("send", ONE_AFTER_ANOTHER) != ONE_AFTER_ANOTHER:
+        raise ScenarioError(SCENARIO_UNREADABLE, name, "a gateway app sends one call at a time: send is"
+                            f" {ONE_AFTER_ANOTHER}")
+    called = {c for d in demands for c in d}
+    if len(called) != 1:
+        raise ScenarioError(SCENARIO_UNREADABLE, name, "a gateway app calls one capability, named in its demand")
+    for capability in called:
+        if capabilities[capability] != GATEWAY_RUNNER:
+            raise ScenarioError(SCENARIO_UNREADABLE, name, f"a gateway app's calls reach the {GATEWAY_RUNNER} runner;"
+                                f" {capability}'s runner is {capabilities[capability]}")
+        for o in orchestrators:
+            terms = o.terms(capability)
+            if terms is not None and terms.faces != 1:
+                raise ScenarioError(PRICE_NOT_ON_FACE, o.name, f"{capability}, which the gateway app {name} calls, is"
+                                    f" {terms.faces} faces: each call settles one ticket, so its price is one face")
+            if terms is not None and o.fail_millionths:
+                raise ScenarioError(SCENARIO_UNREADABLE, o.name, f"the {GATEWAY_RUNNER} runner has no failure to give:"
+                                    f" a node offering {capability}, which {name} calls, fails no job")
 
 
 def faults(raw: list[dict], nodes: dict[str, int], rounds: int) -> tuple[Fault, ...]:

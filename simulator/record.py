@@ -276,10 +276,11 @@ def warnings(s: scenario.Scenario, way: str) -> list[dict]:
     changes the outcome. REDEMPTION_RATE: for each app and node, at its worst
     round, the most winning tickets the file's demand could send that node,
     above TICKETS_A_ROUND. In each round each capability's most jobs, its
-    base plus v, are times the offer's whole faces: on the node lowest_price
-    names, or for any other route on every node offering it, the whole
-    demand on each (an upper bound: one round's draws may send every job to
-    one). From the starting offers, at the deployment's near-certain odds."""
+    base plus v (for a gateway app, times its steps), are times the offer's
+    whole faces: on the node lowest_price names, or for any other route on
+    every node offering it, the whole demand on each (an upper bound: one
+    round's draws may send every job to one). From the starting offers, at
+    the deployment's near-certain odds."""
     import strategies
     import world
     view = world.View(1, world.offers_of(s))
@@ -289,7 +290,7 @@ def warnings(s: scenario.Scenario, way: str) -> list[dict]:
         for app in s.apps:
             load: dict[str, int] = {}
             for capability, base in app.demand_at(r).items():
-                most = base + base * app.vary_millionths // scenario.MILLION
+                most = (base + base * app.vary_millionths // scenario.MILLION) * app.steps
                 if app.route == "lowest_price":
                     named = strategies.lowest_price(view, capability, 1, None)
                     nodes = [named[0]] if named else []

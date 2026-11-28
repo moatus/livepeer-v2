@@ -1,13 +1,17 @@
 """The upstream parts a live run uses, each at one commit, fetched and built
 into the run cache and never changed: Builder Core, the gateway SDK it
 embeds, the runner examples (the hello-world runner app) and the node's
-discovery service. The node's orchestrator and signer are the demo's
-(deployments/, demo/common.py fetch_node).
+discovery service; and, for a scenario with a gateway app, the inference
+gateway. The node's orchestrator and signer are the demo's (deployments/,
+demo/common.py fetch_node).
 
 The Python environment is made here with python3 -m venv and pip, from
 requirements.txt, every file pinned by its sha256. Builder Core and the
 SDK run from their fetched sources on PYTHONPATH, so nothing upstream is
-built or installed by its own tooling.
+built or installed by its own tooling. The one exception is the inference
+gateway, which runs as its own process in its own environment, made by uv
+from the gateway's own uv.lock (gateway_environment), so the Builder Core it
+embeds is the one its lock names and the simulator's does not move.
 """
 from __future__ import annotations
 
@@ -30,7 +34,10 @@ PINS = {
     "runner_examples": ("https://github.com/livepeer/runner-app-examples",
                         "a526b4332ab6e89e9c60f95e20045130a7f301ba"),
     "discovery": ("https://github.com/livepeer/node", "f45d83fd68f73d195dffe8b45f6cac296d023c49"),
+    "inference_gateway": ("https://github.com/NE-Build-Track/inference-gateway",
+                          "c68e09c79e0bd7bfaec9f54a2ef39acf38fb8e64"),
 }
+GATEWAY_PARTS = ("inference_gateway",)  # fetched only for a scenario with a gateway app
 REQUIREMENTS = HERE / "requirements.txt"
 
 
@@ -97,3 +104,24 @@ def prepare() -> tuple[Path, dict]:
     source("runner_examples")
     discovery()
     return python, env
+
+
+def gateway_environment() -> Path:
+    """The inference gateway's Python: its source at its pin, and an
+    environment beside it that uv makes from the gateway's own uv.lock
+    (--locked: the lock is used as it is, never updated), without its
+    development tools."""
+    src = source("inference_gateway")
+    venv = CACHE / f"gateway-venv-{PINS['inference_gateway'][1][:12]}"
+    python = venv / "bin" / "python"
+    if not (venv / ".installed").is_file():
+        uv = shutil.which("uv")
+        if uv is None:
+            raise NotReady("uv is not on the path: the inference gateway's environment is made from its uv.lock by uv")
+        shutil.rmtree(venv, ignore_errors=True)
+        print("  making the inference gateway's environment from its uv.lock", flush=True)
+        env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(venv)}
+        env.pop("VIRTUAL_ENV", None)
+        sh([uv, "sync", "--locked", "--no-dev", "--quiet"], cwd=src, env=env)
+        (venv / ".installed").write_text(sh([uv, "--version"]) + "\n")
+    return python

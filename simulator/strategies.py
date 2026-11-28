@@ -83,13 +83,16 @@ def decide(app: scenario.App, view: View, draw) -> list[Job]:
     force in the view's round, in the file's order, the jobs that demand and
     the draw give, each to the node its route names for that job (the
     round's jobs of a capability numbered from 1). `draw(purpose)` is the
-    app's draw for the round."""
+    app's draw for the round. A gateway app's demand counts tasks: its route
+    names one node for each task, as for a job, and the task is its `steps`
+    jobs to that node, steps 1 to `steps`."""
     route = ROUTES[app.route]
+    steps = range(1, app.steps + 1) if app.via == scenario.GATEWAY else (0,)
     acts = []
     for capability in app.demand_at(view.round):
         for job in range(1, scenario.jobs(app, capability, view.round, draw) + 1):
             to, price = route(view, capability, job, draw, app) or (None, 0)
-            acts.append(Job(app.name, capability, to, price))
+            acts += [Job(app.name, capability, to, price, step) for step in steps]
     return acts
 
 
