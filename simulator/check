@@ -1502,19 +1502,37 @@ def check_manifest_stand_ins(_: scenario.Scenario) -> None:
     """The deployment manifest's stand-ins a live run lists: none of the
     demos' own; a run of a file without validators, buyback or gateway app
     lists no validator seats, test pool, buyback values, moved time or tiny
-    model, and one with its own validator set size no three seats; each name
+    model, one without [deployment] or announcements no G, and one with its
+    own validator set size no three seats; each name
     the choice is made on is one the manifest has."""
     listed = [x["stand_in"] for x in json.loads((ROOT / "deployments" / "full-local.json").read_text())["stand_ins"]]
-    conditional = ("TestPool", "The deployment's buyback values", "Moved time", "Tiny model", "ValidatorSetSize 3")
+    conditional = ("TestPool", "The deployment's buyback values", "Moved time", "Tiny model", "G, the governance stand-in",
+                   "ValidatorSetSize 3")
     expect("the names the run's stand-ins are chosen on, in the manifest",
            [x for x in (*record.DEMO_STAND_INS, *conditional) if x not in listed], [])
-    for path, want in ((HERE / "two-apps.toml", []), (HERE / "whole-cast.toml", ["TestPool", "The deployment's buyback values", "Moved time"]),
-                       (FORMATS / "validators.toml", []), (FORMATS / "gateway-app.toml", ["Tiny model"])):
+    for path, want in ((HERE / "two-apps.toml", []), (HERE / "whole-cast.toml", ["G, the governance stand-in", "TestPool", "The deployment's buyback values", "Moved time"]),
+                       (FORMATS / "validators.toml", ["G, the governance stand-in"]), (FORMATS / "gateway-app.toml", ["Tiny model"])):
         got = record.manifest_stand_ins(scenario.read(path), listed)
         expect(f"{path.name}'s stand-ins of the manifest", ([x for x in got if x in (*record.DEMO_STAND_INS, *conditional)],
                [x for x in listed if x not in got and x not in (*record.DEMO_STAND_INS, *conditional)]), (want, []))
     seats = scenario.parse((HERE / "two-apps.toml").read_text().replace("[[orchestrators]]", "[[orchestrators]]\nvalidator = \"honest\"", 1))
     expect("a file with a validator at the deployment's set size", "ValidatorSetSize 3" in record.manifest_stand_ins(seats, listed), True)
+
+
+def check_delay_announced(_: scenario.Scenario) -> None:
+    """two-apps.toml over 45 rounds with the reward delay announced down to 3
+    in round 1: the page counts each round's claim window with the delay in
+    force in it, and says each delay and the round it counts from."""
+    text = (HERE / "two-apps.toml").read_text().replace("rounds = 3", "rounds = 45", 1) + (
+        "\n[[announcements]]\nround = 1\nvalues = { reward_delay_rounds = 3 }\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = fast_record(scenario.parse(text), text, Path(tmp)).folder
+        nm = report.figures_of(folder)["never_minted"]
+        page = report.write(folder, Path(tmp) / report.NAME).read_text()
+    expect("the rounds final with the delay in force in each", (nm["final_rounds"], nm["delays"]),
+           (20, [{"from_round": 1, "delay": 7}, {"from_round": 8, "delay": 3}]))
+    expect("the page says each delay", "the reward delay in force in the round plus 21 rounds after it (the delay is 7"
+           " from round 1 and 3 from round 8)" in page, True)
 
 
 def check_decisions(_: scenario.Scenario) -> None:
@@ -3390,7 +3408,7 @@ def main() -> int:
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("a run's own folder", check_run_folder), ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),
                        ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
-                       ("the manifest's stand-ins a live run lists", check_manifest_stand_ins), ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims),
+                       ("the manifest's stand-ins a live run lists", check_manifest_stand_ins), ("a reward delay announced", check_delay_announced), ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims),
                        ("votes.jsonl recomputes", check_votes),
                        ("the fast way asks the validators case at most twice a round", check_validator_calls), ("what came of a mined act", check_mined),
                        ("a node's redemption out of gas is sent again", check_redeem_again),

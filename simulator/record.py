@@ -266,11 +266,13 @@ def manifest_stand_ins(s: scenario.Scenario, listed: list[str]) -> list[str]:
     """Of the deployment manifest's stand-ins (`listed`, by name), those true
     of a live run of the file: never the demos' own; the test pool, its
     buyback values and the moved time only with [buyback]; the tiny model
-    only with a gateway app; the three seats only with validators and the
-    deployment's set size."""
+    only with a gateway app; G only when the run makes its key, for a
+    [deployment] or announcements; the three seats only with validators and
+    the deployment's set size."""
     sized = "validator_set_size" in s.deployment or any(k == "validator_set_size" for a in s.announcements for k, _ in a.named)
     when = {"TestPool": bool(s.buyback), "The deployment's buyback values": bool(s.buyback), "Moved time": bool(s.buyback),
-            "Tiny model": bool(s.gateway_apps), "ValidatorSetSize 3": any(o.validator for o in s.orchestrators) and not sized}
+            "Tiny model": bool(s.gateway_apps), "G, the governance stand-in": bool(s.deployment or s.announcements),
+            "ValidatorSetSize 3": any(o.validator for o in s.orchestrators) and not sized}
     return [x for x in listed if x not in DEMO_STAND_INS and when.get(x, True)]
 
 

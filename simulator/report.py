@@ -308,6 +308,9 @@ def figures_of(folder: Path) -> dict:
     closes = [r["chain_round"] + d + record.CLAIM_WINDOW for r, d in zip(per, delays)]
     out["never_minted"] = {"delay": delay, "window": record.CLAIM_WINDOW, "last_chain_round": last,
                            "first_closes": closes[0], "final_rounds": sum(1 for c in closes if c < last)}
+    if len(set(delays)) > 1:  # an announcement changed it: each delay and the file round it counts from
+        out["never_minted"]["delays"] = [{"from_round": r["round"], "delay": d}
+                                         for i, (r, d) in enumerate(zip(per, delays)) if i == 0 or d != delays[i - 1]]
     delegators(out, s, run, acts, rounds, claims, refused)
     if s is not None and refused is None and any(x.owner for x in (*s.orchestrators, *s.apps, *s.delegators)):
         every, why = accounts(s, acts, rounds) if not out["mint_differs"] else (None, out["delegators_why"])
@@ -1393,10 +1396,16 @@ def render(f: dict) -> str:
         final = f"so the amounts of {nm['final_rounds']} of its {len(per)} rounds are final"
     else:
         final = "so every round's amount is final"
+    if nm.get("delays"):
+        delays = [f"{x['delay']} from round {x['from_round']}" for x in nm["delays"]]
+        after = (f"the reward delay in force in the round plus {nm['window']} rounds after it (the delay is "
+                 f"{', '.join(delays[:-1])} and {delays[-1]})")
+    else:
+        after = f"{nm['delay']} + {nm['window']} rounds after it"
     body.append(f"<p>Over the run <b>{lpt(t['capped_wei'])} LPT</b> was capped: {CAPPED_SAID}. It is never minted."
                 f" With what nobody claimed, {lpt(t['unclaimed_wei'])} LPT, it makes the never-minted amount (R-09). A"
-                f" round's never-minted amount is final once its claim window closes, {nm['delay']} + {nm['window']} rounds"
-                f" after it: the first round's closes at {cr} {nm['first_closes']}, and the run ended at {cr}"
+                f" round's never-minted amount is final once its claim window closes, {after}: the first"
+                f" round's closes at {cr} {nm['first_closes']}, and the run ended at {cr}"
                 f" {nm['last_chain_round']}, {final}.</p>")
     if f["mint_differs"]:
         body.append(f'<p><b>A mint differs from the calculator.</b> {E("; ".join(model(f, x) for x in f["mint_differs"]))}.'
