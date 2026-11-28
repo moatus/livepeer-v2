@@ -717,8 +717,11 @@ class LiveWorld:
         c.wait_up(f"orchestrator-{o.name}", metrics)
 
     def offered(self) -> set:
-        """Each (node, capability, advertised price) in force."""
-        return {(n, cap, self.advertising(n, cap, price)) for n, mine in self.offers.items() for cap, (price, _) in mine.items()}
+        """Each (node, capability, advertised price) in force that discovery
+        can list: a node down in the round is left out, its offers standing."""
+        round_ = self.chain_round - self.first + 1 if self.chain_round else 0
+        return {(n, cap, self.advertising(n, cap, price)) for n, mine in self.offers.items()
+                if not self.s.down(n, round_) for cap, (price, _) in mine.items()}
 
     def listed(self) -> set:
         """Each (node, capability, advertised price) the discovery service lists now."""

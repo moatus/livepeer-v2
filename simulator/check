@@ -2903,7 +2903,8 @@ def check_fault_live(s0: scenario.Scenario) -> None:
     discovery wait, or the apps' refresh, returns only once the chain round
     has ended stops the run, naming the fault; so does a start whose apps
     see the node only then. At a round's end a down node's offers in force
-    stand, though discovery cannot list it."""
+    stand, though discovery cannot list it, and a wait for discovery to list
+    the offers in force leaves them out."""
     import live
     lc = live.c
     s = scenario.parse(FAULTED.replace("rounds = 5", "rounds = 7").replace(
@@ -2966,6 +2967,15 @@ def check_fault_live(s0: scenario.Scenario) -> None:
                {"atlas": {"caption": (250000, 4)}, "borealis": {"caption": (300000, 4)}})
         expect("the offers at the end of a round atlas is up in, as listed", w.offers_at_end(2),
                {"borealis": {"caption": (300000, 4)}})
+        # Another node's change of offers in a round atlas is down in waits
+        # for what discovery can list: not atlas's offers.
+        del w.offered
+        w.at_price, w.chain_round = None, 3
+        expect("the offers discovery is waited for in a round atlas is down in", w.offered(),
+               {("borealis", "caption", 299999)})
+        w.chain_round = 2
+        expect("the offers discovery is waited for in a round atlas is up in", w.offered(),
+               {("atlas", "caption", 249999), ("borealis", "caption", 299999)})
     finally:
         for k, v in saved.items():
             setattr(lc, k, v)
