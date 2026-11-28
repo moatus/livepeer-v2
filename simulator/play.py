@@ -15,8 +15,9 @@ drain. A round's steps, in both ways:
    moves one TWAP interval, each trader's trades of the round, then one buy,
    and a poke when the buy was refused;
 7. the round ends: the world's read of it becomes its line of the record
-   (record.py). Live, the explorer's figures for the round before are read
-   first, once this round's work is done, and join the record then.
+   (record.py). Live, the explorer's figures for the round before are
+   looked for while this round's end is waited for, and join the record
+   once read; any still unread are waited for once the rounds are over.
 
 A drain round runs steps 1 and 6 only, and one more market step follows the
 last round played.

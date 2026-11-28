@@ -1828,10 +1828,10 @@ def check_reads_at_scale(_: scenario.Scenario) -> None:
 
     def rpc_batch(calls):
         asked.append(len(calls))
-        return [{"result": {"from": "0x" + "11" * 20, "input": "0x"}} for _ in calls]
+        return [{"result": {"from": "0x" + "11" * 20, "input": "0xfeed" + params[0][2:]}} for _, params in calls]
     saved = {k: getattr(lc, k) for k in ("logs", "rpc_batch", "decode_ticket")}
     saved_c = dict(lc.C)
-    lc.logs, lc.rpc_batch, lc.decode_ticket = (lambda *a, **k: found), rpc_batch, (lambda data: {})
+    lc.logs, lc.rpc_batch, lc.decode_ticket = (lambda *a, **k: found), rpc_batch, (lambda data: {"from_input": data})
     lc.C["Broker"] = "0x" + "cc" * 20
     try:
         got = lc.settlements()
@@ -1841,38 +1841,93 @@ def check_reads_at_scale(_: scenario.Scenario) -> None:
         lc.C.clear()
         lc.C.update(saved_c)
     expect("3,000 settled tickets, each read", len(got), 3000)
-    expect("their transactions read in one batched call, not one call each: calls, and transactions asked",
+    expect("their transactions asked in one call to the batching helper, not one call each: calls, and transactions asked",
            (len(asked), sum(asked)), (1, 3000))
-    # The explorer's figures of a round are read once the next round's work
-    # is done, before its end is waited for, never between a round's end and
-    # the next round's work; the last round's once the rounds are over.
-    steps: list = []
-    w = live.LiveWorld.__new__(live.LiveWorld)
-    w.s, w.say, w.chain_round, w.round_start, w.down, w.validating = s, (lambda line: None), 7, 0, {}, False
-    w.explorer_due, w.explorer_reads, w.market_read, w.node_jobs = None, [], None, {}
-    w.tally = world.Tally([o.name for o in s.orchestrators])
-    w.wait_round_end = lambda r: steps.append(("round ended", r))
-    w.settled = lambda r: ({}, {}, {})
-    w.stakes = lambda r: {}
-    w.offers_at_end = lambda r: {}
-    w.explorer_round = lambda r, block: steps.append(("explorer read", r)) or {"block": block}
-    saved_logs, saved_c = lc.logs, dict(lc.C)
+    expect("each settled ticket paired with its own transaction",
+           all(x["input"] == x["from_input"] == "0xfeed" + x["tx"][2:] for x in got), True)
+    # The explorer's figures of a round are looked for at each look of the
+    # next round's end, never waited for there: an explorer that stays
+    # behind while the chain moves on holds up neither the redemptions sent
+    # again nor the keeper's restart, each look's own duties, nor the
+    # round's end. Once the rounds are over, what is still unread is waited for.
+    page = {"block": 50, "nodes": [], "computed": {"capped_wei": "0"}}
+    figures_of = {"fees_micro_usdc": {}, "stake_wei": {}, "eligible_wei": {}, "capped_wei": "0",
+                  "fee_share_ppm": {}, "stake_share_ppm": {}}
+
+    def explorer_world(answers_after: int):
+        """A chain whose block moves on at each look at it or at the explorer,
+        in chain round 7 to block 5, 8 to block 12, then 9; an explorer that
+        shows nothing until that many looks at it."""
+        chain = {"t": 0, "explorer_looks": 0, "steps": []}
+
+        def at() -> int:
+            return 7 if chain["t"] < 5 else 8 if chain["t"] < 12 else 9
+
+        def current_round(block="latest"):
+            chain["t"] += 1
+            return at()
+
+        def get_json(url):
+            chain["t"] += 1
+            chain["explorer_looks"] += 1
+            return page if chain["explorer_looks"] > answers_after else None
+        w = live.LiveWorld.__new__(live.LiveWorld)
+        w.s, w.say, w.chain_round, w.round_start, w.down, w.validating = s, (lambda line: None), 7, 0, {}, False
+        w.explorer_reads, w.market_read, w.node_jobs = [], None, {}
+        w.tally = world.Tally([o.name for o in s.orchestrators])
+        w.redeem_again = lambda: chain["steps"].append(("scan", at()))
+        w.keeper_back = lambda: chain["steps"].append(("keeper", at()))
+        w.settled = lambda r: ({}, {}, {})
+        w.stakes = lambda r: {}
+        w.offers_at_end = lambda r: {}
+        return w, chain, current_round, get_json
+
+    saved = {k: getattr(lc, k) for k in ("logs", "current_round")}
+    saved_addr = dict(lc.ADDR)
+    lc.ADDR.update({o.name: "0x%040x" % i for i, o in enumerate(s.orchestrators, 1)})
+    saved_c, saved_port, saved_get, saved_sleep, saved_wait = (dict(lc.C), dict(lc.PORT), live.get_json, live.time.sleep,
+                                                               live.EXPLORER_WAIT)
     lc.logs = lambda *a, **k: [{"blockNumber": "0x32"}]
     lc.C.update({"RoundClock": "0x" + "dd" * 20, "Claims": "0x" + "bb" * 20})
+    lc.PORT["explorer"] = 1
+    live.time.sleep, live.EXPLORER_WAIT = (lambda seconds: None), 0.2
     try:
-        reads = [w.end_round()]
-        steps.append(("work", 8))
-        reads.append(w.end_round())
-        given = w.explored()
-        last = w.explored(last=True)
+        # Stalled: it shows nothing until well after chain round 8 has ended.
+        w, chain, lc.current_round, live.get_json = explorer_world(answers_after=10 ** 6)
+        w.end_round()  # chain round 7 ends; nothing due to look for yet
+        chain["steps"].append(("work", 8))
+        try:
+            w.end_round()  # chain round 8, with round 7's figures due
+        except lc.Failed as failed:
+            FAILURES.append(f"a stalled explorer stopped the run at a round's end: {failed}")
+        after = chain["steps"][chain["steps"].index(("work", 8)) + 1:]
+        expect("with the explorer stalled, round 8's end: the searches for redemptions to send again and the keeper's"
+               " looks begin while it is open, and one search follows its end",
+               (after[:2], after[-1]), ([("scan", 8), ("keeper", 8)], ("scan", 9)))
+        expect("with the explorer stalled, nothing of it is given while the rounds go on", w.explored(), [])
+        chain["explorer_looks"] = -(10 ** 7)  # it shows them now
+        live.get_json = lambda url: page
+        expect("once the rounds are over, the still unread rounds' figures, waited for", w.explored(last=True),
+               [(7, figures_of), (8, figures_of)])
+        # In time: round 7's figures are read at the first look of round 8's end.
+        w, chain, lc.current_round, live.get_json = explorer_world(answers_after=0)
+        w.end_round()
+        looks_before = chain["explorer_looks"]
+        chain["steps"].append(("work", 8))
+        w.end_round()
+        expect("the explorer not looked at before the next round's work", looks_before, 0)
+        expect("in time, round 7's figures given after round 8's end, and round 8's once the rounds are over",
+               (w.explored(), w.explored(last=True)), ([(7, figures_of)], [(8, figures_of)]))
     finally:
-        lc.logs = saved_logs
+        for k, v in saved.items():
+            setattr(lc, k, v)
         lc.C.clear()
         lc.C.update(saved_c)
-    expect("the explorer read after the next round's work, before its end is waited for", steps,
-           [("round ended", 7), ("work", 8), ("explorer read", 7), ("round ended", 8), ("explorer read", 8)])
-    expect("the explorer's figures given by chain round, the last once the rounds are over",
-           (given, last, [x.explorer for x in reads]), ([(7, {"block": 50})], [(8, {"block": 50})], [None, None]))
+        lc.PORT.clear()
+        lc.PORT.update(saved_port)
+        live.get_json, live.time.sleep, live.EXPLORER_WAIT = saved_get, saved_sleep, saved_wait
+        lc.ADDR.clear()
+        lc.ADDR.update(saved_addr)
     # A holder's parts: one read as 0 or as withdrawn is fixed and not asked
     # again; one still due is, as is each round newly claimed.
     parts = {("n1", 9): (0, False), ("n1", 10): (5, False), ("n2", 9): (7, True), ("n2", 10): (3, False),

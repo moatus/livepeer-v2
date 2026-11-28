@@ -38,7 +38,7 @@ unchanged hello-world example, started by the simulator's launcher
 and its capacity. `withdraw-offer` stops that runner with SIGINT, which runs
 the example's own unregistration; `offer` starts one. Once a round's acts on
 offers are done, the run waits until the discovery service lists exactly
-the offers in force and every app's Builder Core has polled them, so the
+the offers in force and every app's Builder Core has read them, so the
 next round's jobs see them and no job goes to an offer that has gone. A
 node that enters later is started in its round, before anyone sees it: it
 registers and bonds its own stake through lp2-stake, each app funds an
@@ -362,6 +362,7 @@ async def on_node(url: str, run):
 
 class LiveWorld:
     keeper_due: tuple[int, int] | None = None  # a stopped keeper: (its fault's index, the block it starts at)
+    explorer_due: tuple[tuple[int, int], ...] = ()  # ended rounds whose explorer figures are not read: (chain round, its end block)
     gateways: dict = {}  # each gateway app's gateway (gateway_app.GatewayApp), once started
 
     def __init__(self, s: scenario.Scenario, say=print):
@@ -384,7 +385,6 @@ class LiveWorld:
         self.ended_block = 0
         self.public: tuple[int, dict] | None = None   # (chain round, the nodes as anyone sees them)
         self.delays: dict[int, int] = {}              # the reward delay in force for each earning round
-        self.explorer_due: tuple[int, int] | None = None  # the last ended round whose explorer figures are not read: (chain round, its end block)
         self.explorer_reads: list[tuple[int, dict]] = []  # read and not yet given to the record
         self.parts_final: dict[tuple[str, str, int], tuple[int, bool]] = {}  # (holder, node, claimed round): a part that cannot change
         self.scanned = 0                              # the last block searched for redemptions out of gas
@@ -1175,13 +1175,9 @@ class LiveWorld:
 
     def end_round(self) -> RoundRead:
         """Wait for the chain round to end, then read it: the chain's
-        settlements and stakes. The explorer's figures for it are read at
-        the next round's end (read_explorer_due, explored)."""
+        settlements and stakes. The explorer's figures for it are looked for
+        while the next round's end is waited for (look_explorer, explored)."""
         r = self.chain_round
-        # The last round's explorer figures, now that this round's work is
-        # done: the explorer publishes every 15 seconds, and waiting for it
-        # at a round's start took that from the round's jobs and acts.
-        self.read_explorer_due()
         self.wait_round_end(r)
         ended = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
         for seen in self.down.values():
@@ -1203,24 +1199,33 @@ class LiveWorld:
         self.node_jobs = {}
         read = RoundRead(r, fees, stake, settled, None, minted, tickets, market,
                          offers=self.offers_at_end(r))
-        self.explorer_due = (r, ended)
+        self.explorer_due += ((r, ended),)
         if self.validating:
             read = self.validated(read, ended)
         return read
 
-    def read_explorer_due(self) -> None:
-        """The explorer's figures for the last ended round, once it has
-        published them, for explored() to give the record."""
-        if self.explorer_due is not None:
-            r, ended = self.explorer_due
-            self.explorer_due = None
-            self.explorer_reads.append((r, self.explorer_round(r, ended)))
+    def look_explorer(self) -> None:
+        """One look, never a wait, for the explorer's figures of each ended
+        round not yet read, oldest first, for explored() to give the record.
+        The explorer publishes every 15 seconds: waiting for it at a round's
+        start took that from the round's jobs and acts, and waiting for it
+        at all would hold up the redemptions sent again and the keeper's
+        restart that each look of a round's end makes (wait_round_end)."""
+        while self.explorer_due:
+            r, ended = self.explorer_due[0]
+            doc = self.explorer_doc(r, ended)
+            if doc is None:
+                return
+            self.explorer_due = self.explorer_due[1:]
+            self.explorer_reads.append((r, self.explorer_figures(doc)))
 
     def explored(self, last: bool = False) -> list[tuple[int, dict]]:
         """Each ended round's explorer figures read since the last call, by
-        chain round; with `last`, the last round's too, once the rounds are over."""
+        chain round; with `last`, once the rounds are over, every one still
+        unread, waited for."""
         if last:
-            self.read_explorer_due()
+            self.explorer_reads += [(r, self.explorer_round(r, ended)) for r, ended in self.explorer_due]
+            self.explorer_due = ()
         out, self.explorer_reads = self.explorer_reads, []
         return out
 
@@ -1278,6 +1283,7 @@ class LiveWorld:
         def ended() -> bool:
             self.redeem_again()
             self.keeper_back()
+            self.look_explorer()
             return c.current_round() > r
         late = self.s.faults[self.keeper_due[0]].late_blocks if self.keeper_due else 0
         wait(f"chain round {r} to end", ended, ROUND_WAIT + 2 * late)
@@ -1490,25 +1496,30 @@ class LiveWorld:
                        f" the stop, {len(f['dropped'])} of them settled by then; cohort {states}")
         return out
 
-    def explorer_round(self, r: int, block: int) -> dict:
-        """The explorer's fees, stake and eligible reward for each node in chain
-        round r, and its capped amount, read at `block` or later; a figure it
-        did not show is null."""
-        port = c.PORT["explorer"]
+    def explorer_doc(self, r: int, block: int) -> dict | None:
+        """The explorer's page of chain round r, once it shows the round read
+        at `block` or later; else None."""
+        doc = get_json(f"http://127.0.0.1:{c.PORT['explorer']}/rounds/{r}.json")
+        if not doc or doc.get("block") is None or doc["block"] < block or doc.get("nodes") is None:
+            return None
+        if doc.get("computed") is None or doc["computed"].get("capped_wei") is None:
+            return None
+        return doc
 
-        def read():
-            doc = get_json(f"http://127.0.0.1:{port}/rounds/{r}.json")
-            if not doc or doc.get("block") is None or doc["block"] < block or doc.get("nodes") is None:
-                return None
-            if doc.get("computed") is None or doc["computed"].get("capped_wei") is None:
-                return None
-            return doc
+    def explorer_round(self, r: int, block: int) -> dict:
+        """The explorer's figures of chain round r, read at `block` or later,
+        waited for; empty when it never shows them."""
         try:
-            doc = wait(f"the explorer's round {r} at block {block}", read, EXPLORER_WAIT, every=2)
+            doc = wait(f"the explorer's round {r} at block {block}", lambda: self.explorer_doc(r, block), EXPLORER_WAIT, every=2)
         except c.Failed as e:
             self.say(f"  {e}")
             return {"fees_micro_usdc": {}, "stake_wei": {}, "eligible_wei": {}, "capped_wei": None,
                     "fee_share_ppm": {}, "stake_share_ppm": {}}
+        return self.explorer_figures(doc)
+
+    def explorer_figures(self, doc: dict) -> dict:
+        """The explorer's fees, stake and eligible reward for each node in a
+        round, and its capped amount; a figure it did not show is null."""
         names = {c.ADDR[o.name].lower(): o.name for o in self.s.orchestrators}
         out = {"fees_micro_usdc": {}, "stake_wei": {}, "eligible_wei": {}, "capped_wei": doc["computed"]["capped_wei"],
                "fee_share_ppm": {}, "stake_share_ppm": {}}
