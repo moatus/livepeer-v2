@@ -14,7 +14,7 @@ contract BuybackTest is FullFixture {
     uint256 private constant DONATION = 7e18;
 
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
     }
 
     // --- the shared examples ------------------------------------------------

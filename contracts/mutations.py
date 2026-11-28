@@ -24,8 +24,8 @@ import os, pathlib, re, shutil, signal, subprocess, sys, tempfile, time
 B, R, C = "src/money/Broker.sol", "src/authority/Registry.sol", "src/clock/RoundClock.sol"
 S = "src/scores/Scores.sol"
 CL, RM, SL = "src/money/Claims.sol", "src/math/RewardMath.sol", "src/money/StakeLedger.sol"
-# The contract tests read rulebook v8's examples.
-V8 = "../vectors/october-main-text-v8.json"
+# The contract tests read rulebook v9's examples.
+V9 = "../vectors/october-main-text-v9.json"
 P = "src/authority/Parameters.sol"
 TP, PT = "src/money/TestPool.sol", "test/Parameters.t.sol"
 RT = "test/Rotation.t.sol"
@@ -61,6 +61,10 @@ M = [
  ("signature not checked", [(B, "        if (_signer(ticketHash, sig) != t.sender) revert TICKET_INVALID();\n", "")], "test_wrong_signature"),
  ("win test removed", [(B, "uint256(keccak256(abi.encodePacked(sig, recipientRand))) >= t.winProb", "false")], "test_losing_ticket"),
  ("kept revert text changed", [(B, '"ticket creationRound does not have a block hash"', '"no block hash"')], "test_round_not_started"),
+ ("setServiceURI by any caller", [(R, "        if (!mayActFor(msg.sender, node)) revert NOT_AUTHORIZED();\n        if (!registered[node]) revert NOT_REGISTERED();\n        bool listed", "        if (!registered[node]) revert NOT_REGISTERED();\n        bool listed")], "test_ledger_cases_v9_adds"),
+ ("a cleared node stays listed", [(R, "} else if (!publishes && listed) {", "} else if (false) {")], "test_ledger_cases_v9_adds"),
+ ("a clear in the middle leaves the next node's prev", [(R, "            else prevInPool[after_] = before;\n", "")], "test_a_clear_anywhere_keeps_the_walk"),
+ ("the listing's storage placed before the nodes'", [(R, "    mapping(address => bool) private registered;\n", "    mapping(address => string) private placedFirst;\n    mapping(address => bool) private registered;\n")], "test_an_upgrade_keeps"),
  ("setPayout by unregistered accepted", [(R, "        if (!registered[node]) revert NOT_REGISTERED();\n        if (payout_ == broker)", "        if (payout_ == broker)")], "test_set_payout_by_unregistered"),
  ("payout to the Broker accepted", [(R, "        if (payout_ == broker) revert PAYOUT_INVALID();\n", "")], "test_payout_to_the_broker"),
  ("payout 0 kept as 0", [(R, "        return p == address(0) ? node : p;", "        return p;")], "test_payout_zero"),
@@ -92,7 +96,7 @@ M = [
  ("top-up cancels a pending deposit release", [(B, "        _set(msg.sender, address(0), d, d.amount + deposit_, d.pending, d.readyRound);", "        _set(msg.sender, address(0), d, d.amount + deposit_, 0, 0);")], "qualify:MoneyInvariants", True),
 
  # Scores: each rule of R-11 and R-13 a case or test pins.
- ("scores: an example's expected score changed", [(V8, '"expected": {"score": "166666"}', '"expected": {"score": "166667"}')], "test_score_even_floor"),
+ ("scores: an example's expected score changed", [(V9, '"expected": {"score": "166666"}', '"expected": {"score": "166667"}')], "test_score_even_floor"),
  ("scores: abi: extra public function", [(S, "    // --- views", "    function size() external pure returns (uint256) {\n        return N;\n    }\n\n    // --- views")], "check"),
  ("scores: no vote counts as 0", [(S, "v.seated == nodes[m[k]].seated ? v.score : MAX_SCORE", "v.seated == nodes[m[k]].seated ? v.score : 0")], "test_score_none"),
  ("scores: even count takes the upper middle", [(S, "        return (s[k / 2 - 1] + s[k / 2]) / 2;", "        return s[k / 2];")], "test_score_even"),

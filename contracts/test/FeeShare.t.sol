@@ -31,13 +31,13 @@ contract FeeShareTest is RewardLedgerRunner {
     string[] internal replayed;
 
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
     }
 
     // --- the shared examples ------------------------------------------------
 
     /// Every case rulebook v7 adds to v6's, found by comparing the two
-    /// examples files, read from the loaded v8 and run by its kind, each on a
+    /// examples files, read from the loaded examples and run by its kind, each on a
     /// fresh deployment. The cases v8 adds are Claims.t.sol's,
     /// Parameters.t.sol's and Upgrades.t.sol's. A
     /// case counts as run only when its replay has checked its last figure;

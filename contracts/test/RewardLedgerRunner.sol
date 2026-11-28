@@ -808,6 +808,7 @@ abstract contract RewardLedgerRunner is LedgerRunner, RewardsFixture {
     function resetRunner() internal {
         delete payers;
         delete nodes;
+        delete publishers;
         delete refusedSteps;
         delete refusedCodes;
         delete observedSteps;

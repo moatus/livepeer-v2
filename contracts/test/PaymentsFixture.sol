@@ -123,7 +123,7 @@ abstract contract PaymentsFixture {
     }
 
     function loadVectors() internal {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
     }
 
     function loadVectors(string memory profile) internal {

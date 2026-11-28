@@ -8,12 +8,12 @@ import {TestLPT} from "../src/money/TestLPT.sol";
 import {Registry} from "../src/authority/Registry.sol";
 
 /// Runs the `ledger` cases with no claims, from
-/// vectors/october-main-text-v8.json, with the holding checks after every
+/// vectors/october-main-text-v9.json, with the holding checks after every
 /// step; then the refusals no case reaches, the mint
 /// refusals, and R-23's gas check. Claims.t.sol runs the cases with claims.
 contract StakeLedgerTest is RewardLedgerRunner {
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
     }
 
     function test_ledger_stake() external {
@@ -62,10 +62,11 @@ contract StakeLedgerTest is RewardLedgerRunner {
         rewardSteps(id);
     }
 
-    /// Every ledger case is run here, in Claims.t.sol or in FeeShare.t.sol.
+    /// Every ledger case is run here, in Claims.t.sol, in FeeShare.t.sol or
+    /// in Ledger.t.sol.
     /// A new case fails this until someone runs it.
     function test_every_ledger_case_is_run() external view {
-        string[] memory ran = new string[](27);
+        string[] memory ran = new string[](30);
         ran[0] = "ledger-demo";
         ran[1] = "ledger-reserve";
         ran[2] = "ledger-partial";
@@ -96,6 +97,8 @@ contract StakeLedgerTest is RewardLedgerRunner {
         (ran[22], ran[23], ran[24]) = ("ledger-fee-share", "ledger-fee-refusals", "ledger-fee-no-stake");
         // Claims.t.sol, the cases v8 adds.
         (ran[25], ran[26]) = ("ledger-bought-split", "ledger-bought-edges");
+        // Ledger.t.sol, the cases v9 adds.
+        (ran[27], ran[28], ran[29]) = ("ledger-listing", "ledger-listing-clear", "ledger-listing-refused");
         string memory missing = ledgerCasesNotIn(ran);
         require(bytes(missing).length == 0, string.concat("ledger case not run:", missing));
     }

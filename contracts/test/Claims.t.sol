@@ -11,7 +11,7 @@ import {IClaims} from "../interfaces/IClaims.sol";
 import {ITicketBroker} from "../interfaces/ITicketBroker.sol";
 
 /// Claims: the `ledger` cases with claims, withdrawals, share mints and
-/// validator pots, from vectors/october-main-text-v8.json, with the
+/// validator pots, from vectors/october-main-text-v9.json, with the
 /// after-step checks of the shared examples (RewardLedgerRunner); then the refusals and orders no case
 /// reaches, validator pay on the real Scores, and R-23's gas checks.
 contract ClaimsTest is RewardLedgerRunner {
@@ -21,7 +21,7 @@ contract ClaimsTest is RewardLedgerRunner {
     uint256 private constant VALIDATOR_SHARE = 10_000;
 
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
     }
 
     function test_ledger_cycle() external {
@@ -88,14 +88,14 @@ contract ClaimsTest is RewardLedgerRunner {
     string[] internal replayed;
 
     /// Every `ledger` case rulebook v8 adds to v7's, found by comparing the
-    /// two examples files and read from v8's, each on a fresh deployment of
+    /// two examples files and read from the loaded examples, each on a fresh deployment of
     /// its genesis supply whose executor (group 10) is an OtherExecutor, the
     /// one that hands over its buy steps' LPT (R-28). A case counts once its
     /// replay has checked its last figure. Parameters.t.sol and
     /// Upgrades.t.sol run the other kinds v8 adds.
     function test_ledger_cases_v8_adds() external {
-        loadVectors("october-main-text-v8");
-        (string[] memory ids, string[] memory kinds) = casesNotIn("october-main-text-v7");
+        loadVectors("october-main-text-v9");
+        (string[] memory ids, string[] memory kinds) = casesAdded("october-main-text-v7", "october-main-text-v8");
         uint256 here = 0;
         for (uint256 i = 0; i < ids.length; i++) {
             if (!eq(kinds[i], "ledger")) continue;

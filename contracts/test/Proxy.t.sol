@@ -48,7 +48,7 @@ contract ProxyTest is RewardsFixture {
     bytes32 internal constant ADMIN = 0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103;
 
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
         deploySystem();
     }
 

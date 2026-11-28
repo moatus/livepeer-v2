@@ -7,7 +7,7 @@ import {ITicketBroker} from "../interfaces/ITicketBroker.sol";
 
 /// Runs the shared `ledger` cases of the payments deployment, and every
 /// `settlement` case, through the contracts. Every input and every expected
-/// number is read from vectors/october-main-text-v8.json.
+/// number is read from vectors/october-main-text-v9.json.
 contract LedgerTest is LedgerRunner {
     function setUp() external {
         loadVectors();
@@ -47,6 +47,26 @@ contract LedgerTest is LedgerRunner {
 
     function test_ledger_payout() external {
         run("ledger-payout");
+    }
+
+    /// Every `ledger` case rulebook v9 adds to v8's, found by comparing the
+    /// two examples files and read from the loaded examples, each on a fresh
+    /// payments deployment: the listing's cases (R-01). The state is put
+    /// back after each; a case counts once its last figure is checked.
+    function test_ledger_cases_v9_adds() external {
+        (string[] memory ids, string[] memory kinds) = casesAdded("october-main-text-v8", "october-main-text-v9");
+        uint256 here = 0;
+        uint256 n = 0;
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (!eq(kinds[i], "ledger")) continue;
+            here++;
+            uint256 fresh = vm.snapshotState();
+            run(ids[i]);
+            n++;
+            require(vm.revertToState(fresh), "the state put back");
+        }
+        require(here > 0, "v9 adds no ledger case");
+        expectEq(n, here, "ledger cases v9 adds, replayed");
     }
 
     /// R-23: ledger-reserve gives the same numbers after 999 more

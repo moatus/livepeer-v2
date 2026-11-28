@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {vm} from "./Vm.sol";
 import {PaymentsFixture} from "./PaymentsFixture.sol";
 import {ITicketBroker} from "../interfaces/ITicketBroker.sol";
+import {IRegistry} from "../interfaces/IRegistry.sol";
 
 /// Runs a shared `ledger` case through the contracts: its steps in order,
 /// a holding check after each, then every expected figure. Every input and
@@ -22,6 +23,8 @@ abstract contract LedgerRunner is PaymentsFixture {
     string[] internal observedFieldB;
     uint256[] internal observedA;
     uint256[] internal observedB;
+    /// Each name a set_service_uri step named as its node.
+    string[] internal publishers;
 
     function run(string memory id) internal {
         deploy();
@@ -86,6 +89,15 @@ abstract contract LedgerRunner is PaymentsFixture {
             refused = setOperatorAs(callerOr(s), who(str(s, ".node")), named(str(s, ".next")));
         } else if (eq(action, "accept_operator")) {
             refused = acceptOperatorAs(who(str(s, ".caller")), who(str(s, ".node")));
+        } else if (eq(action, "set_service_uri")) {
+            remember(publishers, str(s, ".node"));
+            refused = as_(
+                callerOr(s),
+                address(registry),
+                abi.encodeCall(IRegistry.setServiceURI, (who(str(s, ".node")), str(s, ".uri")))
+            );
+        } else if (eq(action, "observe_listing")) {
+            observeListing(s);
         } else if (eq(action, "request_release")) {
             refused = requestRelease(str(s, ".payer"), optionalNode(s), num(s, ".amount_micro_usdc"));
         } else if (eq(action, "release")) {
@@ -102,6 +114,58 @@ abstract contract LedgerRunner is PaymentsFixture {
             );
         } else {
             revert(string.concat("unknown action ", action));
+        }
+    }
+
+    /// The listing as the on-chain directory reads it (R-01): from the first
+    /// node through each next until address(0), each node's service URI,
+    /// and the size; then isActiveTranscoder of each node the step names.
+    /// It is held to the case's figures here, and the step joins the
+    /// observed steps whose order checkExpected checks, with no numbers.
+    function observeListing(string memory s) internal {
+        string memory where = string.concat("step ", str(s, ".step"), " listing");
+        string memory o = expectedObservation(str(s, ".step"));
+        uint256 size = registry.getTranscoderPoolSize();
+        expectEq(size, num(o, ".size"), string.concat(where, " size"));
+        uint256 n = 0;
+        for (address at = registry.getFirstTranscoderInPool(); at != address(0); n++) {
+            string memory e = string.concat(o, ".listing[", vm.toString(n), "]");
+            require(vm.keyExistsJson(vectors, e), string.concat(where, ": the walk is longer than the case's"));
+            require(at == who(str(e, ".node")), string.concat(where, " ", vm.toString(n), ": not ", str(e, ".node")));
+            require(
+                eq(registry.getServiceURI(at), str(e, ".uri")),
+                string.concat(where, " ", vm.toString(n), ": ", registry.getServiceURI(at))
+            );
+            at = registry.getNextTranscoderInPool(at);
+        }
+        require(
+            !vm.keyExistsJson(vectors, string.concat(o, ".listing[", vm.toString(n), "]")),
+            string.concat(where, ": the walk is shorter than the case's")
+        );
+        expectEq(n, size, string.concat(where, ": nodes walked, against the size"));
+
+        string memory asked = string.concat(s, ".active_of");
+        string[] memory names =
+            vm.keyExistsJson(vectors, asked) ? abi.decode(vm.parseJson(vectors, asked), (string[])) : new string[](0);
+        string memory shown = string.concat(o, ".active");
+        uint256 want = vm.keyExistsJson(vectors, shown) ? vm.parseJsonKeys(vectors, shown).length : 0;
+        expectEq(names.length, want, string.concat(where, ": active nodes stated"));
+        for (uint256 i = 0; i < names.length; i++) {
+            require(
+                registry.isActiveTranscoder(who(names[i]))
+                    == vm.parseJsonBool(vectors, string.concat(shown, ".", names[i])),
+                string.concat(where, ": active ", names[i])
+            );
+        }
+        observed(s, "", 0, "", 0);
+    }
+
+    /// The case's expected observation for `step`.
+    function expectedObservation(string memory step) internal view returns (string memory o) {
+        for (uint256 i = 0;; i++) {
+            o = string.concat(path, ".expected.observed[", vm.toString(i), "]");
+            require(vm.keyExistsJson(vectors, o), string.concat("no observation for step ", step));
+            if (eq(str(o, ".step"), step)) return o;
         }
     }
 
@@ -127,6 +191,43 @@ abstract contract LedgerRunner is PaymentsFixture {
             }
         }
         expectEq(usdc.balanceOf(address(broker)), sum, string.concat(where, ": Broker USDC"));
+        listingHolds(where);
+    }
+
+    /// The listing holds each registered node whose service URI is not
+    /// empty once, and no other, and its size is their number (R-01): the
+    /// walk, bounded by the size, visits registered nodes with a service
+    /// URI, none twice, and each node a step published for is in it
+    /// exactly when its service URI is not empty.
+    function listingHolds(string memory where) internal view {
+        uint256 size = registry.getTranscoderPoolSize();
+        address[] memory walked = new address[](size);
+        uint256 n = 0;
+        for (
+            address at = registry.getFirstTranscoderInPool();
+            at != address(0);
+            at = registry.getNextTranscoderInPool(at)
+        ) {
+            require(n < size, string.concat(where, ": the listing walks past its size"));
+            require(registry.isRegistered(at), string.concat(where, ": an unregistered node listed"));
+            require(bytes(registry.getServiceURI(at)).length > 0, string.concat(where, ": a node with no URI listed"));
+            for (uint256 j = 0; j < n; j++) {
+                require(walked[j] != at, string.concat(where, ": a node listed twice"));
+            }
+            walked[n++] = at;
+        }
+        expectEq(n, size, string.concat(where, ": the listing's size"));
+        for (uint256 i = 0; i < publishers.length; i++) {
+            address node = who(publishers[i]);
+            bool found = false;
+            for (uint256 j = 0; j < n; j++) {
+                found = found || walked[j] == node;
+            }
+            require(
+                found == (bytes(registry.getServiceURI(node)).length > 0),
+                string.concat(where, ": ", publishers[i], " listed against its service URI")
+            );
+        }
     }
 
     /// The pots less the parts withdrawn and the pots released: 0 where no
@@ -235,6 +336,8 @@ abstract contract LedgerRunner is PaymentsFixture {
         expectEq(observedSteps.length, nums.length, "observed steps");
         for (uint256 i = 0; i < nums.length; i++) {
             require(eq(observedSteps[i], nums[i]), string.concat("observed ", vm.toString(i), ": step ", nums[i]));
+            // A listing was held to its figures when it was read.
+            if (bytes(observedFieldA[i]).length == 0) continue;
             string memory o = string.concat(x, ".observed[", vm.toString(i), "]");
             expectEq(observedA[i], num(o, observedFieldA[i]), string.concat("step ", nums[i], " ", observedFieldA[i]));
             expectEq(observedB[i], num(o, observedFieldB[i]), string.concat("step ", nums[i], " ", observedFieldB[i]));

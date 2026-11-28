@@ -48,7 +48,7 @@ contract StakeStub {
     }
 }
 
-/// Every `validator-pay` case of vectors/october-main-text-v8.json through
+/// Every `validator-pay` case of vectors/october-main-text-v9.json through
 /// Claims: the round's share mint, then each holder of each split shown
 /// withdrawing its validator part, once. Every input and expected number is
 /// read from that file.
@@ -74,7 +74,7 @@ contract ValidatorPayTest is RewardLedgerRunner {
     uint256[2] internal payoutBefore;
 
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
     }
 
     function test_pay_weighted() external {

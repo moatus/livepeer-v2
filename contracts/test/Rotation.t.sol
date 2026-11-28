@@ -19,8 +19,9 @@ import {ITicketBroker} from "../interfaces/ITicketBroker.sol";
 /// compiler's ABI by its full signature, is on exactly one of six lists. The
 /// tests of three of them:
 ///   current operator   the shared cases ledger-rotation,
-///                      validators-rotation and ledger-fee-refusals
-///                      (Claims.t.sol, Scores.t.sol, FeeShare.t.sol)
+///                      validators-rotation, ledger-fee-refusals and
+///                      ledger-listing-refused (Claims.t.sol, Scores.t.sol,
+///                      FeeShare.t.sol, Ledger.t.sol)
 ///   proposed operator  the shared case ledger-rotation, and
 ///                      test_proposal_events below
 ///   holder funds       test_holder_funds_move_only_the_callers_own (aimedAt
@@ -31,9 +32,9 @@ contract RotationTest is RewardsFixture {
     /// The six lists, each function named Part.signature, as the compiler's
     /// method identifiers name it.
     function currentOperator() internal pure returns (string[] memory l) {
-        l = new string[](8);
+        l = new string[](9);
         (l[0], l[1]) = ("Claims.claim(address,uint256)", "StakeLedger.setRewardCut(address,uint256)");
-        l[7] = "Broker.setFeeShare(address,uint256)";
+        (l[7], l[8]) = ("Broker.setFeeShare(address,uint256)", "Registry.setServiceURI(address,string)");
         (l[2], l[3]) = ("Registry.setPayout(address,address)", "Registry.setOperator(address,address)");
         (l[4], l[5], l[6]) = ("Scores.optIn(address)", "Scores.optOut(address)", "Scores.vote(address,address,uint256)");
     }
@@ -219,7 +220,7 @@ contract RotationTest is RewardsFixture {
     // --- the proposed operator: one slot per node ----------------------------
 
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
         deployRewardsWithScores();
     }
 

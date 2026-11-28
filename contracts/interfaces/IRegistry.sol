@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-/// The registry of nodes and their operator keys: who is a node and where its
-/// USDC half is paid (R-01), and each node's one operator key (R-26), the
-/// node itself until a proposed key accepts. Only that key acts for the node.
+/// The registry of nodes and their operator keys: who is a node, where its
+/// USDC half is paid and where it is reached (R-01), and each node's one
+/// operator key (R-26), the node itself until a proposed key accepts. Only
+/// that key acts for the node. The listing of nodes with a service URI is
+/// read by the calls the unmodified on-chain directory makes, under their
+/// names: the size, the first, each next, isActiveTranscoder and
+/// getServiceURI.
 interface IRegistry {
     /// Anyone, at any time, free. Registration is permanent; registering
     /// again changes nothing and is not refused.
@@ -26,10 +30,32 @@ interface IRegistry {
     /// the node's slot, or when the slot is empty.
     function acceptOperator(address node) external;
 
+    /// Publishes, changes or, with an empty `uri`, clears `node`'s service
+    /// URI. A first publication, or one after a clear, puts the node at the
+    /// end of the listing; a change keeps its place; a clear takes it out.
+    /// The string is not checked, and clearing an empty one is accepted.
+    /// Refused with NOT_AUTHORIZED unless the caller is the node's operator
+    /// key, then NOT_REGISTERED when `node` is not a node. No stop refuses
+    /// it.
+    function setServiceURI(address node, string calldata uri) external;
+
+    /// Empty for a node that has none.
+    function getServiceURI(address node) external view returns (string memory);
+
+    /// The number of nodes in the listing, not the number registered.
+    function getTranscoderPoolSize() external view returns (uint256);
+
+    /// The listing's first node; address(0) when it is empty.
+    function getFirstTranscoderInPool() external view returns (address);
+
+    /// The listed node after `node`; address(0) after the last, and for a
+    /// node not listed.
+    function getNextTranscoderInPool(address node) external view returns (address);
+
     function isRegistered(address a) external view returns (bool);
 
-    /// The same as isRegistered: a registered node with zero stake is active.
-    /// It does not mean the validator set.
+    /// The same as isRegistered: a registered node with zero stake is active,
+    /// listed or not. It does not mean the validator set.
     function isActiveTranscoder(address a) external view returns (bool);
 
     /// The node itself until its operator key sets another.
@@ -50,6 +76,8 @@ interface IRegistry {
     event PayoutSet(address indexed node, address payout);
     event OperatorProposed(address indexed node, address indexed next);
     event OperatorSet(address indexed node, address indexed operator);
+    /// A publication, a change or, with an empty `uri`, a clear.
+    event ServiceURISet(address indexed node, string uri);
 
     error NOT_REGISTERED();
     error PAYOUT_INVALID();

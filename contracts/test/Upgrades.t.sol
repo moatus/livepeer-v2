@@ -48,7 +48,7 @@ contract UpgradesTest is RewardsFixture {
     string[] internal replayed;
 
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
     }
 
     // --- the shared examples ------------------------------------------------
@@ -91,7 +91,7 @@ contract UpgradesTest is RewardsFixture {
     }
 
     /// Each upgrades case in `newer`'s examples and not in `older`'s, read
-    /// from the loaded v8 and replayed once; a case counts only once its
+    /// from the loaded examples and replayed once; a case counts only once its
     /// replay has checked its last step.
     function upgradesCasesAdded(string memory newer, string memory older) internal {
         (string[] memory ids, string[] memory kinds) = casesAdded(older, newer);
@@ -127,7 +127,7 @@ contract UpgradesTest is RewardsFixture {
         ];
         string[] memory ids = abi.decode(vm.parseJson(vectors, ".cases[*].id"), (string[]));
         string[] memory kinds = abi.decode(vm.parseJson(vectors, ".cases[*].kind"), (string[]));
-        (string[] memory added,) = casesNotIn("october-main-text-v6");
+        (string[] memory added,) = casesAdded("october-main-text-v6", "october-main-text-v8");
         uint256 seen = 0;
         for (uint256 i = 0; i < ids.length; i++) {
             if (!eq(kinds[i], "upgrades")) continue;

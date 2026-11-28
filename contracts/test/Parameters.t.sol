@@ -17,7 +17,7 @@ import {IParameters} from "../interfaces/IParameters.sol";
 /// Parameters (rulebook v5, R-25): every `parameters` case of the shared
 /// examples, step by step, on a Parameters built for the case beside the
 /// deployment the demo makes, with its pool and tokens. Every input and
-/// expected number is read from vectors/october-main-text-v8.json.
+/// expected number is read from vectors/october-main-text-v9.json.
 ///
 /// After every step, the values of every round that has started are the
 /// values that round started with, for every group: the values of a round,
@@ -89,7 +89,7 @@ contract ParametersTest is FullFixture {
     mapping(uint256 => mapping(uint256 => bytes32)) internal started;
 
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
     }
 
     // --- the shared examples ----------------------------------------------
@@ -143,7 +143,7 @@ contract ParametersTest is FullFixture {
     /// back after each, and a case counts once its replay has checked its
     /// last figure.
     function test_parameters_cases_v8_adds() external {
-        (string[] memory ids, string[] memory kinds) = casesNotIn("october-main-text-v7");
+        (string[] memory ids, string[] memory kinds) = casesAdded("october-main-text-v7", "october-main-text-v8");
         uint256 n = 0;
         uint256 here = 0;
         for (uint256 i = 0; i < ids.length; i++) {
@@ -175,7 +175,7 @@ contract ParametersTest is FullFixture {
         ];
         string[] memory ids = abi.decode(vm.parseJson(vectors, ".cases[*].id"), (string[]));
         string[] memory kinds = abi.decode(vm.parseJson(vectors, ".cases[*].kind"), (string[]));
-        (string[] memory added,) = casesNotIn("october-main-text-v7");
+        (string[] memory added,) = casesAdded("october-main-text-v7", "october-main-text-v8");
         uint256 seen;
         for (uint256 i = 0; i < ids.length; i++) {
             if (!eq(kinds[i], "parameters")) continue;

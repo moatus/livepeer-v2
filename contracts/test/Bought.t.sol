@@ -42,7 +42,7 @@ contract BoughtTest is RewardLedgerRunner {
     uint256 internal burnsUnderAnotherDelay;
 
     function setUp() external {
-        loadVectors("october-main-text-v8");
+        loadVectors("october-main-text-v9");
     }
 
     // --- the balance identity (R-28, "Claims owes no more than it holds") ----

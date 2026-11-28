@@ -76,7 +76,7 @@ for path in sorted(glob.glob("src/math/**/*.sol", recursive=True)):
             print(f"maths: {path} {name} is not pure")
             failed = True
 
-v = json.load(open("../vectors/october-main-text-v8.json"))["parameters"]
+v = json.load(open("../vectors/october-main-text-v9.json"))["parameters"]
 base, half = int(v["emission_base_wei"]), int(v["emission_half_life_rounds"])
 run = subprocess.run(["forge", "test", "--match-test", "test_ceiling_residues", "--json", "-vv"],
                      capture_output=True, text=True)
@@ -128,7 +128,7 @@ def not_run(kind, value, tb):
     sys.exit(2)
 sys.excepthook = not_run
 
-vectors = json.load(open("../vectors/october-main-text-v8.json"))
+vectors = json.load(open("../vectors/october-main-text-v9.json"))
 base = int(vectors["parameters"]["emission_base_wei"])
 run = subprocess.run(["forge", "test", "--match-test", "test_half_life_420_residues", "--json", "-vv"],
                      capture_output=True, text=True)
