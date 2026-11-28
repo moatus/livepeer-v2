@@ -404,7 +404,8 @@ class LiveWorld:
 
     def ports(self) -> None:
         c.PORT.update(layout(self.s, c.BASE))
-        self.say(f"  ports {c.BASE} to {max(c.PORT.values())}: a second run sets LP2_DEMO_PORT_BASE above the last")
+        self.say(f"  ports {c.BASE} to {max(c.PORT.values())}: a run at the same time as this one, from another checkout,"
+                 " sets LP2_DEMO_PORT_BASE above the last")
 
     def url(self, node: str) -> str:
         return f"http://127.0.0.1:{c.PORT[f'orch-{node}']}"

@@ -52,9 +52,6 @@ import upstream  # noqa: E402
 RUNS = upstream.CACHE / "runs"
 INSIDE = "LP2_SIMULATOR_ENVIRONMENT"
 # The one check of a live run --reconcile cannot repeat: it reads the chain.
-# What RECONCILED means, said after it on the console (formats/README.md, the outcome table).
-RECONCILED_SAID = ("what each app booked on each node settled, but for any tickets a fault lost, and the rule"
-                   " figures checked match the calculator's")
 NOT_REPEATED = "each node's node amounts in FeeSettled against the record's kept, read from the chain by the live run"
 
 
@@ -76,9 +73,17 @@ def reading(run: dict) -> None:
         " the nodes' and the network's shares together; carried is what the apps had booked and was not yet settled")
 
 
-def show(outcome: dict) -> int:
+def reconciled_said(run: dict) -> str:
+    """What RECONCILED found in this run, said after it on the console (formats/README.md, the outcome table)."""
+    lost = sum(1 for f in run.get("faults") or [] for x in f.get("cohort") or [] if x["state"] == "lost")
+    return (f"what each app booked on each node settled {'in the fast model' if run['way'] == 'fast' else 'on the chain'},"
+            f" {f'but for {lost} ticket(s) a fault lost' if lost else 'no ticket lost'}, and the rule figures checked"
+            " match the calculator's")
+
+
+def show(outcome: dict, run: dict) -> int:
     where = f" at round {outcome['round']}" if outcome["round"] is not None else ""
-    detail = outcome["detail"] or (RECONCILED_SAID if outcome["code"] == record.RECONCILED else "")
+    detail = outcome["detail"] or (reconciled_said(run) if outcome["code"] == record.RECONCILED else "")
     say(f"{outcome['code']}{where}{': ' + detail if detail else ''}")
     return 0 if outcome["code"] == record.RECONCILED else 1
 
@@ -91,7 +96,7 @@ def reconcile_again(folder: str) -> int:
         return 1
     if run["way"] == "live":
         say(f"  not repeated: {NOT_REPEATED}; the run gave {run['outcome']['code']}")
-    return show(record.reconcile(s, run, acts, rounds))
+    return show(record.reconcile(s, run, acts, rounds), run)
 
 
 def lp2_core() -> str:
@@ -168,7 +173,7 @@ def fast(path: Path, s: scenario.Scenario) -> int:
     seconds = time.monotonic() - began
     say(f"  {len(rec.rounds)} round(s) in {seconds:.1f} s, {len(rec.rounds) / max(seconds, 1e-9):,.1f} a second")
     leave_report(folder)
-    return show(run["outcome"])
+    return show(run["outcome"], run)
 
 
 def leave_report(folder: Path) -> None:
@@ -261,7 +266,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
         world.close()
         rec.write_run()
     leave_report(folder)
-    return show(run["outcome"])
+    return show(run["outcome"], run)
 
 
 def main(argv: list[str]) -> int:

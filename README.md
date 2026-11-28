@@ -121,32 +121,39 @@ route, operators that act, holders of each strategy, validators, an actor
 paying itself fees, a trader and the buyback, a parameter change and a node
 down and back; its header says what it shows.
 
-`--fast` needs only Python. For the command above, the first run without
-it downloads about 30 pinned Python packages from the Python package index
-(or the index or cache pip is set to use) into a virtual environment,
-fetches Builder Core, the gateway SDK, the runner examples and the node
-from GitHub at their pinned commits, and builds the node and its discovery
+`--fast` needs only Python. A live run needs what Quick start lists,
+`git`, Python, Foundry and Go, and Docker only for a scenario with a
+gateway app. For the command above, the first run without it downloads
+about 30 pinned Python packages from the Python package index (or the
+index or cache pip is set to use) into a virtual environment, fetches
+Builder Core, the gateway SDK, the runner examples and the node from
+GitHub at their pinned commits, and builds the node and its discovery
 service with Go. A scenario with a gateway app also fetches the inference
 gateway and makes its own environment with `uv`. Expect a few minutes for
-that. The environment, the fetched sources and the built programs are kept
-under `.cache/` and reused while their pins are unchanged; every run still
-starts a fresh local chain and its helper programs, with keys the run
-makes, and never touches a public chain. The
-fast way takes, of the acts on stake, transfers, claims and withdrawals of
-parts, and refuses any other.
+that. The rounds come after it: this file's 18 rounds and a drain round,
+at about 50 seconds each, take about 16 minutes, and a first run of it
+took about 19 minutes in all. The environment, the fetched sources and the
+built programs are kept under `.cache/` and reused while their pins are
+unchanged; every run still starts a fresh local chain and its helper
+programs, with keys the run makes, and never touches a public chain. Runs
+one after another reuse the same ports; two live runs at the same time
+each need their own checkout and ports, as in `LP2_DEMO_PORT_BASE=24000
+simulator/run <file>` for the second. The fast way takes, of the acts on
+stake, transfers, claims and withdrawals of parts, and refuses any other.
 
 Each run leaves a folder under `.cache/simulator/runs/`, named for the
-scenario and the time, whose `report.html` opens in any browser: the
-outcome, each node's stake share against its fee share by round, the
-reward earned (eligible), minted by claims and capped (never paid), fees,
-each app's jobs and payments, operators' profit and delegators' yield.
-`simulator/report <run folder>` makes it again from a kept folder. The
-console ends with the outcome: `RECONCILED` when what each app booked on
-each node settled, but for any tickets a fault lost, and the rule figures
-checked match the calculator's.
+scenario's top-level `name` (not its file name) and the time, whose
+`report.html` opens in any browser: the outcome, each node's stake share
+against its fee share by round, the reward earned (eligible), minted by
+claims and capped (never paid), fees, each app's jobs and payments,
+operators' profit and delegators' yield. `simulator/report <run folder>`
+makes it again from a kept folder. The console ends with the outcome:
+`RECONCILED` when what each app booked on each node settled, but for any
+tickets a fault lost, and the rule figures checked match the calculator's.
 
-To add an app, copy a scenario and add an entry; its jobs are in the
-record's `acts.jsonl` under `"who"` and on the page's Apps table:
+To add an app, copy a scenario, change its `name` so its runs are told
+apart, and add an entry; its jobs are in the record's `acts.jsonl` under
+`"who"` and on the page's Apps table:
 
 ```toml
 [[apps]]
