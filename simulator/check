@@ -225,18 +225,18 @@ def check_ports(_: scenario.Scenario) -> None:
     demo = {k: v for k, v in live.c.PORT.items() if not k.startswith(("orch-", "signer-", "sim-"))}
     expect("51 apps: every port its own", len(set(ports.values()) | set(demo.values())), len(ports) + len(demo))
     expect("51 apps: the run's ports above the demo's", min(ports.values()) > max(demo.values()), True)
-    expect("51 apps: the last port", max(ports.values()), base + 100 + 2 * (4 + 51) + 2 + 8 - 1)
+    expect("51 apps: the last port", max(ports.values()), base + 100 + 2 * (4 + 51) + 1 + 8 - 1)
     named = scenario.parse((FORMATS / "first-loop.toml").read_text().replace("borealis", "atlas-metrics"))
     expect("nodes atlas and atlas-metrics: four ports of their own",
            len({v for k, v in live.layout(named, base).items() if k.startswith("orch-")}), 4)
-    # 4 nodes, 50 apps and their 8 offers end at base + 100 + 2 * (4 + 50) + 2 + 8 - 1 = base + 217.
+    # 4 nodes, 50 apps, the directory and their 8 offers end at base + 100 + 2 * (4 + 50) + 1 + 8 - 1 = base + 216.
     fits = scenario.parse(text.replace("count = 3 ", "count = 50 "))
-    expect("a layout ending at 32767 is laid out", max(live.layout(fits, 32550).values()), 32767)
+    expect("a layout ending at 32767 is laid out", max(live.layout(fits, 32551).values()), 32767)
     try:
-        live.layout(fits, 32551)
+        live.layout(fits, 32552)
     except live.c.NotRun as error:
         expect("a layout reaching 32768 is refused, naming the ports and the base",
-               ("218 ports" in str(error), "32551" in str(error)), (True, True))
+               ("217 ports" in str(error), "32552" in str(error)), (True, True))
     else:
         FAILURES.append("a layout reaching 32768 was laid out, expected a refusal")
 
@@ -1786,8 +1786,17 @@ def check_round_bounds(s: scenario.Scenario) -> None:
     job = world.Job(s.apps[0].name, o.offers[0].capability, o.name, o.offers[0].price_micro_usdc)
     try:
         w = world_at(7)
-        w.seen = lambda: clock.update(round=8)  # the round ends while the node's runners register
+        # the round ends while the node's runners register
+        w.offer_act = lambda act: clock.update(round=8) or {"outcome": "succeeded", "code": None, "results": {}}
         stops("an entry the round ended during", lambda: w.enter(o))
+        clock["round"] = 7
+        w = world_at(7)
+        w.published, w.moved, w.offers = {}, True, {o.name: {"caption": (250000, 4)}}
+        w.url = lambda n: f"http://{n}"
+        w.publish = lambda changes: {n: {"blockNumber": "0x1"} for n, _ in changes}
+        w.directory_shows, w.chain_shows = (lambda: True), (lambda: None)
+        w.seen = lambda until=None: clock.update(round=8)  # the round ends before every app shows the publication
+        stops("a publication every app showed only after its round ended", lambda: w.address(1))
         w = world_at(7)
         stops("a job after its round ended", lambda: w.apply(job))
         stops("jobs at once after their round ended", lambda: w.apply_at_once([job]))
@@ -1831,6 +1840,85 @@ def check_round_bounds(s: scenario.Scenario) -> None:
         loop.close()
     expect("a job inside its round is sent", sent, [job])
 
+def check_address_deadline(_: scenario.Scenario) -> None:
+    """A step's publications and clears have one deadline, OFFERS_WAIT, for
+    all it waits on: the directory's addresses, the directory's offers and
+    every app's view. Against a fake clock on which each becomes ready
+    1 s before OFFERS_WAIT after the one before, the step stops at the shared
+    deadline, naming the observation missing; when all are ready within it,
+    the step goes on."""
+    import live
+    lc = live.c
+    s = scenario.read(FORMATS / "first-loop.toml")
+    node = s.orchestrators[0].name
+    want = {(node, "caption", 1)}
+    clock = {"t": 0.0}
+    fake = types.SimpleNamespace(time=lambda: clock["t"], monotonic=lambda: clock["t"],
+                                 sleep=lambda seconds: clock.update(t=clock["t"] + seconds))
+    saved_time, saved_round = live.time, lc.current_round
+    gap = live.OFFERS_WAIT - 1
+
+    class Gateway:  # the third observation: an app's view of the offers
+        capability = "caption"
+
+        def __init__(self, ready_at):
+            self.ready_at = ready_at
+
+        def offers(self):
+            return [(f"http://{node}", "caption", 1)] if clock["t"] >= self.ready_at else None
+
+    def world_with(step: float):
+        w = live.LiveWorld.__new__(live.LiveWorld)
+        w.s, w.say, w.first, w.chain_round = s, (lambda line: None), 1, 1
+        w.published, w.moved, w.offers, w.down = {}, True, {node: {"caption": (2, 4)}}, {}
+        w.url = lambda n: f"http://{n}"
+        w.publish = lambda changes: {n: {"blockNumber": "0x1"} for n, _ in changes}
+        w.directory_shows = lambda: clock["t"] >= step
+        w.chain_shows = lambda: None
+        w.offered = lambda: want
+        w.listed = lambda: want if clock["t"] >= 2 * step else set()
+        w.engines, w.refresh_engines, w.gateways = {}, (lambda: None), {"app": Gateway(3 * step)}
+        return w
+    try:
+        live.time, lc.current_round = fake, (lambda block="latest": 1)
+        clock["t"] = 0.0
+        try:
+            world_with(gap).address(1)
+            FAILURES.append(f"a step whose observations became ready at {gap}, {2 * gap} and {3 * gap} s went on")
+        except lc.Failed as failed:
+            expect("a step past its one deadline stops naming the directory's offers",
+                   ("the directory to list the offers in force" in str(failed), clock["t"] <= live.OFFERS_WAIT + 1),
+                   (True, True))
+        # A directory read that takes its whole time and never answers: the
+        # step still ends by the deadline plus one read.
+        clock["t"] = 0.0
+        slow = world_with(gap)
+        slow.directory_shows = lambda: bool(clock.update(t=clock["t"] + live.DIRECTORY_READ))
+        try:
+            slow.address(1)
+            FAILURES.append("a step whose directory never answered went on")
+        except lc.Failed:
+            expect("a step with slow directory reads ends by its deadline plus one read",
+                   clock["t"] <= live.OFFERS_WAIT + live.DIRECTORY_READ, True)
+        # A slow walk of the Registry's listing comes after the deadline's
+        # observations: a step whose observations are late stops by the
+        # deadline without walking it.
+        clock["t"] = 0.0
+        walked = world_with(gap)
+        walked.chain_shows = lambda: clock.update(t=clock["t"] + 3 * live.OFFERS_WAIT)
+        try:
+            walked.address(1)
+            FAILURES.append("a step whose observations were late went on")
+        except lc.Failed:
+            expect("a step with a slow Registry walk stops by its deadline", clock["t"] <= live.OFFERS_WAIT, True)
+        clock["t"] = 0.0
+        got = world_with(live.OFFERS_WAIT / 4).address(1)
+        expect("a step whose observations are all ready within its deadline goes on", [x["act"] for x in got],
+               ["publish"])
+    finally:
+        live.time, lc.current_round = saved_time, saved_round
+
+
 def check_reads_at_scale(_: scenario.Scenario) -> None:
     """What the live world reads, at a hundred apps, against stand-ins: no
     app's Builder Core reads discovery on a timer, since a hundred of them
@@ -1853,7 +1941,7 @@ def check_reads_at_scale(_: scenario.Scenario) -> None:
         def __init__(self):
             self.snapshot, self.reads = types.SimpleNamespace(runners=()), 0
 
-        async def refresh(self):  # what the discovery service lists now
+        async def refresh(self):  # what the directory lists now
             self.reads += 1
             self.snapshot = types.SimpleNamespace(runners=tuple(types.SimpleNamespace(
                 orchestrator_url=f"http://{n}", app=cap, price_info=types.SimpleNamespace(price=p)) for n, cap, p in listed))
@@ -2836,7 +2924,8 @@ def check_operators(_: scenario.Scenario) -> None:
             record.check_act(line)
         except record.RecordError as error:
             FAILURES.append(f"operator-acts.jsonl line {number}: {error}")
-    expect("operator-acts.jsonl holds every act of an operator", {x["act"] for x in lines} - {"bond"}, set(world.OPERATOR_ACTS))
+    expect("operator-acts.jsonl holds every act of an operator", {x["act"] for x in lines} - {"bond", *world.ADDRESS_ACTS},
+           set(world.OPERATOR_ACTS))
     with tempfile.TemporaryDirectory() as tmp:
         acts, rounds, done = fast_run(s, text, Path(tmp))
         folder = Path(tmp) / "run-0"
@@ -2851,7 +2940,10 @@ def check_operators(_: scenario.Scenario) -> None:
         changed = page.replace(json.dumps(report.embedded(page), sort_keys=True), json.dumps(f, sort_keys=True))
         expect("a report whose offers differ from its record", bool(report.verify(folder, changed)), True)
     expect("operators.toml the fast way", done["code"], record.RECONCILED)
-    own = [a for a in acts if a["who"] in nodes and (a["act"] in world.OPERATOR_ACTS or a["act"] == "bond")]
+    expect("operator-acts.jsonl holds a publication and a clear", {x["act"] for x in lines} & set(world.ADDRESS_ACTS),
+           set(world.ADDRESS_ACTS))
+    own = [a for a in acts if a["who"] in nodes and (a["act"] in world.OPERATOR_ACTS or a["act"] in world.ADDRESS_ACTS
+                                                     or a["act"] == "bond")]
     expect("operator-acts.jsonl recomputes", [x for x in lines if x["outcome"] == "succeeded"], own)
     by = {line["round"]: line["orchestrators"] for line in rounds}
     expect("cygnus' switch, booked once in its round",
@@ -3433,6 +3525,7 @@ def main() -> int:
                        ("the fast way asks the validators case at most twice a round", check_validator_calls), ("what came of a mined act", check_mined),
                        ("a node's redemption out of gas is sent again", check_redeem_again),
                        ("each live round's work in its chain round", check_round_bounds),
+                       ("a step's publications and clears have one deadline", check_address_deadline),
                        ("what a live round reads, at a hundred apps", check_reads_at_scale),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
                        ("the buy after the drain", check_buyback), ("the report's headline", check_headline),

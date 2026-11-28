@@ -1,6 +1,10 @@
 """The round loop every way of running shares: the file's rounds, then the
 drain. A round's steps, in both ways:
 
+0. each node entering in this round enters; then each node's address is
+   published or cleared as its offers stand, and live the run waits until
+   the directory and every app show it (the starting nodes publish at setup,
+   which, as their registration, has no line);
 1. the faults that begin or end at this round (the file's [[faults]]): a
    node stopped or started, until discovery has dropped or listed it again,
    or the keeper stopped for its late blocks;
@@ -9,7 +13,9 @@ drain. A round's steps, in both ways:
    apps that send at once first, together);
 4. every orchestrator and delegator decides from the round's view and the
    world does their acts on stake (strategies.py), the validators first;
-   a node that is down decides nothing, as operator or as validator;
+   a node that is down decides nothing, as operator or as validator; then
+   each node left with no offer clears its address, and the run waits
+   once, live, until the directory and every app show the round's changes;
 5. the authority's announcements of the round (the file's [[announcements]]);
 6. the market step, with [buyback] buys = "on_schedule": the chain's clock
    moves one TWAP interval, each trader's trades of the round, then one buy,
@@ -49,6 +55,7 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> None:
                 say(f"  round {r}: {o.name} entered: " + "; ".join(f"{a['act']} {a.get('capability', '')}".strip()
                                                                   + ("" if a["outcome"] == "succeeded" else f" refused {a['code']}")
                                                                   for a in rec.by_round[r] if a["who"] == o.name))
+        addressed(world, rec, r)
         for f, act in record.fault_lines(s, r):
             world.fault(r, f, act)
             rec.act(record.fault_line(r, f, act))
@@ -89,6 +96,7 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> None:
         decided.update({d.name: strategies.delegate(d, seen(world, rec, d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
                         for d in s.delegators})
         do(world, rec, r, decided)
+        addressed(world, rec, r)
         for a in s.announced(r):
             done = world.announce_group(a)
             rec.act(record.announce_line(a, done["outcome"], done["code"]))
@@ -121,6 +129,13 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> None:
 def rounds_of(rec: record.Record) -> str:
     """What a round line's chain_round is called on the console: a fast run has no chain."""
     return "model round" if rec.run.get("way") == "fast" else "chain round"
+
+
+def addressed(world, rec: record.Record, r: int) -> None:
+    """Each node's address the world published or cleared since it was last
+    asked, as the record's lines."""
+    for line in world.address(r):
+        rec.act(line)
 
 
 def explored(world, rec: record.Record, last: bool = False) -> None:

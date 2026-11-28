@@ -51,6 +51,10 @@ drain: the calculator's `buyback` case for every ticket the record settled,
 then the file's seed of the pool, a poke and, one TWAP interval later, the
 buy, all in the round after the last. What the case bought or refused, and
 what the network held before and after, is run.json's `buyback`.
+A node's address is published once it has an offer in force (at setup, at
+its entry) and cleared once it has none, in the same step, and an app sees
+only the offers of a node whose address is published; neither is a ledger
+step, and there is no delay between a publication and its being seen.
 A fault of [[faults]] changes no ledger step. A down node's offers are in
 no view in its down rounds, so every route chooses among the other nodes,
 and it decides nothing, as operator or as validator; since every job here
@@ -72,7 +76,7 @@ import os
 import figures
 import record
 import scenario
-from world import VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, fails
+from world import VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, addressing, fails
 
 AUTHORITY = "G"  # the Parameters' authority, which announces [deployment]
 # R-25's group numbers, by the names scenario.ADJUSTABLE gives them.
@@ -120,6 +124,7 @@ class FastWorld:
         from reference import Ledger
         self.ledger = Ledger({"authority": AUTHORITY} if s.deployment or s.announcements else {}, parameters)
         self.steps = 0
+        self.addressed: list[dict] = []   # address lines not yet given to the record
         self.counts_from = self.announce(calculate, parameters)
         setup = self.counts_from or 1
         self.setup(setup)
@@ -208,6 +213,22 @@ class FastWorld:
             for i, o in enumerate(starting):
                 self.step(at, "fund", payer=a.name, deposit_micro_usdc=str(a.budget_micro_usdc if i == 0 else 0),
                           node=o.name, earmark_micro_usdc=str(o.face_micro_usdc))
+        self.published = {o.name for o in starting if self.offers[o.name]}  # at setup, as registration: no line
+
+    def readdress(self, round_: int) -> None:
+        """Each node's address published or cleared as its offers now stand
+        (world.addressing), and seen at once: in a run without a chain a node
+        is published from its entry and cleared at its leave."""
+        for n, act in addressing(self.published, self.offers, [o.name for o in self.s.orchestrators]):
+            (self.published.add if act == "publish" else self.published.discard)(n)
+            self.addressed.append(record.address_line(round_, n, act, None, None, round_))
+
+    def address(self, round_: int) -> list[dict]:
+        """The address lines of the file's round so far: each publication or
+        clear its entries and acts on offers have made."""
+        self.readdress(round_)
+        out, self.addressed = self.addressed, []
+        return out
 
     def enter(self, o: scenario.Orchestrator) -> list[tuple[StakeAct, dict]]:
         """A node entering in this round: `register`, its own LPT granted and
@@ -327,7 +348,7 @@ class FastWorld:
                 due = {o.name: int(probe.apply({"step": "probe", "round": str(later), "action": "observe_stake",
                                                 "node": o.name})["stake_wei"]) for o in s.orchestrators}
         down = {o.name for o in s.orchestrators if s.down(o.name, r - self.first + 1)}
-        return {o.name: NodeView({} if o.name in down else
+        return {o.name: NodeView({} if o.name in down or o.name not in self.published else
                                  {c: OfferView(p, k) for c, (p, k) in self.offers[o.name].items()},
                                  (self.fees_by_round[o.name] or [0])[-1], self.stake[o.name], due[o.name],
                                  tuple(self.fees_by_round[o.name]), claimable[o.name], tuple(self.claimed[o.name]),

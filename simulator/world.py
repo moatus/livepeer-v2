@@ -106,8 +106,21 @@ ACTS = {**STAKE_ACTS, **OPERATOR_ACTS}
 VALIDATOR_ACTS = ("opt-in", "vote")
 # A node's address on the Registry (R-01): published while the node has an
 # offer in force, cleared once it has none. Not decided by a strategy: each
-# follows from the node's entry and its acts on offers.
+# follows from the node's entry and its acts on offers (addressing).
 ADDRESS_ACTS = ("publish", "clear")
+
+
+def addressing(published: set[str], offers: dict[str, dict], order: list[str]) -> list[tuple[str, str]]:
+    """Each node whose address changes now, in `order`, with its act: a node
+    with an offer in force and no address publishes one, a node with an
+    address and no offer in force clears it."""
+    out = []
+    for n in order:
+        if offers.get(n) and n not in published:
+            out.append((n, "publish"))
+        elif not offers.get(n) and n in published:
+            out.append((n, "clear"))
+    return out
 
 
 @dataclass(frozen=True)

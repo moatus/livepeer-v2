@@ -344,7 +344,12 @@ Unit = "{price['unit']}"
 
 
 def start_signer(payer: str, node_bin: Path, keyfile: Path, pw: Path, port: int, metrics: int, orchs: list[int]) -> None:
-    """The unmodified node's signer for `payer`, allowed to pay the orchestrators on `orchs`."""
+    """The unmodified node's signer for `payer`. The orchestrators on `orchs`
+    are the sources of the signer's own discovery endpoint
+    (/discover-orchestrators); they do not decide whose tickets it signs.
+    With no ports it is given no list of orchestrators."""
+    listed = ["--orchestrators", ",".join(f"http://127.0.0.1:{p}" for p in orchs),
+              "--discovery-grants", ",".join(f"127.0.0.1:{p}" for p in orchs)] if orchs else []
     price, chain, lim = MANIFEST["price"], MANIFEST["chain"], MANIFEST["signer_limits"]
     d = RUN / f"signer-{payer}"
     d.mkdir(exist_ok=True)
@@ -355,8 +360,7 @@ def start_signer(payer: str, node_bin: Path, keyfile: Path, pw: Path, port: int,
                               "--controller-address", C["Controller"], "--wei-per-usd", price["wei_per_usd"],
                               "--max-hourly-price", lim["max_hourly_price_usd"], "--max-fixed-price", lim["max_fixed_price_usd"],
                               "--max-ticket-ev", lim["max_ticket_ev"], "--max-batch-ev", lim["max_batch_ev"],
-                              "--orchestrators", ",".join(f"http://127.0.0.1:{p}" for p in orchs),
-                              "--discovery-grants", ",".join(f"127.0.0.1:{p}" for p in orchs)], cwd=d)
+                              *listed], cwd=d)
     wait_up(f"signer-{payer}", metrics)
 
 

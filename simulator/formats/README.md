@@ -435,10 +435,10 @@ name:
   less one and its capacity; a withdrawal stops that runner with SIGINT,
   and the example unregisters as it stops. The node still redeems the
   tickets of a runner that has gone. Once a round's acts on offers are
-  done, the run waits until the discovery service lists exactly the offers
-  in force and every app's Builder Core has polled them (it polls each
-  second), so changed offers first enter app views in the next round and no
-  job goes to an offer that has gone. A live round's work stays in its
+  done, the run waits until the on-chain directory lists exactly the offers
+  in force and every app's Builder Core has read them (the run has each
+  read the directory), so changed offers first enter app views in the next
+  round and no job goes to an offer that has gone. A live round's work stays in its
   chain round: a node's entry, a job about to be sent, or the round's acts
   done once that chain round has ended, a reward cut or fee share that
   counts from any round but the next, or a round's end first read once
@@ -712,7 +712,7 @@ settled for it in this chain round, `{gross: count}` (each `FeeSettled`
 live; each redeem that paid, in a world with no chain), which add up to
 its `fees`. Each node's `offers` are those in force once the round's acts are done, by
 capability in byte order, each `{price_micro_usdc, capacity}` (live, read
-from the discovery service's listing at the round's end; {} before it
+from the on-chain directory's listing at the round's end; {} before it
 enters and after it leaves), and its `switches` the round's, each
 `{from, to}`; its `cost` includes each switch at its
 `switch_cost_micro_usdc`. A record from before them has neither key in

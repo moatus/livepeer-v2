@@ -1,8 +1,8 @@
 """The upstream parts a live run uses, each at one commit, fetched and built
 into the run cache and never changed: Builder Core, the gateway SDK it
-embeds, the runner examples (the hello-world runner app) and the node's
-discovery service; and, for a scenario with a gateway app, the inference
-gateway. The node's orchestrator and signer are the demo's (deployments/,
+embeds, the runner examples (the hello-world runner app) and the on-chain
+directory, which lists the nodes whose address is published on the
+Registry; and, for a scenario with a gateway app, the inference gateway. The node's orchestrator and signer are the demo's (deployments/,
 demo/common.py fetch_node).
 
 The Python environment is made here with python3 -m venv and pip, from
@@ -33,7 +33,8 @@ PINS = {
                     "2017a80c740af5fcb0fef4ee84659af9b07fb90c"),
     "runner_examples": ("https://github.com/livepeer/runner-app-examples",
                         "a526b4332ab6e89e9c60f95e20045130a7f301ba"),
-    "discovery": ("https://github.com/livepeer/node", "f45d83fd68f73d195dffe8b45f6cac296d023c49"),
+    "onchain_discovery": ("https://github.com/NE-Build-Track/livepeer-onchain-discovery",
+                          "29c6ad9f4e7a876cccc7f5d0b00fe6c8e36445fa"),
     "inference_gateway": ("https://github.com/NE-Build-Track/inference-gateway",
                           "c68e09c79e0bd7bfaec9f54a2ef39acf38fb8e64"),
 }
@@ -68,15 +69,17 @@ def source(part: str) -> Path:
     return src
 
 
-def discovery() -> Path:
-    """The node's discovery service, built from its pinned commit."""
-    commit = PINS["discovery"][1]
-    binary = CACHE / "bin" / f"livepeer-discovery-{commit[:12]}"
+def directory() -> Path:
+    """The on-chain directory, built from its pinned commit: it walks the
+    Registry's listing, reads each node's published address and serves what
+    each node's own discovery answers, in the node's discovery format."""
+    commit = PINS["onchain_discovery"][1]
+    binary = CACHE / "bin" / f"livepeer-onchain-discovery-{commit[:12]}"
     if not binary.is_file():
-        src = source("discovery")
-        print("  building livepeer-discovery", flush=True)
+        src = source("onchain_discovery")
+        print("  building livepeer-onchain-discovery", flush=True)
         env = {**{k: v for k, v in os.environ.items() if k != "GOFLAGS"}, "GOENV": "off", "GOWORK": "off"}
-        sh(["go", "build", "-o", str(binary), "./cmd/livepeer-discovery"], cwd=src, env=env)
+        sh(["go", "build", "-o", str(binary), "./cmd/livepeer-onchain-discovery"], cwd=src, env=env)
     return binary
 
 
@@ -103,7 +106,7 @@ def prepare() -> tuple[Path, dict]:
     CACHE.mkdir(parents=True, exist_ok=True)
     python, env = environment()
     source("runner_examples")
-    discovery()
+    directory()
     return python, env
 
 

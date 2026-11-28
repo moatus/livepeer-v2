@@ -2,11 +2,17 @@
 
 It deploys the full local system as the demo does (deployments/full-local.json,
 demo/common.py) and starts one unmodified orchestrator per node, one signer per
-app, the discovery service, the keeper and the explorer. The round's steps are
-play.py's; each method below gives its step's detail.
+app, the on-chain directory, the keeper and the explorer. The round's steps
+are play.py's; each method below gives its step's detail.
+
+No list of orchestrators is written for any app, signer or directory. Each
+node publishes its address on the Registry (setServiceURI, from its own
+key) once its offers are up, and clears it once it has none; the pinned
+on-chain directory walks the Registry's listing and serves what each
+listed node's own discovery answers, and every app reads that.
 
 Each app is Builder Core embedded, with a selection policy that offers only the
-node its act names and that reads the discovery service only when the run asks
+node its act names and that reads the directory only when the run asks
 it to, never on a timer; with via = "inference_gateway" it is the unmodified
 inference gateway as its own process (gateway_app.py). Every offer is a runner
 that registers with its node by heartbeat: the unchanged hello-world example,
@@ -37,7 +43,7 @@ import record
 import scenario
 import upstream
 from world import ACTS, OFFER_ACTS, VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, \
-    fails, mined_outcome
+    addressing, fails, mined_outcome
 
 sys.path.insert(0, str(upstream.ROOT / "demo"))
 import common as c  # noqa: E402
@@ -59,7 +65,12 @@ RESERVED = {"deployer", "Treasury", "Keeper", "Redeemer", "G", "Upgrader", "Paus
 # it only when the run asks (refresh_engines). Every app polling each second
 # took most of a round's time from its jobs at 100 apps.
 ENGINE_READS_S = 24 * 3600
-OFFERS_WAIT = 60   # seconds: the most a runner's registration or leaving should take to reach every app
+OFFERS_WAIT = 60   # seconds: the most a runner's registration or leaving, or a node's address, should take to reach every app
+# The on-chain directory's reload of the Registry's listing and its probe of
+# each node: 1 s each, in place of its defaults of an hour and 5 minutes, so a
+# publication or clear shows within a round. Its other settings are its own.
+DIRECTORY_INTERVAL = "1s"
+SERVICE_URI = "setServiceURI(address,string)"
 ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should take to end
 EXPLORER_WAIT = 120
 NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-25)
@@ -97,19 +108,28 @@ STAND_INS = ("An earmark of one ticket face for each node, beside the budget",
              "Builder Core with no usage source: its cost record stays pending")
 
 
-def wait(what: str, ready, seconds: float, every: float = 1.0):
-    end = time.time() + seconds
-    while time.time() < end:
+def wait(what: str, ready, seconds: float, every: float = 1.0, until: float | None = None):
+    """Poll ready() until it answers, for `seconds`, or until the deadline
+    `until` (time.monotonic()) that several waits of one step share. An
+    answer first seen past the deadline is too late, and no sleep runs past
+    it, so a wait ends by its deadline plus one call of ready()."""
+    end = time.monotonic() + seconds if until is None else until
+    while time.monotonic() < end:
         got = ready()
-        if got:
+        if got and time.monotonic() <= end:
             return got
-        time.sleep(every)
-    raise c.Failed(f"timed out after {seconds:.0f} s waiting for {what}")
+        time.sleep(max(0.0, min(every, end - time.monotonic())))
+    raise c.Failed(f"timed out waiting for {what}: {seconds:.0f} s"
+                   + (" for the whole step" if until is not None else ""))
 
 
-def get_json(url: str):
+# seconds: one read of the directory's /discovery, on this machine, while a step's deadline runs
+DIRECTORY_READ = 2
+
+
+def get_json(url: str, timeout: float = 10):
     try:
-        with urllib.request.urlopen(url, timeout=10) as r:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
             return json.loads(r.read())
     except (urllib.error.URLError, ConnectionError, OSError, ValueError):
         return None
@@ -173,7 +193,7 @@ def answers(items: list[tuple[str, str, tuple]]) -> list[list[int]]:
 def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
     """The run's own ports, from the file, beside the demo's below base + 100:
     from base + 100 two per orchestrator (its node and metrics), then two per
-    app (its signer and metrics), then discovery and one runner for each offer
+    app (its signer and metrics), then the directory and one runner for each offer
     a node may make, its offers' and may_offer's. The
     whole layout must lie below PORT_LIMIT, under the ephemeral range, or the
     run is refused before anything starts. With gateway apps, last, one port
@@ -186,8 +206,8 @@ def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
     for a in s.apps:
         ports[f"signer-{a.name}"], ports[f"signer-{a.name}/metrics"] = at, at + 1
         at += 2
-    ports["sim-discovery"], ports["sim-discovery-metrics"] = at, at + 1
-    at += 2
+    ports["sim-discovery"] = at
+    at += 1
     for o in s.orchestrators:
         for x in o.offers + o.may_offer:
             ports[f"offer-{o.name}-{x.capability}"] = at
@@ -367,6 +387,8 @@ class LiveWorld:
         self.validating = any(o.validator for o in s.orchestrators)
         self.votes: dict[str, dict[str, int]] = {o.name: {} for o in s.orchestrators if o.validator}
         self.down: dict[int, dict] = {}               # each fault's index in the file: what was seen of it
+        self.published: dict[str, str] = {}           # each node's address published on the Registry
+        self.moved = False                            # offers changed since every app last saw them
 
     # --- setup ----------------------------------------------------------------
 
@@ -384,13 +406,13 @@ class LiveWorld:
         self.ports()
         c.open_log()
         gateways = bool(s.gateway_apps)
-        c.preflight(["chain", "explorer", "sim-discovery", "sim-discovery-metrics", *(["model"] if gateways else []),
+        c.preflight(["chain", "explorer", "sim-discovery", *(["model"] if gateways else []),
                      *[k for k in c.PORT if k.startswith(("orch-", "signer-", "offer-", "gateway-"))],
                      *([CLOSED_PORT] if gateways else [])], docker=gateways)
         node_bin = self.node_bin = c.fetch_node()
         c.build_ours()
         self.runner_source = upstream.source("runner_examples")
-        discovery = upstream.discovery()
+        directory = upstream.directory()
         if gateways:
             self.gateway_python = upstream.gateway_environment()
             c.start_model(c.fetch_model())
@@ -426,18 +448,22 @@ class LiveWorld:
             self.offers[o.name] = {}
             for x in o.offers:
                 self.start_offer(o.name, x.capability, x.price_micro_usdc, x.capacity)
-        nodes = [c.PORT[f"orch-{o.name}"] for o in s.orchestrators]
-        for a in s.apps:
+        setup_block = max((int(x["blockNumber"], 16) for x in self.publish(self.changes()).values()), default=None)
+        for a in s.apps:  # no ports: no list of orchestrators
             c.start_signer(a.name, node_bin, self.keys[a.name], pw, c.PORT[f"signer-{a.name}"],
-                           c.PORT[f"signer-{a.name}/metrics"], nodes)
-        config = c.RUN / "discovery.toml"
-        config.write_text(f'Listen = "127.0.0.1:{c.PORT["sim-discovery"]}"\n'
-                          f'MetricsListen = "127.0.0.1:{c.PORT["sim-discovery-metrics"]}"\n'
-                          f'Nodes = [{", ".join(json.dumps(self.url(o.name)) for o in s.orchestrators)}]\n'
-                          'Grants = ["127.0.0.1"]\nRefreshInterval = "1s"\n')
-        c.start("discovery", [str(discovery), "--config", str(config)])
+                           c.PORT[f"signer-{a.name}/metrics"], [])
+        c.start("directory", [str(directory), "--rpc-url", c.RPC, "--listen", f"127.0.0.1:{c.PORT['sim-discovery']}",
+                              "--controller", c.C["Controller"], "--service-registry", c.C["Registry"],
+                              "--directory-interval", DIRECTORY_INTERVAL, "--refresh-interval", DIRECTORY_INTERVAL,
+                              "--grants", "127.0.0.1"])
         self.discovery_url = f"http://127.0.0.1:{c.PORT['sim-discovery']}/discovery"
-        wait("the discovery service to list every offer", lambda: self.listed() == self.offered(), 60)
+        listed_by = time.monotonic() + OFFERS_WAIT  # one deadline for the directory's addresses and offers
+        wait("the directory to list every node whose address is published", self.directory_shows, OFFERS_WAIT,
+             until=listed_by)
+        self.chain_shows()
+        wait("the directory to list every offer", lambda: self.listed() == self.offered(), OFFERS_WAIT, until=listed_by)
+        self.say(f"  {', '.join(sorted(self.published))} published their addresses on the Registry by block"
+                 f" {setup_block}; the on-chain directory at {upstream.PINS['onchain_discovery'][1][:12]} lists them")
         accounts = {n: c.ADDR[n] for n in self.names()}
         labels = c.RUN / "labels.json"
         labels.write_text(json.dumps({"scenario": s.name, "accounts": {addr: {"name": n, "simulated": True}
@@ -451,6 +477,7 @@ class LiveWorld:
         self.loop.run_until_complete(self.open_engines())
         self.start_gateways()
         self.seen()
+        self.moved = False
         self.keeper = [str(c.RUN / "bin" / "lp2-keeper"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys["Keeper"]),
                        "--keystore-password-file", str(pw), "--controller-address", c.C["Controller"],
                        "--claims-address", c.C["Claims"], "--poll", "1s"]
@@ -573,6 +600,7 @@ class LiveWorld:
                 capability, usd(self.advertising(node, capability, price)), str(capacity),
                 f"http://127.0.0.1:{c.PORT['model']}", c.MANIFEST["model"]["sha256"]])
             self.offers[node][capability] = (price, capacity)
+            self.moved = True
             return
         c.start(f"offer-{node}-{capability}", [
             sys.executable, str(upstream.HERE / "hello.py"),
@@ -580,6 +608,7 @@ class LiveWorld:
             str(self.s.hold_ms.get(capability, 0)), self.url(node), str(self.secret), capability,
             usd(self.advertising(node, capability, price)), str(capacity)])
         self.offers[node][capability] = (price, capacity)
+        self.moved = True
 
     def stop_offer(self, node: str, capability: str) -> None:
         """A withdrawal: SIGINT to the offer's runner, which unregisters as it stops."""
@@ -593,6 +622,7 @@ class LiveWorld:
         if p.returncode != 0:
             raise c.Failed(f"{node}'s runner for {capability} exited {p.returncode} on SIGINT, not 0")
         del self.offers[node][capability]
+        self.moved = True
 
     def offer_act(self, act: StakeAct) -> dict:
         """An offer or its withdrawal: refused NOT_OFFERED for a capability the
@@ -616,11 +646,15 @@ class LiveWorld:
                 code = refused.code
         return {"outcome": "refused" if code else "succeeded", "code": code, "results": {}}
 
-    def seen(self) -> None:
-        """Wait until the discovery service lists exactly the offers in force,
-        at their advertised prices, and every app's Builder Core has read them."""
+    def seen(self, until: float | None = None) -> None:
+        """Wait until the directory lists exactly the offers in force,
+        at their advertised prices, and every app's Builder Core has read
+        them: both within OFFERS_WAIT, or by the deadline `until` of the
+        step that asks."""
+        until = time.monotonic() + OFFERS_WAIT if until is None else until
         want = self.offered()
-        wait("the discovery service to list the offers in force", lambda: self.listed() == want, OFFERS_WAIT, every=0.25)
+        wait("the directory to list the offers in force", lambda: self.listed() == want, OFFERS_WAIT, every=0.25,
+             until=until)
         urls = {self.url(o.name): o.name for o in self.s.orchestrators}
 
         def gateways_see() -> bool:
@@ -637,7 +671,7 @@ class LiveWorld:
                          is not None else None) for r in engine.discovery.snapshot.runners} == want
                        for engine, _, _ in self.engines.values()) and gateways_see()
         try:
-            wait("every app's Builder Core to read the offers in force", read, OFFERS_WAIT, every=0.25)
+            wait("every app's Builder Core to read the offers in force", read, OFFERS_WAIT, every=0.25, until=until)
         except c.Failed:
             raise c.Failed(f"an app's Builder Core did not see the offers in force, {sorted(want)}, within {OFFERS_WAIT} s")
 
@@ -654,7 +688,9 @@ class LiveWorld:
         """A node entering in this round, before anyone sees it: it registers
         and bonds its own stake through lp2-stake, each app funds an earmark
         of one face toward it, its node starts, and its offers' runners
-        register. Each act with what came of it."""
+        register. Each act with what came of it. It publishes its address,
+        and the run waits for every app to see it, in the round's next step
+        (address)."""
         out = [(StakeAct(o.name, "register", {}), None)]
         out[0] = (out[0][0], self.stake_act(out[0][0]))
         wei = o.self_stake_lpt * scenario.LPT_WEI
@@ -669,10 +705,9 @@ class LiveWorld:
             act = StakeAct(o.name, "offer", {"capability": x.capability, "price_micro_usdc": x.price_micro_usdc,
                                              "capacity": x.capacity})
             out.append((act, self.offer_act(act)))
-        self.seen()
         self.in_round(f"{o.name}'s entry")
         self.say(f"    {o.name} registered in chain round {c.current_round()}: isRegistered"
-                 f" {c.call(c.C['Registry'], 'isRegistered(address)', c.ADDR[o.name])}, its offers listed {sorted(self.offers[o.name])}")
+                 f" {c.call(c.C['Registry'], 'isRegistered(address)', c.ADDR[o.name])}, its offers up {sorted(self.offers[o.name])}")
         return out
 
     def start_orchestrator(self, o: scenario.Orchestrator, node_bin: Path, pw: Path) -> None:
@@ -693,14 +728,113 @@ class LiveWorld:
             "--ticket-face-value", str(o.face_micro_usdc), "--ticket-win-prob", price["ticket_win_prob"]], cwd=d)
         c.wait_up(f"orchestrator-{o.name}", metrics)
 
+    # --- each node's address on the Registry --------------------------------
+
+    def changes(self) -> list[tuple[str, str]]:
+        """Each node whose address its offers now change (world.addressing)."""
+        return addressing(set(self.published), self.offers, [o.name for o in self.s.orchestrators])
+
+    def publish(self, changes: list[tuple[str, str]]) -> dict[str, dict]:
+        """Each change sent at once, from each node's own key (its operator
+        key, R-26): setServiceURI(node, its URL) to publish, the empty string
+        to clear, each asked first and sent with a fifth over its estimate,
+        as lp2-stake sends. Each receipt, by node; a refused one stops the run."""
+        def one(change: tuple[str, str]) -> tuple[str, dict]:
+            n, act = change
+            uri = self.url(n) if act == "publish" else ""
+            args = (c.ADDR[n], uri)
+            call = {"from": c.ADDR[n], "to": c.C["Registry"], "data": c.sh(["cast", "calldata", SERVICE_URI, *args])}
+            asked = c.rpc_batch([("eth_estimateGas", [call])])[0]
+            if "error" in asked:
+                raise c.Failed(f"{n}'s {act} of its address on the Registry was refused: {asked['error']}")
+            gas = int(asked["result"], 16)
+            got = self.send_own(n, SERVICE_URI, args, gas + gas // 5, to="Registry")
+            if got["status"] != "0x1":
+                raise c.Failed(f"{n}'s {act} of its address on the Registry reverted when mined:"
+                               f" {reverted_with(got['transactionHash'])}")
+            return n, got
+        with ThreadPoolExecutor(max(1, min(ACTING, len(changes)))) as pool:
+            done = dict(pool.map(one, changes))
+        for n, act in changes:
+            if act == "publish":
+                self.published[n] = self.url(n)
+            else:
+                del self.published[n]
+        return done
+
+    def directory_shows(self) -> bool:
+        """The directory lists, as the nodes it queries, exactly the published
+        addresses, a node a fault has stopped aside (it keeps its address, and
+        the directory drops what it cannot reach)."""
+        doc = get_json(self.discovery_url, timeout=DIRECTORY_READ)
+        if not isinstance(doc, list):
+            return False
+        got = {x.get("url") for e in doc if isinstance(e, dict) for x in e.get("nodes") or []}
+        down = {self.url(n) for n in self.stopped()}
+        return got - down == set(self.published.values()) - down
+
+    def chain_shows(self) -> None:
+        """The Registry's listing, walked as the directory walks it, holds
+        exactly the published addresses, each under the node that published
+        it: the URL an app is sent to is tied to the node it pays, and a
+        ticket's recipient is reconciled against that node."""
+        reg, got = c.C["Registry"], {}
+        at = f"0x{c.call(reg, 'getFirstTranscoderInPool()'):040x}"
+        for _ in range(c.call(reg, "getTranscoderPoolSize()")):
+            raw = c.rpc("eth_call", [{"to": reg, "data": c.calldata("getServiceURI(address)", at)}, "latest"])[2:]
+            length = int(raw[64:128], 16)
+            got[c.name(at)] = bytes.fromhex(raw[128:128 + 2 * length]).decode()
+            at = f"0x{c.call(reg, 'getNextTranscoderInPool(address)', at):040x}"
+        if got != self.published:
+            raise c.Failed(f"the Registry's listing is {got}, not the addresses published, {self.published}")
+
+    def address(self, r: int) -> list[dict]:
+        """The step's publications and clears (world.addressing), sent
+        together; then one deadline, OFFERS_WAIT from the step's start, by which the
+        directory lists exactly the published nodes and the directory and
+        every app's Builder Core show the offers in force, each observation
+        named when it is the one missing. Once they have, one walk of the
+        Registry's listing checks that it is the published nodes; it is a
+        check of what was seen, not a wait, and is outside the deadline.
+        Each change as its line of the record, with the block of its receipt
+        and the file round it was seen in."""
+        changes = self.changes()
+        if not changes and not self.moved:
+            return []
+        began = time.monotonic()
+        until = began + OFFERS_WAIT
+        sent = self.publish(changes)
+        if changes:
+            wait("the directory to show the round's publications and clears", self.directory_shows, OFFERS_WAIT,
+                 every=0.25, until=until)
+        self.seen(until)
+        if changes:
+            self.chain_shows()
+        self.moved = False
+        self.in_round("the round's publications, clears and offers")
+        seen = c.current_round() - self.first + 1
+        if changes:
+            self.say("    " + "; ".join(f"{n} {'published ' + self.url(n) if act == 'publish' else 'cleared its address'}"
+                                        f" (block {int(sent[n]['blockNumber'], 16)})" for n, act in changes)
+                     + f"; shown by the directory and every app's Builder Core in {time.monotonic() - began:.1f} s")
+        else:
+            self.say(f"    the changed offers were listed and seen by every app's Builder Core in"
+                     f" {time.monotonic() - began:.1f} s")
+        return [record.address_line(r, n, act, self.url(n) if act == "publish" else None,
+                                    int(sent[n]["blockNumber"], 16), seen) for n, act in changes]
+
+    def stopped(self) -> set:
+        """Each node a fault has stopped and not yet started again."""
+        return {self.s.faults[i].node for i, seen in self.down.items()
+                if self.s.faults[i].service == scenario.NODE_SERVICE and seen.get("started_chain_round") is None}
+
     def offered(self) -> set:
         """Each (node, capability, advertised price) in force that discovery
         can list: a node a fault has stopped and not yet started again is left
         out, its offers standing. It reads the stops and starts that have run,
         not the file's schedule, so a wait before the round's faults (a later
         node's entry) expects what discovery lists then."""
-        stopped = {self.s.faults[i].node for i, seen in self.down.items()
-                   if self.s.faults[i].service == scenario.NODE_SERVICE and seen.get("started_chain_round") is None}
+        stopped = self.stopped()
         return {x for n in self.offers if n not in stopped for x in self.offered_by(n)}
 
     def offered_by(self, node: str) -> set:
@@ -708,14 +842,14 @@ class LiveWorld:
         return {(node, cap, self.advertising(node, cap, price)) for cap, (price, _) in self.offers.get(node, {}).items()}
 
     def listed(self) -> set:
-        """Each (node, capability, advertised price) the discovery service lists now."""
+        """Each (node, capability, advertised price) the directory lists now."""
         return {(n, cap, price - 1) for n, mine in self.listing().items() for cap, (price, _) in mine.items()}
 
     def listing(self) -> dict[str, dict[str, tuple[int, int]]]:
-        """Each node's runners as the discovery service lists them now, by
+        """Each node's runners as the directory lists them now, by
         capability: (price, capacity), the price being the advertised one
         and one (convention 2)."""
-        doc = get_json(self.discovery_url) or []
+        doc = get_json(self.discovery_url, timeout=DIRECTORY_READ) or []
         by_url = {self.url(o.name): o.name for o in self.s.orchestrators}
         out: dict[str, dict[str, tuple[int, int]]] = {}
         for e in doc:
@@ -1060,13 +1194,13 @@ class LiveWorld:
             self.votes[act.who][a["target"]] = a["score"]
         return {"outcome": "succeeded", "code": None, "results": {}}
 
-    def send_own(self, who: str, signature: str, args: tuple, gas: int) -> dict:
-        """Send to Scores as `who`'s own key, which its node also signs its
-        redemptions with: an answer that is not a receipt (a nonce the node's
-        own transaction took) is sent again, up to SEND_TRIES times, and one
-        that names its transaction is waited for."""
+    def send_own(self, who: str, signature: str, args: tuple, gas: int, to: str = "Scores") -> dict:
+        """Send to a contract (Scores unless named) as `who`'s own key, which
+        its node also signs its redemptions with: an answer that is not a
+        receipt (a nonce the node's own transaction took) is sent again, up
+        to SEND_TRIES times, and one that names its transaction is waited for."""
         for _ in range(SEND_TRIES):
-            got = c.send(c.KEY[who], c.C["Scores"], signature, *args, gas=gas)
+            got = c.send(c.KEY[who], c.C[to], signature, *args, gas=gas)
             if "status" in got:
                 return got
             if got.get("transactionHash"):
@@ -1092,12 +1226,9 @@ class LiveWorld:
             for i, got in enumerate(came):
                 if got["outcome"] == "out_of_gas":
                     raise c.Failed(f"{who}'s {acts[who][i].act} ran out of gas: {got['detail']}")
-        if any(a.act in OFFER_ACTS for mine in acts.values() for a in mine):
-            began = time.monotonic()
-            self.seen()
-            self.say(f"    the changed offers were listed and seen by every app's Builder Core in"
-                     f" {time.monotonic() - began:.1f} s")
-        # Every act was mined, and every change seen, before this look: all in the round.
+        # Every act was mined before this look: all in the round. The changed
+        # offers, and any address they change, are waited for in the round's
+        # next step (address).
         self.in_round("the round's acts on stake and offers")
         return done
 
