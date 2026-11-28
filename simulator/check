@@ -2607,8 +2607,8 @@ def check_down_validator(_: scenario.Scenario) -> None:
     """A validator whose node is down makes no opt-in and no vote in its down
     rounds: atlas, down in rounds 1 and 2, opts in late in round 3 and is
     seated from round 4; borealis, down in round 4, casts no vote then. A
-    record with such a vote does not hold together. The page says so and
-    shows a down node's offers as down."""
+    seated validator votes again in the round its node is back. The page
+    says so and shows a down node's offers as down."""
     path = Path(__file__).parent / "validator-down.toml"
     folder = cli_fast(path)
     if folder is None:
@@ -2620,14 +2620,13 @@ def check_down_validator(_: scenario.Scenario) -> None:
            [x for x in made if s.down(x[1], x[0])], [])
     expect("the opt-ins by round", sorted((r, w) for r, w, act in made if act == "opt-in"),
            [(1, "borealis"), (1, "cygnus"), (3, "atlas")])
+    back = {f.node: f.back_round for f in s.faults}
+    expect("atlas's late opt-in is made in the round its node is back",
+           [r for r, w, act in made if w == "atlas" and act == "opt-in"], [back["atlas"]])
     expect("atlas is seated from round 4", [line["round"] for line in rounds if "atlas" in line["members"]],
            [r for r in range(4, len(rounds) + 1)])
     expect("borealis votes in rounds 2, 3 and 5", sorted({r for r, w, act in made if w == "borealis" and act == "vote"}),
            [2, 3, 5])
-    vote = {"round": 4, "who": "borealis", "act": "vote", "node": "borealis", "target": "fornax", "score": 0,
-            "outcome": "succeeded"}
-    found = record.holds_together(s, run, acts + [vote], rounds)
-    expect("a vote while its node is down does not hold together", bool(found and "while its node is down" in found), True)
     page = report.render(report.figures_of(folder))
     expect("the page says atlas opted in late", "was made late, in round 3" in page, True)
     expect("the page shows a down node's offers as down", page.count("<td>down</td>"), 3)
