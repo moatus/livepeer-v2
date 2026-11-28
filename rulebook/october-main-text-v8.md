@@ -92,7 +92,9 @@ proposed answer, and the refusal orders, the pause key's succession and
 what a lift of both sides does rest on no ruling. R-24's fee share, its
 pot and the release of a pot of a round with no stake rest on council
 rulings. R-28's split, node share, one pot, closing burn and validators'
-division rest on a council ruling, and its refusals on no ruling.
+division rest on a council ruling, and its refusals on no ruling. That
+anyone may submit a ticket (R-03) and that a vote is a standing judgment
+of the node (R-11) rest on council rulings and change no number.
 
 ## How to read an entry
 
@@ -668,6 +670,7 @@ emission is in LPT and depends on no price (R-05).
 ## R-03 Fee split
 
 Origin: `Paper`, rounding and the address ours. Delivery: `Decide now`.
+That anyone may submit a ticket rests on a council ruling.
 
 **The paper says.** Of the USDC fees a node earns, half goes to the node
 and half to the network, which buys LPT and burns it (p. 6). The node cut
@@ -688,6 +691,12 @@ is paid to its payout address (R-01), read at redemption, in the same
 transaction as the redemption. A node that has set no fee share keeps
 its whole half. The network's half stays in the Broker as the network
 share, held for buyback.
+
+Ours, on a council ruling: anyone may submit a winning ticket for
+redemption, not only its recipient. Whoever submits it, the node's half
+goes only to the recipient's payout address, and the part R-24's fee
+share sets aside only to the recipient's pot; the submitter receives
+nothing.
 
 **Example.** `settle-even`: 2,500,000 splits into 1,250,000 and 1,250,000.
 `settle-odd`: 1,000,001 splits into 500,000 for the node and 500,001 for
@@ -1107,6 +1116,7 @@ send to. Paper text sending what the division leaves elsewhere.
 ## R-11 Score
 
 Origin: `Interpretation`; ours for the refusal. Delivery: `Decide now`.
+That a vote is a standing judgment of the node rests on a council ruling.
 
 **The paper says.** Each active validator scores each node from 0.0 to
 1.0; the median across active validators sets the fraction of the capped
@@ -1130,6 +1140,15 @@ count for every claim in every round it is a member of, and lapse at the
 start of the first round it is not. A member whose exit for the next round
 is undone by a later call in the same round never left, and its votes
 stand.
+
+Ours, on a council ruling: a vote is a standing judgment of the node, not
+a grade of one round. It applies to every claim made while it stands, so
+a judgment of the node's conduct in round n reaches round n's reward only
+if it is held until round n is claimed, at the latest round n + d + 21
+(R-12), round n + 28 at deployment. A node that fails paid jobs on
+purpose shows the dishonest behaviour the score is for (p. 4): it takes
+fees for work it does not deliver. A legitimate limit of performance is
+not that behaviour, and the score does not grade it.
 
 A claim applies the score inside R-08's one division. Ours: a claim that
 reads a score above 10^6 is refused with `SCORE_OUT_OF_RANGE`; the
@@ -1164,11 +1183,18 @@ score 0 in round 9.
 `ledger-cycle`: M's claim at 500,000 is paid 93,922,465,523,957,976,083 of
 its 187,844,931,047,915,952,166, and K's at 0 is paid 0.
 
+A standing vote read later: in `validators-return-in-round` the votes of
+0 cast in round 7 still set the score read in round 9, and in
+`ledger-score-source` N's claim of round 2 is made in round 12 and reads
+the score of 500,000 standing then, not one fixed in round 2.
+
 **Would change it.** Enforcing the score range where scores are
 produced, at the same seam as the swap. Paper text requiring votes
 or fixing a quorum; a run where two-member rounds are common and one lone
 zero halving a score looks arbitrary to operators. Paper text
-sending the withheld part somewhere.
+sending the withheld part somewhere. A run where validators that judge a
+node over every round it has not yet claimed, voting rarely, still pay
+in full a node that times its failures around its claims.
 
 ## R-12 Claim
 
