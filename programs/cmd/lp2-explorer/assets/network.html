@@ -38,6 +38,12 @@
 {{end}}{{else}}<tr><td colspan="2" class="empty">{{$.Missing}}</td></tr>
 {{end}}<tr><th>Buyback executor in force</th><td>{{with $.Who $.Doc.Executor}}{{template "address" .}}{{else}}{{$.Missing}}{{end}}</td></tr>
 </table></div></section>
+<section><div class="head"><h2>Traders at the pool</h2><p>Each account that traded at the pool the buyback buys from, other than the buyback itself: the rounds it swapped in and the rounds it added depth in, from the pool's events.</p></div>
+<div class="card"><table><tr><th>Trader</th><th>Address</th><th>Swapped in rounds</th><th>Added depth in rounds</th></tr>
+{{if $.Read}}{{range $.Doc.Traders}}<tr><td>{{template "who" .Named}}</td><td class="mono">{{.Address.Hex}}</td><td>{{range $i, $r := .Swaps}}{{if $i}}, {{end}}{{$r}}{{else}}none{{end}}</td><td>{{range $i, $r := .Adds}}{{if $i}}, {{end}}{{$r}}{{else}}none{{end}}</td></tr>
+{{else}}<tr><td colspan="4" class="empty">None</td></tr>
+{{end}}{{else}}<tr><td colspan="4" class="empty">{{$.Missing}}</td></tr>
+{{end}}</table></div></section>
 <p class="dim note">Fees by round, every buy and what each round minted and never minted are on <a href="/rounds">Rounds</a>.{{with $.Doc.ComputedCheck}} Each ended round's computed figures, checked against its payments on chain: {{.Matched}} rounds agree, {{.Unchecked}} have no payment that constrains them yet{{if .CatchingUp}}, {{.CatchingUp}} are still being read{{end}}.{{end}}</p>
 {{end}}
 {{define "balancemark"}}<span class="computed" title="computed from the rulebook (R-08) from the fees and stakes read; no payment on chain checks it directly">computed</span>{{end}}

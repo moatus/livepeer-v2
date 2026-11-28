@@ -49,11 +49,12 @@ import (
 
 // Format is the file's format. A reader reads an earlier format only to
 // rebuild it, and refuses any other.
-const Format = 3
+const Format = 4
 
 // rebuilt says whether a reader empties a file of format f and reads it
 // again: format 1 lacked the events of Claims' share mints and of what is
-// bought and not burned, format 2 the StakeLedger's bond events.
+// bought and not burned, format 2 the StakeLedger's bond events, format 3
+// the trades at the deployment's pool.
 func rebuilt(f int) bool { return f >= 1 && f < Format }
 
 // FileName is the index's file in its folder.
@@ -99,6 +100,7 @@ type Index struct {
 
 	first     uint64
 	deployed  *common.Address // the deployment's executor, read once
+	pool      *common.Address // the deployment's pool, read once
 	rollbacks int
 	// PageBlocks is the most blocks one eth_getLogs asks for. An answer
 	// that says the range or the result is too large halves it, down to 1.
@@ -353,7 +355,7 @@ func (ix *Index) reset() error {
 	if err := ix.file.Sync(); err != nil {
 		return err
 	}
-	ix.seen, ix.totals, ix.through, ix.resumed, ix.deployed = map[key]bool{}, newTotals(), nil, nil, nil
+	ix.seen, ix.totals, ix.through, ix.resumed, ix.deployed, ix.pool = map[key]bool{}, newTotals(), nil, nil, nil, nil
 	ix.rollbacks++
 	return nil
 }
@@ -394,7 +396,8 @@ func (ix *Index) Watched() []common.Address {
 }
 
 // emitters is which contract may emit each event the index knows. Bought
-// comes from any executor watched.
+// comes from any executor watched, Swap and Mint from the deployment's
+// pool (readPage).
 func emitters(c Contracts) map[string]common.Address {
 	return map[string]common.Address{"NodeRegistered": c.Registry, "Funded": c.Broker, "Released": c.Broker,
 		"FeeSettled": c.Broker, "FeeShared": c.Broker, "FeeShareSet": c.Broker, "FeesWithdrawn": c.Broker,
@@ -451,11 +454,18 @@ func (ix *Index) CatchUp(ctx context.Context, src *Source, c Contracts, head uin
 	changed := 0
 	for {
 		if ix.deployed == nil {
-			a, err := ix.deploymentExecutor(ctx, src, c)
+			a, err := deploymentValue(ctx, src, c, GroupExecutor, "the deployment's buyback executor")
 			if err != nil {
 				return err
 			}
 			ix.deployed = &a
+		}
+		if ix.pool == nil {
+			a, err := deploymentValue(ctx, src, c, groupPool, "the deployment's buyback pool")
+			if err != nil {
+				return err
+			}
+			ix.pool = &a
 		}
 		next := ix.first
 		if ix.through != nil {
@@ -517,22 +527,23 @@ func (ix *Index) CatchUp(ctx context.Context, src *Source, c Contracts, head uin
 // Rollbacks counts the times the index read again from the first block.
 func (ix *Index) Rollbacks() int { return ix.rollbacks }
 
-// deploymentExecutor is the executor the deployment named for its first
-// round: the round clock starts at round 1 (R-18).
-func (ix *Index) deploymentExecutor(ctx context.Context, src *Source, c Contracts) (common.Address, error) {
-	data, err := ABI.Pack("valuesAt", big.NewInt(GroupExecutor), big.NewInt(1))
+// deploymentValue is the first value of a group as the deployment named it
+// for its first round, as an address: the round clock starts at round 1
+// (R-18). The executor (group 10) and the pool (group 9's first value).
+func deploymentValue(ctx context.Context, src *Source, c Contracts, group int64, what string) (common.Address, error) {
+	data, err := ABI.Pack("valuesAt", big.NewInt(group), big.NewInt(1))
 	if err != nil {
 		panic(err)
 	}
 	var out hexutil.Bytes
 	req := []rpc.BatchElem{{Method: "eth_call", Args: []any{map[string]any{"to": c.Parameters, "data": hexutil.Bytes(data)}, "latest"}, Result: &out}}
-	src.Send(ctx, "the deployment's buyback executor", req)
+	src.Send(ctx, what, req)
 	if req[0].Error != nil {
-		return common.Address{}, fmt.Errorf("the deployment's buyback executor: %w", req[0].Error)
+		return common.Address{}, fmt.Errorf("%s: %w", what, req[0].Error)
 	}
 	v, err := ABI.Unpack("valuesAt", out)
 	if err != nil {
-		return common.Address{}, fmt.Errorf("the deployment's buyback executor: %w", err)
+		return common.Address{}, fmt.Errorf("%s: %w", what, err)
 	}
 	if vs := v[0].([]*big.Int); len(vs) > 0 {
 		return common.BigToAddress(vs[0]), nil
@@ -587,6 +598,14 @@ func (ix *Index) readPage(ctx context.Context, src *Source, c Contracts, from, t
 		return nil, common.Hash{}, fmt.Errorf("block %d: %w", to, errChanged)
 	}
 	emitter := emitters(c)
+	contracts := []common.Address{c.Registry, c.Broker, c.Claims, c.Clock, c.Parameters, c.Ledger}
+	// The trades at the deployment's pool: none are read when it names none.
+	if ix.pool != nil && *ix.pool != (common.Address{}) {
+		emitter["Swap"], emitter["Mint"] = *ix.pool, *ix.pool
+		contracts = append(contracts, *ix.pool)
+	} else {
+		emitter["Swap"], emitter["Mint"] = common.Address{}, common.Address{}
+	}
 	var topics []common.Hash
 	for _, ev := range ABI.Events {
 		topics = append(topics, ev.ID)
@@ -596,7 +615,7 @@ func (ix *Index) readPage(ctx context.Context, src *Source, c Contracts, from, t
 	var found []common.Address // executors this page announces, not yet the index's
 	for {
 		watched := append(ix.Watched(), found...)
-		addresses := append([]common.Address{c.Registry, c.Broker, c.Claims, c.Clock, c.Parameters, c.Ledger}, watched...)
+		addresses := append(slices.Clone(contracts), watched...)
 		var logs []types.Log
 		req := []rpc.BatchElem{{Method: "eth_getLogs", Result: &logs, Args: []any{map[string]any{
 			"fromBlock": hexutil.EncodeUint64(from), "toBlock": hexutil.EncodeUint64(to),

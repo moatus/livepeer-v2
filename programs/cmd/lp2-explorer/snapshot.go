@@ -340,6 +340,14 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 
 	// The network.
 	net.Executor = asAddress(r.first(executor))
+	net.Traders = []PoolTrader{}
+	for _, a := range t.Traders {
+		if !slices.Contains(e.ix.Watched(), a) {
+			x := t.TraderOf[a]
+			net.Traders = append(net.Traders, PoolTrader{Named: Named{Address: a},
+				Swaps: append([]uint64{}, x.Swaps...), Adds: append([]uint64{}, x.Adds...)})
+		}
+	}
 	net.TotalStake = r.int(totalStake)
 	var validators *[]common.Address
 	if members != nil {

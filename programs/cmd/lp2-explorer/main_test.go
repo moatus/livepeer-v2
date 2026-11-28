@@ -45,10 +45,12 @@ var (
 	scoresAt     = common.HexToAddress("0xc8")
 	executorAt   = common.HexToAddress("0xc9")
 	lptAt        = common.HexToAddress("0xca")
+	poolAt       = common.HexToAddress("0xcb")
 	nodeAt       = common.HexToAddress("0xa1")
 	payoutAt     = common.HexToAddress("0xa2")
 	validatorAt  = common.HexToAddress("0xa3")
 	payerAt      = common.HexToAddress("0xb1")
+	traderAt     = common.HexToAddress("0xb2")
 )
 
 var testConfig = config{controller: controllerAt, params: paramsAt, ledger: ledgerAt, claims: claimsAt,
@@ -235,6 +237,8 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 			out = []any{[]*big.Int{n(0), n(840), n(1)}}
 		case groupBuyback:
 			out = []any{[]*big.Int{n(f.burn), n(0), n(0)}}
+		case 9: // the buyback's pool, TWAP seconds, bound and rounds between buys
+			out = []any{[]*big.Int{new(big.Int).SetBytes(poolAt.Bytes()), n(3600), n(10_000), n(1)}}
 		}
 	case to == ledgerAt && m.Name == "stakeAt":
 		out = []any{wei(f.stake)}
@@ -687,6 +691,39 @@ func TestLabelsNameAccounts(t *testing.T) {
 	m := getJSON(t, h, "/apps.json")
 	if m["apps"].([]any)[0].(map[string]any)["label"] != "P2" || !strings.Contains(fmt.Sprint(m["unavailable"]), "the labels file") {
 		t.Errorf("a file that cannot be read: %v", m)
+	}
+}
+
+// An account that trades at the deployment's pool is listed on Network as
+// a trader, named by the labels file, as is one that only added depth;
+// the buyback's own swaps and a Swap of another contract are not.
+func TestTradersAtThePoolAreNamed(t *testing.T) {
+	f := newFake()
+	other := common.HexToAddress("0xdd")
+	f.logs = append(deployment(),
+		event(poolAt, "Swap", 905, traderAt, n(30), n(0), n(0), n(5), traderAt),
+		event(poolAt, "Swap", 950, executorAt, n(7), n(0), n(0), n(1), executorAt),
+		event(other, "Swap", 951, other, n(1), n(0), n(0), n(1), other),
+		event(poolAt, "Mint", 995, traderAt, n(500), n(100)), event(poolAt, "Mint", 996, other, n(1), n(1)))
+	labels := filepath.Join(t.TempDir(), "labels.json")
+	if err := os.WriteFile(labels, []byte(`{"scenario": "market", "accounts": {"`+traderAt.Hex()+`": {"name": "trader", "simulated": true}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig
+	cfg.labels = labels
+	e := newTestExplorer(t, f, cfg)
+	h := handler(e)
+	e.cycle(context.Background())
+	got := fmt.Sprint(getJSON(t, h, "/network.json")["traders"])
+	want := fmt.Sprint([]any{map[string]any{"address": traderAt.Hex(), "label": "trader", "simulated": true,
+		"swap_rounds": []any{11.0}, "depth_added_rounds": []any{12.0}}, map[string]any{"address": other.Hex(), "label": nil,
+		"simulated": false, "swap_rounds": []any{}, "depth_added_rounds": []any{12.0}}})
+	if got != want {
+		t.Errorf("traders: %s, want %s", got, want)
+	}
+	page := get(t, h, "/network")
+	if !strings.Contains(page, "Traders at the pool") || !strings.Contains(page, `trader <span class="mono dim" title="`+traderAt.Hex()+`">`) {
+		t.Errorf("the network page does not name the trader")
 	}
 }
 

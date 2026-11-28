@@ -81,6 +81,13 @@ type Buy struct {
 	USDCIn, LPTBought, Burned *big.Int
 }
 
+// Trader is an account's trades at the deployment's pool: its swaps, each
+// the account a Swap sent its output to, and the depth it added, each Mint
+// the account sent, with the round each ran in.
+type Trader struct {
+	Swaps, Adds []uint64
+}
+
 // FeeShare is a node's fee share as its FeeShareSet events give it (R-24):
 // what it keeps of its USDC half, in millionths, as of the last share that
 // counted before the pending one (nil: never set, 10^6), and the pending
@@ -134,6 +141,21 @@ type Totals struct {
 	// node, and a TransferStarted or TransferUnbonded both its nodes. A
 	// pair stays once found, whatever its bond is now.
 	Holders map[common.Address][]common.Address
+	// Traders is each account that traded at the deployment's pool, in
+	// the order it first did; TraderOf its trades.
+	Traders  []common.Address
+	TraderOf map[common.Address]*Trader
+}
+
+// trader is a's trades at the pool, a listed once.
+func (t *Totals) trader(a common.Address) *Trader {
+	x, ok := t.TraderOf[a]
+	if !ok {
+		x = &Trader{}
+		t.TraderOf[a] = x
+		t.Traders = append(t.Traders, a)
+	}
+	return x
 }
 
 // pair adds holder to node's holders, once.
@@ -180,7 +202,7 @@ func newTotals() *Totals {
 		Unpaid:    map[uint64]Burn{},
 		FeeShares: map[common.Address]*FeeShare{}, FeePots: map[common.Address]map[uint64]*big.Int{},
 		FeesOut: map[common.Address]map[common.Address]*big.Int{}, Released: map[common.Address]map[common.Address]*big.Int{},
-		Holders: map[common.Address][]common.Address{}}
+		Holders: map[common.Address][]common.Address{}, TraderOf: map[common.Address]*Trader{}}
 }
 
 func (t *Totals) payer(a common.Address) *Payer {
@@ -294,6 +316,12 @@ func (t *Totals) fold(e *Event) {
 				t.Executors[common.BigToAddress(v)] = true
 			}
 		}
+	case "Swap":
+		x := t.trader(e.Addr("to"))
+		x.Swaps = append(x.Swaps, t.Now)
+	case "Mint":
+		x := t.trader(e.Addr("sender"))
+		x.Adds = append(x.Adds, t.Now)
 	case "Bought":
 		t.Buys = append(t.Buys, Buy{Executor: e.Address, Round: e.Int("round").Uint64(), Block: e.Block, Tx: e.Tx,
 			USDCIn: e.Int("usdcIn"), LPTBought: e.Int("lptBought"), Burned: e.Int("burned")})

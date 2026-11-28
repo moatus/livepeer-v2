@@ -113,6 +113,18 @@ type NetworkDoc struct {
 	Minted          MintedRounds    `json:"rounds"`
 	ComputedCheck   *ComputedCheck  `json:"computed_check"`
 	MFS             *MFSBalance     `json:"mfs"`
+	Traders         []PoolTrader    `json:"traders"`
+}
+
+// PoolTrader is an account that traded at the deployment's pool, the one
+// its buyback buys from, other than a buyback executor: the round of each
+// swap whose output it took (Swap's to) and of each time it added depth
+// (Mint's sender), from the pool's events. Listed in the order each first
+// traded.
+type PoolTrader struct {
+	Named
+	Swaps []uint64 `json:"swap_rounds"`
+	Adds  []uint64 `json:"depth_added_rounds"`
 }
 
 // MFSBalance is how well the nodes' work matches their stake (R-08): the

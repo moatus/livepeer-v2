@@ -387,11 +387,12 @@ func TestABoughtRoundWhoseExecutorFailsIsStoredOnlyWhole(t *testing.T) {
 	e2 := explorerIn(t, dir, c2, cfg)
 	e2.cycle(context.Background())
 	for _, r := range held {
-		// Round 1's one view is the index's, not a line's: once a start it
-		// reads the deployment's executor, valuesAt(10, 1).
+		// Round 1's two views are the index's, not a line's: once a start
+		// it reads the deployment's executor and pool, valuesAt(10, 1) and
+		// valuesAt(9, 1).
 		allowed := 0
 		if r == 1 {
-			allowed = 1
+			allowed = 2
 		}
 		if k := c2.in(r, r); k != allowed {
 			t.Errorf("started again, it sent %d views of round %d, already in rounds.jsonl", k, r)

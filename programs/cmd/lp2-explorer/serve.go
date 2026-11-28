@@ -329,6 +329,7 @@ func (v served) networkDoc() NetworkDoc {
 			c.Nodes = all(v.names, m.Nodes, func(n *MFSNode) *Named { return &n.Named })
 			doc.MFS = &c
 		}
+		doc.Traders = all(v.names, doc.Traders, func(x *PoolTrader) *Named { return &x.Named })
 	}
 	doc.Head = v.Head
 	return doc

@@ -25,7 +25,8 @@
 //
 //	/network.json                   the round, total stake, the validator set, and the economy:
 //	                                fees and LPT minted, burned and supply, where the fees went
-//	                                (fee_flow), LPT minted and burned over the last 48 ended rounds
+//	                                (fee_flow), LPT minted and burned over the last 48 ended rounds,
+//	                                and each account that traded at the buyback's pool (traders)
 //	/rounds.json                    fees by round and every buy and burn, for the newest 24 rounds
 //	                                or ?from=A&to=B, at most 240
 //	/orchestrators.json             every registered node: stake and cut this round,
@@ -72,7 +73,9 @@
 // a validator's vote and a change of the validator set (R-13) both move it.
 // Stake and cut are StakeLedger's for the round (R-15), read once a round.
 // A buy counts only if its emitter is the executor Parameters names for the
-// buy's round (R-25 group 10, R-16).
+// buy's round (R-25 group 10, R-16). The traders are the Swap and Mint
+// events of the pool the deployment named for its first round (group 9),
+// less the executors' own swaps.
 //
 // What a round fixes that only views give (R-25's groups 1, 2, 3, 4 and 8
 // for the round, and each node's stake at its start) is read once per

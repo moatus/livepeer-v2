@@ -38,6 +38,8 @@ const eventsABI = `[
  {"type":"event","name":"TransferStarted","anonymous":false,"inputs":[{"name":"holder","type":"address","indexed":true},{"name":"from","type":"address","indexed":true},{"name":"to","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false},{"name":"arrivalRound","type":"uint256","indexed":false}]},
  {"type":"event","name":"TransferUnbonded","anonymous":false,"inputs":[{"name":"holder","type":"address","indexed":true},{"name":"from","type":"address","indexed":true},{"name":"to","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false},{"name":"readyRound","type":"uint256","indexed":false}]},
  {"type":"event","name":"Rebonded","anonymous":false,"inputs":[{"name":"holder","type":"address","indexed":true},{"name":"node","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false},{"name":"fromRound","type":"uint256","indexed":false}]},
+ {"type":"event","name":"Mint","anonymous":false,"inputs":[{"name":"sender","type":"address","indexed":true},{"name":"amount0","type":"uint256","indexed":false},{"name":"amount1","type":"uint256","indexed":false}]},
+ {"type":"event","name":"Swap","anonymous":false,"inputs":[{"name":"sender","type":"address","indexed":true},{"name":"amount0In","type":"uint256","indexed":false},{"name":"amount1In","type":"uint256","indexed":false},{"name":"amount0Out","type":"uint256","indexed":false},{"name":"amount1Out","type":"uint256","indexed":false},{"name":"to","type":"address","indexed":true}]},
  {"type":"function","name":"valuesAt","stateMutability":"view","inputs":[{"name":"group","type":"uint256"},{"name":"round","type":"uint256"}],"outputs":[{"name":"","type":"uint256[]"}]}
 ]`
 
@@ -50,8 +52,12 @@ var ABI = func() abi.ABI {
 	return a
 }()
 
-// GroupExecutor is R-25's group that names the buyback executor.
-const GroupExecutor = 10
+// GroupExecutor is R-25's group that names the buyback executor, and
+// groupPool the group whose first value is the pool the buyback buys from.
+const (
+	GroupExecutor = 10
+	groupPool     = 9
+)
 
 // Event is one event the index knows: where it is on the chain, who
 // emitted it, its name, and its fields by the names its interface

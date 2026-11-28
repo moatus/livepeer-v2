@@ -1488,6 +1488,10 @@ class LiveWorld:
         # Each node's page lists its holders.
         pages += [(f"/orchestrators/{c.ADDR[o.name]}.json", "holders") for o in self.s.orchestrators]
         names = {}
+        for row in network.get("traders") or []:  # Network lists the pool's traders
+            for n in self.names():
+                if row.get("address", "").lower() == c.ADDR[n].lower():
+                    names[n] = row.get("label")
         for path, key in pages:
             for row in (get_json(f"http://127.0.0.1:{port}{path}") or {}).get(key) or []:
                 for n in self.names():
