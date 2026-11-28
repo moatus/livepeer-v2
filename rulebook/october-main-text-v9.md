@@ -416,7 +416,9 @@ accepts none. The address zero is named `zero`.
     number of nodes in it; an empty listing is `[]` and size 0. It is
     the walk R-01 describes, from the first node through each next until
     none, with each node's service URI, and the size as read; a contract
-    shows it by that walk.
+    shows it by that walk. A step may name `active_of`, a list of nodes;
+    its result then gives `active`, each of those nodes with whether it is
+    active (true or false), listed or not.
   - `announce`, `withdraw`: as in a `parameters` case (R-25).
   - `fund`: `payer` adds `deposit_micro_usdc` to its deposit and
     `earmark_micro_usdc` to its earmark for `node`, in one step. A step
@@ -736,18 +738,20 @@ paid W.
 and the listing reads B, A, C, size 3. A changes its service URI and
 keeps its place: B, A with its new one, C. X publishes nothing, and its
 clear of an empty service URI is accepted and lists nothing: X is never
-in the listing, and the size stays 3. `ledger-listing-clear`: A, B and C
-are listed in the order B, A, C; B clears, and the listing reads A, C,
+in the listing, the size stays 3, and X reads as active.
+`ledger-listing-clear`: A, B and C are listed in the order B, A, C; B clears, and the listing reads A, C,
 size 2. A ticket of 250,000 to B, redeemed after its clear, still pays B
 125,000, and the fee of 250,000 is B's: only a registered node is paid,
-so B is still registered. B publishes again and goes to
+so B is still registered, and B reads as active while it is not listed.
+B publishes again and goes to
 the end: A, C, B, size 3. `ledger-listing-refused`: U, never registered,
 publishing for itself is refused with `NOT_REGISTERED`; Y publishing for
 A is refused with `NOT_AUTHORIZED`, and so is Y publishing for U, since
 who comes first. Once K is A's operator key, A is still listed with the
 service URI it published; A's own change is refused with
 `NOT_AUTHORIZED` and K's takes effect, and K's clear leaves the listing
-empty, size 0: its first node is none, and the walk ends at once.
+empty, size 0: its first node is none, and the walk ends at once; A
+still reads as active, and U, never registered, does not.
 
 **Would change it.** A gateway design that must settle to an address that
 is not a node; the owner preferring to pay the ticket's recipient
@@ -756,8 +760,8 @@ service URI: a public testnet run where a hosted RPC's limits make
 reading the listing node by node unusable, which would reopen a reader
 of the whole listing beside the tool, not the contract; a public testnet
 run where published junk or dead listings measurably hide honest nodes
-from gateways, which would reopen the listing's order or a filter for
-stale entries; a run showing
+from gateways, which would reopen that reader, and also the listing's
+order or a filter for stale entries; a run showing
 that keeping the listing on the Registry breaks the unmodified node's
 signing or payment path, which would move it to a contract of its own;
 or a run where the pinned node cannot set its service URI through its

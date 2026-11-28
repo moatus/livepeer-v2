@@ -3171,7 +3171,7 @@
           {"step": "8", "round": "3", "action": "observe_listing"},
           {"step": "9", "round": "4", "action": "set_service_uri", "node": "A", "uri": "https://a2.example:8935"},
           {"step": "10", "round": "4", "action": "set_service_uri", "node": "X", "uri": ""},
-          {"step": "11", "round": "4", "action": "observe_listing"}
+          {"step": "11", "round": "4", "action": "observe_listing", "active_of": ["X"]}
         ]
       },
       "expected": {
@@ -3184,7 +3184,7 @@
         "total_fees_micro_usdc": {},
         "observed": [
           {"step": "8", "listing": [{"node": "B", "uri": "https://b.example:8935"}, {"node": "A", "uri": "https://a.example:8935"}, {"node": "C", "uri": "https://c.example:8935"}], "size": "3"},
-          {"step": "11", "listing": [{"node": "B", "uri": "https://b.example:8935"}, {"node": "A", "uri": "https://a2.example:8935"}, {"node": "C", "uri": "https://c.example:8935"}], "size": "3"}
+          {"step": "11", "listing": [{"node": "B", "uri": "https://b.example:8935"}, {"node": "A", "uri": "https://a2.example:8935"}, {"node": "C", "uri": "https://c.example:8935"}], "size": "3", "active": {"X": true}}
         ],
         "refused": []
       }
@@ -3203,7 +3203,7 @@
           {"step": "7", "round": "2", "action": "fund", "payer": "P", "deposit_micro_usdc": "1000000", "earmark_micro_usdc": "0"},
           {"step": "8", "round": "2", "action": "observe_listing"},
           {"step": "9", "round": "3", "action": "set_service_uri", "node": "B", "uri": ""},
-          {"step": "10", "round": "3", "action": "observe_listing"},
+          {"step": "10", "round": "3", "action": "observe_listing", "active_of": ["B"]},
           {"step": "11", "round": "3", "action": "redeem", "ticket": "t1", "payer": "P", "node": "B", "created_round": "3", "face_micro_usdc": "250000"},
           {"step": "12", "round": "4", "action": "set_service_uri", "node": "B", "uri": "https://b.example:8935"},
           {"step": "13", "round": "4", "action": "observe_listing"}
@@ -3219,7 +3219,7 @@
         "total_fees_micro_usdc": {"3": "250000"},
         "observed": [
           {"step": "8", "listing": [{"node": "B", "uri": "https://b.example:8935"}, {"node": "A", "uri": "https://a.example:8935"}, {"node": "C", "uri": "https://c.example:8935"}], "size": "3"},
-          {"step": "10", "listing": [{"node": "A", "uri": "https://a.example:8935"}, {"node": "C", "uri": "https://c.example:8935"}], "size": "2"},
+          {"step": "10", "listing": [{"node": "A", "uri": "https://a.example:8935"}, {"node": "C", "uri": "https://c.example:8935"}], "size": "2", "active": {"B": true}},
           {"step": "13", "listing": [{"node": "A", "uri": "https://a.example:8935"}, {"node": "C", "uri": "https://c.example:8935"}, {"node": "B", "uri": "https://b.example:8935"}], "size": "3"}
         ],
         "refused": []
@@ -3243,7 +3243,7 @@
           {"step": "11", "round": "3", "action": "set_service_uri", "caller": "K", "node": "A", "uri": "https://k.example:8935"},
           {"step": "12", "round": "3", "action": "observe_listing"},
           {"step": "13", "round": "4", "action": "set_service_uri", "caller": "K", "node": "A", "uri": ""},
-          {"step": "14", "round": "4", "action": "observe_listing"}
+          {"step": "14", "round": "4", "action": "observe_listing", "active_of": ["A", "U"]}
         ]
       },
       "expected": {
@@ -3258,7 +3258,7 @@
           {"step": "6", "listing": [{"node": "A", "uri": "https://a.example:8935"}], "size": "1"},
           {"step": "9", "listing": [{"node": "A", "uri": "https://a.example:8935"}], "size": "1"},
           {"step": "12", "listing": [{"node": "A", "uri": "https://k.example:8935"}], "size": "1"},
-          {"step": "14", "listing": [], "size": "0"}
+          {"step": "14", "listing": [], "size": "0", "active": {"A": true, "U": false}}
         ],
         "refused": [
           {"step": "3", "code": "NOT_REGISTERED"},
