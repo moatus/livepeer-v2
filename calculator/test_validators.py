@@ -1,5 +1,7 @@
 """Membership continuity at round boundaries (R-11 and R-13)."""
 import json
+import random
+from validators_old_test import validators as old_validators
 from pathlib import Path
 import unittest
 
@@ -12,6 +14,39 @@ class ValidatorContinuity(unittest.TestCase):
         cls.document = json.loads((Path(__file__).resolve().parent.parent /
             'vectors/october-main-text-v2.json').read_text())
         cls.parameters = Parameters.from_strings(cls.document['parameters'])
+
+    def test_generated_history_matches_original(self):
+        rng = random.Random(813)
+        for trial in range(300):
+            stakes = [dict(from_round=str(rng.randrange(35)), stake_wei={
+                n: str(rng.randrange(5)) for n in 'ABCDE' if rng.randrange(2)})
+                for _ in range(rng.randrange(60))]
+            steps, r = [], 0
+            for i in range(rng.randrange(100)):
+                r += rng.randrange(3)
+                steps.append(dict(step=str(i), round=str(r), node=rng.choice('ABCDE'),
+                    action=rng.choice(['opt_in', 'opt_out', 'seat', 'unseat', 'vote', 'observe']),
+                    target=rng.choice('XY'), score=str(rng.choice([0, 500000, 1000000, 1000001]))))
+            inputs = dict(stakes=stakes, steps=steps)
+            self.assertEqual(validators(inputs, self.parameters), old_validators(inputs, self.parameters))
+
+    def test_unused_stakes_and_invalid_inputs_match_original(self):
+        observe = dict(step='1', round='1', action='observe', target='X')
+        cases = [
+            dict(steps=[]),
+            dict(steps=[], stakes=[dict(from_round='bad')]),
+            dict(steps=[observe], stakes=[dict(from_round='2', stake_wei={'A': 'bad'})]),
+            dict(steps=[observe], stakes=[dict(from_round='1', stake_wei={'A': 'bad'})]),
+            dict(steps=[observe], stakes=[dict(from_round='bad')]),
+            dict(steps=[observe, dict(observe, round='0')], stakes=[]),
+        ]
+        def outcome(function, inputs):
+            try:
+                return function(inputs, self.parameters)
+            except (ValueError, KeyError) as error:
+                return type(error), str(error)
+        for inputs in cases:
+            self.assertEqual(outcome(validators, inputs), outcome(old_validators, inputs))
 
     def test_returns_preserve_votes_and_seating_order(self):
         for case in self.document['cases']:

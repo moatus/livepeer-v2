@@ -789,6 +789,7 @@ def validators(inputs: dict, parameters: Parameters) -> dict:
     settings = Settings(parameters, inputs.get("authority"), inputs.get("addresses"))
     operators = Operators()
     previous = 0
+    stakes, history, position = {}, None, 0
     for step in inputs["steps"]:
         r = integer(step["round"])
         if r < previous:
@@ -798,10 +799,15 @@ def validators(inputs: dict, parameters: Parameters) -> dict:
                 votes.pop(node, None)
             current = pending.copy()
             previous = r
-        stakes = {}
-        for entry in sorted(inputs["stakes"], key=lambda e: integer(e["from_round"])):
-            if integer(entry["from_round"]) <= r:
-                stakes.update({n: integer(v) for n, v in entry["stake_wei"].items()})
+        # Stable ordering preserves the last update within a round. Build on
+        # the first step so an empty replay still ignores its stake history.
+        if history is None:
+            history = sorted(((integer(e["from_round"]), e) for e in inputs["stakes"]),
+                             key=lambda item: item[0])
+        while position < len(history) and history[position][0] <= r:
+            entry = history[position][1]
+            stakes.update({n: integer(v) for n, v in entry["stake_wei"].items()})
+            position += 1
         node, action = step.get("node"), step["action"]
         code = None
         # R-26: rotation and R-25: parameter changes ride in the same steps.
