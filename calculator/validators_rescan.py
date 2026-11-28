@@ -1,4 +1,4 @@
-"""Pre-cursor validator replay, retained only for differential tests."""
+"""Validator replay that rescans stake history at every step, for differential tests."""
 from reference import MILLION, Parameters, Settings, Operators, integer, median_score
 
 def validators(inputs: dict, parameters: Parameters) -> dict:
