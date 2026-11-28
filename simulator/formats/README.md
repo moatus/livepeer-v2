@@ -138,9 +138,7 @@ ordinary job line, and books as one. A gateway app
 A gateway call refused for any reason but `no_offering` stops the run
 (`INCOMPLETE`), in either way of running: a task is never cut short in one
 way and not the other. A task whose first call no node offers sends no
-other call, in both ways. Live, before each call the run also waits briefly
-for the gateway's Builder Core to show a free slot at the named node;
-nothing relies on that wait.
+other call, in both ways.
 After each call, its payment must have left exactly one new winning ticket
 of the app's payer in the named node's redeemer database, of the call's
 price, when the call booked it, and none when it booked 0; anything else
@@ -305,7 +303,7 @@ different nodes may run at once. A node is not down before it enters:
 `from_round` is at least its `enter_round`, or the file is `SCENARIO_UNREADABLE`. A down node's offers are in no view in its
 down rounds, so every route chooses among the other nodes with its ordinary
 choice, or records `no_offering`; no job is sent to it, and its operator
-decides nothing, nor does its validator ("Validators"). That is the smallest honest choice: an app learns of the
+decides nothing, nor does its validator ("Validators"). An app learns of the
 fault from discovery with no lag, where a real app may first fail a job, and
 `run.json` lists that among the stand-ins.
 
@@ -720,10 +718,6 @@ treasury beside its own amount.
 A file with validators has this section in every round line, and a file
 without them in none; the reader refuses a record that differs, and its
 outcome is `INCOMPLETE`. A record from before validators reads as before.
-What a claim would have been paid at 10^6, against what it was paid, is the
-calculator's pay for the same fees and stake at each score; that is the
-pay at 100% only while a node's stake does not depend on its rewards, as
-when its holders hold.
 The record's reader and writer refuse a round line whose own sums differ
 from what they are summed from: the round's fees and stake from its nodes',
 `cost` and `booked` and `unserved` from the acts, `carried` from the acts'
@@ -750,11 +744,8 @@ its price only on evidence that the node received the payment: it
 succeeded with a payment signed (`payment_sent`), or it failed with the
 node's own answer from after it received the payment, the 404 `{"error":
 "session ended during payment"}`, or the simulator's own launcher's
-failure of a job (`../hello.py`, "A node that serves badly"), HTTP 500 with
-`{"error": "failed by the simulator after the node received the payment"}`,
-which only that launcher gives and which the node relays only after it
-charged the payment, since it calls the runner only then
-(`proxyPaidSingleShot`). The pinned node (its
+failure of a job, HTTP 500 with `{"error": "failed by the simulator after
+the node received the payment"}` ("A node that serves badly"). The pinned node (its
 `orchestrator/payment.go`, `proxyPaidSingleShot` and `paidReceipt`, and
 `http.go`) gives its answers as `{"error": <text>}`, and these, with a
 payment signed, book 0, because it gives them before it receives the
@@ -852,17 +843,8 @@ this limit. A strategy that changes a price during a run is not covered.
 | `INCOMPLETE` | The run stopped early, a live record of a file with validators has no `voted`, a round line lacks the validator section its file records or holds one its file does not, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a fault did not happen as written (live: a node never stopped and started again, still listed after the wait, or a keeper round shorter than 50 + `late_blocks` blocks), a job was sent to a down node, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
 **The report.** A run leaves `report.html` in its folder (`../report.py`
-says what it shows); it adds no field to the record. In a file with
-owners it gives each owner's accounts together, USDC and LPT apart: what
-its apps paid, to its own nodes and to the network (R-03's split of each
-ticket at the node cut in force where it was redeemed); what its nodes'
-payouts kept of their half after their fee share and its holders were paid
-in fee parts (R-24); its nodes' assumed `cost`; and its LPT, reward cuts and
-holders' parts of node rewards and of validator pay (R-14), as though
-withdrawn when the run ends, from the calculator's ledger replaying the
-record with each claim at the score it read. A delegator's
-**yield** is its LPT reward over
-the run divided by its average bonded stake, sampled at the start of each
+says what it shows); it adds no field to the record. A delegator's
+**yield** is its LPT reward over the run divided by its average bonded stake, sampled at the start of each
 of the file's rounds the record holds, the drain left out: a return in
 simulated LPT over the run, not a yearly rate. Its
 LPT reward is its parts of the rounds its nodes claimed in the run,
