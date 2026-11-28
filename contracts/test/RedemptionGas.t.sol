@@ -35,6 +35,42 @@ contract RedemptionGasTest is RewardsFixture {
         sameGasInEachCase(true);
     }
 
+    /// A change of the fee split, announced with the values already in
+    /// force, starts to count at a round start: a redemption sized in the
+    /// round before it counts still fits when mined as the first of the
+    /// round it counts in. The first change, read from the deployment's
+    /// values until it counts, and a second.
+    /// forge-config: default.isolate = true
+    function test_a_fee_split_starting_to_count_does_not_raise_the_gas() external {
+        deployRewards();
+        register("N");
+        register("M");
+        expectDone(fund("P", 100 * FACE, address(0), 0), "P funds");
+        sizedBeforeAChangeCounts();
+        sizedBeforeAChangeCounts();
+    }
+
+    function sizedBeforeAChangeCounts() private {
+        uint256[] memory same = new uint256[](2);
+        (same[0], same[1]) = (ONE / 2, ONE / 2);
+        vm.prank(who("G"));
+        uint256 from = params.announce(1, same);
+        toRound(from - 1);
+        expectDone(redeemNew("N's earlier", "N"), "N's earlier ticket");
+        expectDone(redeemNew("M's earlier", "M"), "M's earlier ticket");
+        address n = who("N");
+        (ITicketBroker.Ticket memory t, bytes memory sig, uint256 rand) = ticket("measured", "P", n, from - 1, FACE);
+        bytes memory data = abi.encodeCall(Broker.redeemWinningTicket, (t, sig, rand));
+        uint256 sized = leastGas(n, data);
+
+        toRound(from);
+        expectEq(broker.totalFees(from), 0, "nothing yet in the round the change counts in");
+        vm.prank(n);
+        (bool ok,) = address(broker).call{gas: sized}(data);
+        require(ok, string.concat("the redemption ran out of its estimated ", vm.toString(sized), " gas"));
+        expectEq(broker.feesOf(from, n), FACE, "N's fee counted in the round the change counts in");
+    }
+
     function sameGasInEachCase(bool share) private {
         prepare(share);
         address n = who("N");

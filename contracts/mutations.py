@@ -40,6 +40,7 @@ M = [
  ("abi: interface function dropped from Registry (compiler)", [(R, "    function isActiveTranscoder(address a) external view returns (bool) {\n        return registered[a];\n    }\n", "")], "check"),
  ("redemption pad: a rewritten fee slot spends nothing", [(B, "_spend(_count(fees != 0) + _count(total != 0));", "_spend(0);")], "test_a_redemption_needs_the_same_gas"),
  ("redemption pad: a rewritten pot spends nothing", [(B, "_spend(_count(pot != 0) * _count(toPot != 0));", "_spend(0);")], "test_with_a_fee_share_in_force_too"),
+ ("redemption pad: the pending fee split not read", [(B, "        params.pending(FEE);\n", "")], "test_a_fee_split_starting_to_count"),
  ("redemption pad: one turn too few", [(B, "TURNS_PER_REWRITE = 380;", "TURNS_PER_REWRITE = 379;")], "test_a_redemption_needs_the_same_gas"),
  ("release wait 2", [(B, "RELEASE_WAIT = 3", "RELEASE_WAIT = 2")], "test_ledger_release"),
  ("redemption does not clamp pending", [(B, "        if (b.pending < left) {", "        if (true) {")], "test_ledger_release"),

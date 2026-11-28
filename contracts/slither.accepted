@@ -149,6 +149,8 @@ uninitialized-local: Buyback._quote(Buyback.Pool,IBuybackValues.BuybackValues,ui
     Left 0 only when the pool is not the one observed, where elapsed is 0 and TWAP_NOT_READY refuses before from is read; otherwise both are set together.
 uninitialized-state: Parameters.changes is never initialized. It is used in: | - Parameters.announce(uint256,uint256[]) | - Parameters.withdraw(uint256) | - Parameters.pending(uint256) | - Parameters._at(uint256,uint256) | - Parameters._checkPool(address,uint256)
     A mapping that starts empty by design: announce writes it through the storage reference list = changes[group] (push, or overwrite of the pending change) and withdraw pops it, which slither does not follow; an empty list reads as the deployment's values.
+unused-return: Broker._nodeAmount(uint256,uint256) ignores return value by params.pending(FEE)
+    Read and not used on purpose: it reads the pending fee split's values, which the values in force read once that change counts, so a change starting to count at a round start does not raise the gas a redemption needs; the split used is valuesAt's.
 weak-prng: Buyback._div512(uint256,uint256,uint256) uses a weak PRNG: "rem__div512_asm_0 = addmod(uint256,uint256,uint256)(mulmod(uint256,uint256,uint256)(hi,addmod(uint256,uint256,uint256)(~ 0 % d,1,d),d),lo % d,d)"
     No randomness: mod(lo, d), mulmod and addmod compute the remainder of the 512-bit division, which is subtracted to make it exact.
 weak-prng: Buyback._read(address) uses a weak PRNG: "since = uint32(block.timestamp % 2 ** 32) - last"
