@@ -115,8 +115,26 @@ func TestTheExamplesAreWhatTheAppReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var st runStatus
-	if err := strict(raw, &st); err != nil || st.Run == "" || string(st.Network) != "null" {
+	if err := strict(raw, &st); err != nil || st.Run == "" {
 		t.Errorf("status.json reads as %+v, %v", st, err)
+	}
+	// The network a live run given an explorer writes: the values it would
+	// start its own explorer with, by the flags' names.
+	var network struct {
+		RPCURL      string `json:"rpc_url"`
+		FirstBlock  *int64 `json:"first_block"`
+		Controller  string `json:"controller"`
+		Parameters  string `json:"parameters"`
+		StakeLedger string `json:"stake_ledger"`
+		Claims      string `json:"claims"`
+		USDC        string `json:"usdc"`
+		LPT         string `json:"lpt"`
+		Labels      string `json:"labels"`
+	}
+	if err := strict(st.Network, &network); err != nil || network.FirstBlock == nil || slices.Contains([]string{
+		network.RPCURL, network.Controller, network.Parameters, network.StakeLedger, network.Claims, network.USDC,
+		network.LPT, network.Labels}, "") {
+		t.Errorf("status.json's network reads as %+v, %v", network, err)
 	}
 }
 

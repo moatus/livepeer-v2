@@ -6,6 +6,7 @@
     simulator/run <scenario.toml> --estimate
     simulator/run --reconcile <run folder>
     simulator/run <scenario.toml> [--fast] --status <file>
+    simulator/run <scenario.toml> --status <file> --explorer <url>
 
 A run reads the file (refusing it before anything starts), fetches and
 builds the upstream parts at their pins (upstream.py; the first run takes
@@ -33,6 +34,14 @@ writes <file>, whole and by rename, as {"run": <the folder's name>,
 "network": null}. A run that ends before it has a folder (a refused file,
 could not run) writes nothing there. A <file> that is a folder, or cannot be
 written, is "could not run", and no run is left.
+--explorer <url>, with --status, is a live run read by an explorer already
+running at <url> instead of one of its own. Where it would start its own, it
+writes the values it would start it with into <file>'s "network": rpc_url,
+first_block, controller, parameters, stake_ledger, claims, usdc, lpt and
+labels (live.EXPLORER_FLAGS). It then waits at most 120 s until <url>/runs.json
+says "reading" is the run's name (the "run" of <file>), and reads every
+explorer figure from <url>. If that never comes, or <url> gives no answer
+for 120 s later, the run ends INCOMPLETE, saying which, and closes its chain.
 
 Exit 0 RECONCILED (or, with --estimate, printed), 1 any other outcome or a refused file, 2 could not run.
 LP2_DEMO_PORT_BASE moves the ports, as for the demo. A live run lays out its
@@ -142,20 +151,28 @@ def frame(s: scenario.Scenario, way: str, started: time.struct_time, first_chain
             "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
 
 
-def write_status(status: Path | None, folder: Path) -> bool:
-    """--status: the run's folder, written whole by rename, so a reader never
-    sees part of the file. One that cannot be written is "could not run": the
-    folder just made is removed, so no run is left that never ends."""
-    if status is None:
-        return True
+def status_file(status: Path, run: str, network: dict | None) -> None:
+    """The --status file, written whole by rename, so a reader never sees part of it."""
     part = status.with_name(f".{status.name}.{os.getpid()}")
     try:
-        part.write_text(json.dumps({"run": folder.name, "network": None}) + "\n")
+        part.write_text(json.dumps({"run": run, "network": network}) + "\n")
         os.replace(part, status)
-    except OSError as error:
-        shutil.rmtree(folder, ignore_errors=True)
+    except OSError:
         with contextlib.suppress(OSError):  # what stands at the temporary path may not be ours to remove
             part.unlink(missing_ok=True)
+        raise
+
+
+def write_status(status: Path | None, folder: Path) -> bool:
+    """--status: the run's folder, and no network yet. One that cannot be
+    written is "could not run": the folder just made is removed, so no run is
+    left that never ends."""
+    if status is None:
+        return True
+    try:
+        status_file(status, folder.name, None)
+    except OSError as error:
+        shutil.rmtree(folder, ignore_errors=True)
         say(f"could not run: the --status file could not be written: {error}")
         return False
     return True
@@ -228,7 +245,7 @@ def stopped_in(at: int, rec: record.Record) -> int | None:
     return None if not at else len(rec.rounds) + (at == 1)
 
 
-def live(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
+def live(path: Path, s: scenario.Scenario, status: Path | None = None, explorer: str | None = None) -> int:
     import live as world_module
 
     started = time.gmtime()
@@ -247,6 +264,13 @@ def live(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
     if not write_status(status, folder):
         world.close()
         return 2
+    if explorer:
+        def tell(network: dict) -> None:
+            try:
+                status_file(status, folder.name, network)
+            except OSError as error:
+                raise world_module.c.Failed(f"the network could not be written into the --status file: {error}") from None
+        world.given = (explorer, folder.name, tell)
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, live")
     say(f"  the record: {folder}")
@@ -313,13 +337,18 @@ def main(argv: list[str]) -> int:
     if "--status" in argv[:-1]:
         at = argv.index("--status")
         status, argv = Path(argv[at + 1]).resolve(), argv[:at] + argv[at + 2:]
+    explorer = None
+    if "--explorer" in argv[:-1]:
+        at = argv.index("--explorer")
+        explorer, argv = argv[at + 1], argv[:at] + argv[at + 2:]
     way = live
     if "--estimate" in argv:
         argv, way = [a for a in argv if a != "--estimate"], None
     if "--fast" in argv and way is live:
         argv, way = [a for a in argv if a != "--fast"], fast
-    if len(argv) != 1 or argv[0].startswith("-"):
-        say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:7]))
+    if len(argv) != 1 or argv[0].startswith("-") or (explorer is not None and (
+            way is not live or status is None or not explorer.startswith(("http://", "https://")))):
+        say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:8]))
         return 2
     if status is not None and (status.is_dir() or not status.parent.is_dir()):
         say(f"could not run: --status names {status}, which is a folder or in no folder")
@@ -343,12 +372,13 @@ def main(argv: list[str]) -> int:
             say(f"could not run: {error}")
             return 2
         os.execve(python, [str(python), str(Path(__file__).resolve()), str(path),
-                           *(["--status", str(status)] if status else [])], {**env, INSIDE: "1"})
+                           *(["--status", str(status)] if status else []),
+                           *(["--explorer", explorer] if explorer else [])], {**env, INSIDE: "1"})
 
     def stopped(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stopped)
-    return way(path, s, status)
+    return live(path, s, status, explorer) if way is live else way(path, s, status)
 
 
 if __name__ == "__main__":

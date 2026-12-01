@@ -1361,7 +1361,7 @@ def check_status(_: scenario.Scenario) -> None:
             got = {}
         expect("the status file's keys are the example's", sorted(got), sorted(example))
         expect("the status file names the run's own folder, and no network", (got.get("run"), got.get("network")),
-               (Path(named[0]).name if named else "the folder the console names", example["network"]))
+               (Path(named[0]).name if named else "the folder the console names", None))
         expect("the folder it names is kept", (RUNS / str(got.get("run"))).is_dir(), True)
         expect("nothing is left beside the status file", [p.name for p in Path(tmp).iterdir()], [status.name])
         for folder in named:
@@ -1445,6 +1445,285 @@ def check_status(_: scenario.Scenario) -> None:
                    ["--status", str(status)])
         else:
             FAILURES.append("a live run was not started again in its environment")
+
+
+class StubExplorer:
+    """An explorer as a live run given one sees it: runs.json says which run
+    it is reading, and /rounds/<r>.json each round it holds. stop() closes it,
+    so nothing answers there."""
+
+    def __init__(self, reading: str | None = None, rounds: dict | None = None):
+        import http.server
+        import threading
+        self.reading, self.rounds = reading, rounds or {}
+        stub = self
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                doc = ({"reading": stub.reading, "runs": []} if self.path == "/runs.json"
+                       else stub.rounds.get(self.path))
+                body = json.dumps(doc).encode()
+                self.send_response(200 if doc is not None else 404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def given_run(stub: StubExplorer, rounds=None, reading_once_told: bool = False, stop_first: bool = False) -> dict:
+    """run.live of two-apps given the stub as its explorer, with no chain: its
+    setup is only where it starts or is given an explorer, and its rounds only
+    the explorer's figures of the chain rounds `rounds` lists, each
+    (chain round, its end block), read as the run reads them after its last
+    round (with `stop_first`, once the stub has stopped), and then the run is
+    stopped, as by SIGTERM. What the run said, its exit, outcome and explorer
+    figures, its status file, whether it closed its chain, and how long it took."""
+    import time
+
+    import live
+    run = run_module()
+    s = scenario.read(HERE / "two-apps.toml")
+    said, closed = io.StringIO(), []
+
+    def start(self):
+        self.start_explorer(Path(tmp) / "labels.json")
+        return {}
+
+    def close(self):
+        closed.append(True)
+        self.loop.close()
+
+    def play(_s, world_, rec, _say):
+        if stop_first:
+            stub.stop()
+        world_.explorer_due = tuple(rounds or ())
+        run.play.explored(world_, rec, last=True)
+        raise KeyboardInterrupt  # what run makes of SIGTERM
+    real_status_file = run.status_file
+
+    def status_file(path, name, network):
+        real_status_file(path, name, network)
+        if network is not None and reading_once_told:
+            stub.reading = name  # the explorer takes the chain up once it is told it
+    with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(live, "EXPLORER_WAIT", 1),
+          mock.patch.object(live.LiveWorld, "start", start), mock.patch.object(live.LiveWorld, "close", close),
+          mock.patch.object(run.play, "play", play), mock.patch.object(run, "status_file", status_file),
+          mock.patch.dict(live.c.C, {k: "0x%040x" % i for i, k in enumerate(
+              ("Controller", "Parameters", "StakeLedger", "Claims", "MockUSDC", "TestLPT"), 1)}),
+          mock.patch.dict(live.c.ADDR, {o.name: "0x%040x" % (100 + i) for i, o in enumerate(s.orchestrators)}),
+          contextlib.redirect_stdout(said)):
+        status, began = Path(tmp) / "status.json", time.monotonic()
+        code = run.live(HERE / "two-apps.toml", s, status, stub.url)
+        took = time.monotonic() - began
+        told = json.loads(status.read_text()) if status.exists() else {}
+    folder = RUNS / str(told.get("run"))
+    kept = json.loads((folder / "run.json").read_text()) if (folder / "run.json").is_file() else {}
+    shutil.rmtree(folder, ignore_errors=True)
+    return {"code": code, "outcome": kept.get("outcome"), "rounds": (kept.get("explorer") or {}).get("rounds"),
+            "status": told, "closed": closed == [True], "took": took, "said": said.getvalue()}
+
+
+def check_given_explorer(_: scenario.Scenario) -> None:
+    """run --explorer: a live run given an explorer starts none of its own,
+    writes into its status file the values it would start one with, and takes
+    no figure from it until the explorer's runs.json says it reads this run's
+    chain. One that never says so, or says so and then gives no answer for the
+    wait, ends the run INCOMPLETE, saying which, and the chain is closed. The
+    waits are shortened to a second; no chain is started."""
+    import live
+    example = json.loads((EXAMPLES / "status.json").read_text())["network"]
+    s = scenario.read(HERE / "two-apps.toml")
+    addresses = {k: "0x%040x" % i for i, k in enumerate(
+        ("Controller", "Parameters", "StakeLedger", "Claims", "MockUSDC", "TestLPT"), 1)}
+
+    # Setup checks its ports before anything starts: the explorer's only when it starts its own.
+    class Checked(Exception):
+        pass
+
+    def preflight(ports, docker=True):
+        raise Checked(list(ports))
+    names = []
+    for given in (None, ("http://127.0.0.1:1", "a run", None)):
+        w = live.LiveWorld(s, say=lambda line: None)
+        w.given = given
+        with (mock.patch.object(live.c, "preflight", preflight), mock.patch.object(live.c, "open_log", lambda: None),
+              mock.patch.dict(live.c.PORT)):
+            try:
+                w.start()
+            except Checked as checked:
+                names.append("explorer" in checked.args[0])
+        w.loop.close()
+    expect("the ports setup checks hold the explorer's only when the run starts its own", names, [True, False])
+
+    # Its own explorer: today's arguments. Given one: no explorer started, and the same values as the network.
+    started, told = [], []
+    stub = StubExplorer()
+    try:
+        with (mock.patch.object(live.c, "start", lambda name, argv, cwd=None: started.append((name, argv))),
+              mock.patch.dict(live.c.C, addresses), mock.patch.dict(live.c.PORT, {"explorer": 27714}),
+              mock.patch.object(live, "EXPLORER_WAIT", 1)):
+            w = live.LiveWorld.__new__(live.LiveWorld)
+            w.say = lambda line: None
+            w.start_explorer(Path("/labels.json"))
+            today = [str(live.c.RUN / "bin" / "lp2-explorer"), "--rpc-url", live.c.RPC,
+                     "--controller-address", addresses["Controller"], "--parameters-address", addresses["Parameters"],
+                     "--stake-ledger-address", addresses["StakeLedger"], "--claims-address", addresses["Claims"],
+                     "--usdc-address", addresses["MockUSDC"], "--lpt-address", addresses["TestLPT"], "--first-block", "0",
+                     "--index-dir", str(live.c.RUN / "explorer-index"), "--listen", "127.0.0.1:27714",
+                     "--labels", "/labels.json", "--requests-per-second", "500"]
+            argv = started[0][1] if started else []
+            expect("without --explorer, the run starts its explorer with today's arguments",
+                   (len(started), started[0][0] if started else None, argv[:1], len(argv),
+                    dict(zip(argv[1::2], argv[2::2]))),
+                   (1, "explorer", today[:1], len(today), dict(zip(today[1::2], today[2::2]))))
+            flags = dict(zip(argv[1::2], argv[2::2]))
+
+            def tell(network):
+                told.append(network)
+                stub.reading = "two-apps-20261201T000000Z"
+            w = live.LiveWorld.__new__(live.LiveWorld)
+            w.say, w.given = (lambda line: None), (stub.url + "/", "two-apps-20261201T000000Z", tell)
+            w.start_explorer(Path("/labels.json"))
+            expect("given an explorer, setup starts none, tells it the network once, and reads from it",
+                   (len(started), len(told), w.explorer), (1, 1, stub.url))
+            network = told[0] if told else {}
+            expect("the network told has the example's keys, each of the example's type",
+                   {k: type(v).__name__ for k, v in network.items()}, {k: type(v).__name__ for k, v in example.items()})
+            expect("each value of the network is the one its own explorer is started with",
+                   {k: str(v) for k, v in network.items()},
+                   {k: flags.get(flag) for k, flag in live.EXPLORER_FLAGS.items()})
+    finally:
+        stub.stop()
+
+    # Taken up once the network is written: the run reads its round from the explorer and is not stopped.
+    stub = StubExplorer(rounds={"/rounds/1.json": {"block": 70, "nodes": [], "computed": {"capped_wei": "0"}}})
+    try:
+        got = given_run(stub, rounds=[(1, 60)], reading_once_told=True)
+    finally:
+        stub.stop()
+    expect("an explorer that reads the run's chain once told: its figures taken, until the run is stopped",
+           (sorted(got["rounds"] or {}), (got["outcome"] or {}).get("detail"), got["closed"]),
+           (["1"], "the run was stopped", True))
+
+    # Never taken up: INCOMPLETE, saying so, after the wait, with the network written and the chain closed.
+    stub = StubExplorer(reading="two-apps-20261130T000000Z")
+    try:
+        got = given_run(stub)
+    finally:
+        stub.stop()
+    detail = (got["outcome"] or {}).get("detail") or ""
+    expect("an explorer that never reads the run's chain: INCOMPLETE, saying so, after the wait, its chain closed",
+           (got["code"], (got["outcome"] or {}).get("code"), "never read this run's chain" in detail,
+            got["took"] >= 1, got["closed"], f"INCOMPLETE: {detail}" in got["said"]),
+           (1, record.INCOMPLETE, True, True, True, True))
+    expect("the status file names the run and the network, by the example's keys",
+           (got["status"].get("run") is not None, sorted(got["status"].get("network") or {})), (True, sorted(example)))
+
+    # Taken up, then no answer: INCOMPLETE, saying so, once it has given none for the whole wait.
+    stub = StubExplorer()
+    try:
+        got = given_run(stub, rounds=[(1, 60)], reading_once_told=True, stop_first=True)
+    finally:
+        stub.stop()
+    detail = (got["outcome"] or {}).get("detail") or ""
+    expect("an explorer that stops answering: INCOMPLETE, saying so, after the wait, no figure taken, chain closed",
+           (got["code"], (got["outcome"] or {}).get("code"), "stopped answering" in detail, got["took"] >= 1,
+            got["rounds"], got["closed"]),
+           (1, record.INCOMPLETE, True, True, {}, True))
+
+    # The seeded error: an explorer still holding another chain's rounds, read at a block past this chain's end.
+    stale = {"/rounds/1.json": {"block": 900, "nodes": [{"address": "0x%040x" % 100, "fees_usdc_micro": "777",
+                                                         "stake_wei": "1", "fee_share_ppm": "1", "stake_share_ppm": "1"}],
+                                "computed": {"capped_wei": "5"}}}
+    stub = StubExplorer(reading="two-apps-20261130T000000Z", rounds=stale)
+    try:
+        w = live.LiveWorld.__new__(live.LiveWorld)
+        w.explorer = stub.url
+        expect("without the wait, the other chain's round would be taken as this one's",
+               (w.explorer_doc(1, 60) or {}).get("block"), 900)
+        got = given_run(stub, rounds=[(1, 60)])
+    finally:
+        stub.stop()
+    expect("with the wait, a run against an explorer holding another chain's rounds takes none and ends INCOMPLETE",
+           (got["rounds"], (got["outcome"] or {}).get("code"),
+            "never read this run's chain" in str((got["outcome"] or {}).get("detail"))),
+           ({}, record.INCOMPLETE, True))
+
+    # The command line: --explorer only with --status on a live run, and kept through the restart.
+    run = run_module()
+    for argv in ([str(HERE / "two-apps.toml"), "--explorer", "http://127.0.0.1:1"],
+                 [str(HERE / "two-apps.toml"), "--fast", "--status", str(HERE / "no-folder" / "s"), "--explorer", "http://127.0.0.1:1"],
+                 [str(HERE / "two-apps.toml"), "--status", str(HERE / "no-folder" / "s"), "--explorer", "127.0.0.1:1"]):
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            code = run.main(argv)
+        expect(f"run {' '.join(argv[1:])}: usage", (code, "--explorer <url>" in said.getvalue()), (2, True))
+
+    class Started(Exception):
+        pass
+
+    def execve(_python, args, _env):
+        raise Started(args)
+    with (tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {run.INSIDE: ""}),
+          mock.patch.object(run.os, "execve", execve), contextlib.redirect_stdout(io.StringIO()),
+          mock.patch.object(run.upstream, "prepare", return_value=(sys.executable, {}))):
+        status = Path(tmp).resolve() / "status.json"
+        try:
+            run.main([str(HERE / "two-apps.toml"), "--status", str(status), "--explorer", "http://127.0.0.1:1"])
+        except Started as started:
+            expect("a live run started again in its environment keeps --status and --explorer", started.args[0][-4:],
+                   ["--status", str(status), "--explorer", "http://127.0.0.1:1"])
+        else:
+            FAILURES.append("a live run given an explorer was not started again in its environment")
+
+
+def check_funding_said(_: scenario.Scenario) -> None:
+    """Setup's funding, minutes long at a hundred apps, says how far it has
+    got every PROGRESS_EVERY seconds, under a minute, while it lasts: here at
+    hundred-apps.toml, with every send a few milliseconds and the interval
+    shortened, each line's counts only grow, and no two lines, nor the stage's
+    start and its first, are further apart than a few intervals."""
+    import time
+
+    import live
+    s = scenario.read(HERE / "hundred-apps.toml")
+    starting = [o for o in s.orchestrators if o.enter_round == 1]
+    names = [x.name for x in (*s.orchestrators, *s.delegators, *s.apps)]
+    lines: list[tuple[float, str]] = []
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.s, w.say = s, (lambda line: lines.append((time.monotonic(), line)))
+    w.stake = lambda *a: time.sleep(0.002)
+    every = 0.05
+    with (mock.patch.object(live, "PROGRESS_EVERY", every), mock.patch.object(live, "send_in_order", lambda *a: None),
+          mock.patch.object(live, "fund", lambda *a: time.sleep(0.004)), mock.patch.object(live.c, "send", lambda *a: None),
+          mock.patch.object(live.c, "call", lambda *a: 0),
+          mock.patch.dict(live.c.C, {k: "0x" + "cc" * 20 for k in ("Registry", "TestLPT", "MockUSDC")}),
+          mock.patch.dict(live.c.ADDR, {n: "0x%040x" % i for i, n in enumerate(names, 1)}),
+          mock.patch.dict(live.c.KEY, {n: "0x01" for n in names})):
+        began = time.monotonic()
+        w.set_up(starting)
+        ended = time.monotonic()
+    deposits = len(s.apps) * len(starting)
+    said = re.compile(rf"  funded (\d+) of {len(s.apps)} apps \(([\d,]+) of {deposits:,} deposits at their nodes\);"
+                      rf" (\d+) of {len(s.delegators)} delegators bonded")
+    counts = [tuple(int(x.replace(",", "")) for x in m.groups()) for m in (said.fullmatch(line) for _, line in lines) if m]
+    times = [began] + [at for at, _ in lines] + [ended]
+    expect("live.PROGRESS_EVERY is under a minute", live.PROGRESS_EVERY < 60, True)
+    expect("the funding stage's lines: several, each its count, the counts only growing",
+           (len(counts) >= 3, len(counts) == len(lines), counts == sorted(counts),
+            all(a <= len(s.apps) and d <= deposits and b <= len(s.delegators) for a, d, b in counts)),
+           (True, True, True, True))
+    expect("no stretch of the funding stage without a line longer than a few intervals",
+           max(b - a for a, b in zip(times, times[1:])) <= 10 * every, True)
 
 
 def check_names_as_text(_: scenario.Scenario) -> None:
@@ -2220,6 +2499,7 @@ def check_reads_at_scale(_: scenario.Scenario) -> None:
         w.settled = lambda r: ({}, {}, {})
         w.stakes = lambda r: {}
         w.offers_at_end = lambda r: {}
+        w.explorer_json = lambda path: live.get_json(path)  # an explorer that answers, with or without the round
         return w, chain, current_round, get_json
 
     saved = {k: getattr(lc, k) for k in ("logs", "current_round")}
@@ -3720,6 +4000,8 @@ def main() -> int:
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("a run's own folder", check_run_folder),
                        ("describe, and its example", check_describe), ("run --status, and its example", check_status),
+                       ("a live run given an explorer", check_given_explorer),
+                       ("setup says how far its funding has got", check_funding_said),
                        ("names that carry markup, in the report", check_names_as_text),
                        ("simulator/explorer starts the app", check_explorer),
                        ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),

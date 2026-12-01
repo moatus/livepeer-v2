@@ -2,8 +2,9 @@
 
 It deploys the full local system as the demo does (deployments/full-local.json,
 demo/common.py) and starts one unmodified orchestrator per node, one signer per
-app, the on-chain directory, the keeper and the explorer. The round's steps
-are play.py's; each method below gives its step's detail.
+app, the on-chain directory, the keeper and the explorer (or, given an
+explorer already running, tells it the chain instead: start_explorer). The
+round's steps are play.py's; each method below gives its step's detail.
 
 No list of orchestrators is written for any app, signer or directory. Each
 node publishes its address on the Registry (setServiceURI, from its own
@@ -32,6 +33,7 @@ import contextvars
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -72,7 +74,13 @@ OFFERS_WAIT = 60   # seconds: the most a runner's registration or leaving, or a 
 DIRECTORY_INTERVAL = "1s"
 SERVICE_URI = "setServiceURI(address,string)"
 ROUND_WAIT = 240   # seconds: the most a round of 50 one-second blocks should take to end
-EXPLORER_WAIT = 120
+EXPLORER_WAIT = 120  # seconds: the most the run waits for the explorer's figures, its take-up or any answer from it
+# The flag the explorer is started with for each value of the network it reads: what a run given an explorer
+# writes into its status file instead, under the same names (simulator/run --explorer).
+EXPLORER_FLAGS = {"rpc_url": "--rpc-url", "first_block": "--first-block", "controller": "--controller-address",
+                  "parameters": "--parameters-address", "stake_ledger": "--stake-ledger-address",
+                  "claims": "--claims-address", "usdc": "--usdc-address", "lpt": "--lpt-address", "labels": "--labels"}
+PROGRESS_EVERY = 30  # seconds: how often a long setup stage says how far it has got
 NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-25)
 MOST_ROUNDS = 840  # the longest unbonding period or reward delay (R-25)
 FIRST_PORT = 100   # the run's own ports start this far above the base, past the demo's
@@ -135,6 +143,38 @@ def get_json(url: str, timeout: float = 10):
             return json.loads(r.read())
     except (urllib.error.URLError, ConnectionError, OSError, ValueError):
         return None
+
+
+class ExplorerStopped(c.Failed):
+    """The explorer the run reads gave no answer for EXPLORER_WAIT: the run
+    cannot take its figures, so it ends INCOMPLETE however far it got."""
+
+
+class Count:
+    """A setup stage's steps as they finish, said every PROGRESS_EVERY seconds
+    while the stage lasts: at a hundred apps and more it takes minutes, and no
+    stretch of setup passes a minute without a line."""
+
+    def __init__(self, say, line):
+        self.say, self.line, self.done, self.lock, self.over = say, line, {}, threading.Lock(), threading.Event()
+
+    def add(self, what: str) -> None:
+        with self.lock:
+            self.done[what] = self.done.get(what, 0) + 1
+
+    def __enter__(self):
+        def tell():
+            while not self.over.wait(PROGRESS_EVERY):
+                with self.lock:
+                    done = dict(self.done)
+                self.say(self.line(done))
+        self.teller = threading.Thread(target=tell, daemon=True)
+        self.teller.start()
+        return self
+
+    def __exit__(self, *_):
+        self.over.set()
+        self.teller.join()
 
 
 def test_fault(s: scenario.Scenario) -> tuple[str, str] | None:
@@ -353,6 +393,10 @@ async def on_node(url: str, run):
 class LiveWorld:
     keeper_due: tuple[int, int] | None = None  # a stopped keeper: (its fault's index, the block it starts at)
     explorer_due: tuple[tuple[int, int], ...] = ()  # ended rounds whose explorer figures are not read: (chain round, its end block)
+    explorer = ""  # the address of the explorer the run reads: its own, or the one it was given
+    # An explorer already running to read instead of starting one (simulator/run --explorer): its address, the run's
+    # name (its record folder's), and what tells that explorer the run's network (the status file).
+    given: tuple[str, str, object] | None = None
     gateways: dict = {}  # each gateway app's gateway (gateway_app.GatewayApp), once started
 
     def __init__(self, s: scenario.Scenario, say=print):
@@ -404,7 +448,7 @@ class LiveWorld:
         self.ports()
         c.open_log()
         gateways = bool(s.gateway_apps)
-        c.preflight(["chain", "explorer", "sim-discovery", *(["model"] if gateways else []),
+        c.preflight(["chain", *([] if self.given else ["explorer"]), "sim-discovery", *(["model"] if gateways else []),
                      *[k for k in c.PORT if k.startswith(("orch-", "signer-", "offer-", "gateway-"))],
                      *([CLOSED_PORT] if gateways else [])], docker=gateways)
         node_bin = self.node_bin = c.fetch_node()
@@ -466,12 +510,7 @@ class LiveWorld:
         labels = c.RUN / "labels.json"
         labels.write_text(json.dumps({"scenario": s.name, "accounts": {addr: {"name": n, "simulated": True}
                                                                         for n, addr in accounts.items()}}))
-        c.start("explorer", [str(c.RUN / "bin" / "lp2-explorer"), "--rpc-url", c.RPC,
-                             "--controller-address", c.C["Controller"], "--parameters-address", c.C["Parameters"],
-                             "--stake-ledger-address", c.C["StakeLedger"], "--claims-address", c.C["Claims"],
-                             "--usdc-address", c.C["MockUSDC"], "--lpt-address", c.C["TestLPT"], "--first-block", "0",
-                             "--index-dir", str(c.RUN / "explorer-index"), "--listen", f"127.0.0.1:{c.PORT['explorer']}",
-                             "--labels", str(labels), "--requests-per-second", "500"])
+        self.start_explorer(labels)
         self.loop.run_until_complete(self.open_engines())
         self.start_gateways()
         self.seen()
@@ -489,7 +528,7 @@ class LiveWorld:
         self.chain_round = self.first = first
         self.scanned = c.block_number()
         self.round_start = int(c.logs(c.C["RoundClock"], "RoundStarted(uint256,uint256,bytes32)")[-1]["blockNumber"], 16)
-        self.say(f"  explorer on http://127.0.0.1:{c.PORT['explorer']}/, keeper running; the file's round 1 is chain round {first}")
+        self.say(f"  explorer on {self.explorer}/, keeper running; the file's round 1 is chain round {first}")
         fault = [f"Test fault: {self.at_price[0]} advertises {self.at_price[1]} at exactly its price"] if self.at_price else []
         return {"first_chain_round": first, "accounts": accounts,
                 "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
@@ -502,6 +541,59 @@ class LiveWorld:
                 "changed_parameters": (record.changed_parameters(s, counts_from) if counts_from else [])
                 + record.calendar_parameters(s, first),
                 "node": c.MANIFEST["node"]["commit"]}
+
+    def start_explorer(self, labels: Path) -> None:
+        """The explorer the run reads: its own, started on the chain with
+        these values as flags; or, given one, these values told to it through
+        the status file, and a wait of at most EXPLORER_WAIT until its
+        runs.json says it is reading this run. Until then whatever it shows
+        may be another chain's, so a run it never takes up ends here."""
+        network = {"rpc_url": c.RPC, "first_block": 0, "controller": c.C["Controller"],
+                   "parameters": c.C["Parameters"], "stake_ledger": c.C["StakeLedger"], "claims": c.C["Claims"],
+                   "usdc": c.C["MockUSDC"], "lpt": c.C["TestLPT"], "labels": str(labels)}
+        if self.given is None:
+            self.explorer = f"http://127.0.0.1:{c.PORT['explorer']}"
+            c.start("explorer", [str(c.RUN / "bin" / "lp2-explorer"),
+                                 *[x for key, flag in EXPLORER_FLAGS.items() for x in (flag, str(network[key]))],
+                                 "--index-dir", str(c.RUN / "explorer-index"), "--listen",
+                                 f"127.0.0.1:{c.PORT['explorer']}", "--requests-per-second", "500"])
+            return
+        url, run, tell = self.given
+        self.explorer = url.rstrip("/")
+        tell(network)
+        self.say(f"  the network written for the explorer at {url}; waiting for it to read this chain")
+
+        def reads() -> bool:
+            doc = get_json(f"{self.explorer}/runs.json", timeout=5)
+            return isinstance(doc, dict) and doc.get("reading") == run
+        try:
+            wait(f"the explorer at {url} to read the chain", reads, EXPLORER_WAIT)
+        except c.Failed:
+            raise c.Failed(f"the explorer at {url} never read this run's chain: its runs.json did not say"
+                           f" \"reading\": \"{run}\" within {EXPLORER_WAIT} s") from None
+        self.say(f"  the explorer at {url} reads this chain")
+
+    def explorer_json(self, path: str):
+        """The explorer's answer at `path`: its JSON, or None for an answer
+        that is an error or not JSON. An explorer that gives no answer at all
+        is asked again for EXPLORER_WAIT, and then the run stops."""
+        def answer():
+            try:
+                with urllib.request.urlopen(self.explorer + path, timeout=10) as r:
+                    return (r.read(),)
+            except urllib.error.HTTPError:
+                return (b"",)
+            except (urllib.error.URLError, ConnectionError, OSError):
+                return None
+        try:
+            body, = wait(f"an answer from the explorer at {self.explorer}", answer, EXPLORER_WAIT, every=2)
+        except c.Failed:
+            raise ExplorerStopped(f"the explorer at {self.explorer} stopped answering: no answer to {path} for"
+                                  f" {EXPLORER_WAIT} s") from None
+        try:
+            return json.loads(body)
+        except ValueError:
+            return None
 
     def set_up(self, starting: list[scenario.Orchestrator]) -> None:
         """Every participant's starting money and stake, each account's own
@@ -530,15 +622,24 @@ class LiveWorld:
 
         def delegator(d: scenario.Delegator) -> None:
             self.stake(d.name, "bond", c.ADDR[d.start_on], str(d.lpt * scenario.LPT_WEI))
+            count.add("bonded")
 
         def app(a: scenario.App) -> None:
             for _, o, deposit, earmark in (f for f in funds if f[0] is a):
                 fund(a.name, deposit, earmark, o.name)
+                count.add("deposits")
             if c.call(c.C["MockUSDC"], "balanceOf(address)", c.ADDR[a.name]) != 0:
                 raise c.Failed(f"{a.name}'s wallet is not empty after funding, so it cannot stand for what was released")
+            count.add("apps")
 
+        def said(done: dict) -> str:
+            bonded = f"; {done.get('bonded', 0)} of {len(s.delegators)} delegators bonded" if s.delegators else ""
+            return (f"  funded {done.get('apps', 0)} of {len(s.apps)} apps ({done.get('deposits', 0):,} of {len(funds):,}"
+                    f" deposits at their nodes){bonded}")
+        count = Count(self.say, said)
         at_once(node, starting)
-        at_once(lambda x: x[0](x[1]), [(delegator, d) for d in s.delegators] + [(app, a) for a in s.apps])
+        with count:
+            at_once(lambda x: x[0](x[1]), [(delegator, d) for d in s.delegators] + [(app, a) for a in s.apps])
 
     def change_parameters(self, pw: Path) -> int | None:
         """[deployment]: the authority announces each changed group in this
@@ -1537,7 +1638,7 @@ class LiveWorld:
     def explorer_doc(self, r: int, block: int) -> dict | None:
         """The explorer's page of chain round r, once it shows the round read
         at `block` or later; else None."""
-        doc = get_json(f"http://127.0.0.1:{c.PORT['explorer']}/rounds/{r}.json")
+        doc = self.explorer_json(f"/rounds/{r}.json")
         if not doc or doc.get("block") is None or doc["block"] < block or doc.get("nodes") is None:
             return None
         if doc.get("computed") is None or doc["computed"].get("capped_wei") is None:
@@ -1549,6 +1650,8 @@ class LiveWorld:
         waited for; empty when it never shows them."""
         try:
             doc = wait(f"the explorer's round {r} at block {block}", lambda: self.explorer_doc(r, block), EXPLORER_WAIT, every=2)
+        except ExplorerStopped:
+            raise
         except c.Failed as e:
             self.say(f"  {e}")
             return {"fees_micro_usdc": {}, "stake_wei": {}, "eligible_wei": {}, "capped_wei": None,
@@ -1733,15 +1836,18 @@ class LiveWorld:
         beside the block the last round ended at, and the name it shows for
         each account it lists. Each gateway's own record must by then show
         every paid call at its FeeSettled, or the run stops."""
-        port = c.PORT["explorer"]
         target = self.ended_block
 
         def caught_up():
-            doc = get_json(f"http://127.0.0.1:{port}/network.json")
+            doc = self.explorer_json("/network.json")
             return doc if doc and doc.get("block") is not None and doc["block"] >= target else None
-        with contextlib.suppress(c.Failed):
+        try:
             wait(f"the explorer's index to reach block {target}", caught_up, EXPLORER_WAIT, every=2)
-        network = get_json(f"http://127.0.0.1:{port}/network.json") or {}
+        except ExplorerStopped:
+            raise
+        except c.Failed:
+            pass
+        network = self.explorer_json("/network.json") or {}
         pages = [("/orchestrators.json", "orchestrators"), ("/apps.json", "apps")]
         # Each node's page lists its holders.
         pages += [(f"/orchestrators/{c.ADDR[o.name]}.json", "holders") for o in self.s.orchestrators]
@@ -1751,7 +1857,7 @@ class LiveWorld:
                 if row.get("address", "").lower() == c.ADDR[n].lower():
                     names[n] = row.get("label")
         for path, key in pages:
-            for row in (get_json(f"http://127.0.0.1:{port}{path}") or {}).get(key) or []:
+            for row in (self.explorer_json(path) or {}).get(key) or []:
                 for n in self.names():
                     if row.get("address", "").lower() == c.ADDR[n].lower():
                         names[n] = row.get("label")
