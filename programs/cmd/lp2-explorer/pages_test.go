@@ -74,8 +74,15 @@ func references(page string) []string {
 	}
 }
 
-// outside says whether a URL is not a path of the explorer's own.
+// fragment is a URL that names a place on the page it is in, and nothing more.
+var fragment = regexp.MustCompile(`^#[A-Za-z0-9_-]*$`)
+
+// outside says whether a URL is not a path of the explorer's own, nor a
+// place on the same page.
 func outside(v string) bool {
+	if fragment.MatchString(v) {
+		return false
+	}
 	return !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") || strings.HasPrefix(v, "/\\")
 }
 
