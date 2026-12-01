@@ -346,6 +346,11 @@ type frame struct {
 	Missing   string
 	Now       time.Time
 	names     *labelSet // the labels the page is served with
+
+	// The app's live run (deploy.go): named on every page while it goes,
+	// and, once it has ended, the block its chain was last read at.
+	Live    *liveRun
+	Stopped *uint64
 }
 
 func (f frame) figure(n *Int, decimals int, unit string) string {
@@ -739,6 +744,9 @@ func (e *explorer) frame(v served, title, nav, json string, crumbs ...crumb) fra
 		f.Missing = catchingUp
 	default:
 		f.Missing = notRead
+	}
+	if e.framed != nil {
+		e.framed(&f)
 	}
 	return f
 }

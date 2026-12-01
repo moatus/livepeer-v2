@@ -454,3 +454,11 @@ button:hover { background: var(--green-bright); }
 .scenario-form textarea { width: 100%; font-family: var(--font-mono); font-size: 12px; line-height: 18px; }
 .scenario-form .text { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .scenario-form .file { margin: 0; padding: 12px 16px; font-family: var(--font-mono); font-size: 12px; line-height: 18px; white-space: pre-wrap; background: var(--panel); border: 1px solid var(--frame-edge); border-radius: calc(var(--radius) * 0.8); }
+
+/* Deploy: the estimate beside it, the starting run's lines, Stop, and the
+   line over a stopped network's last read. */
+.estimate { color: var(--muted-foreground); }
+.actions .starting { flex-basis: 100%; }
+.actions .starting p { margin-bottom: 8px; }
+form.stop { display: flex; align-items: center; gap: 12px; margin: 0; }
+.stopped { padding: 8px 24px; border-bottom: 1px solid var(--hairline); background: color-mix(in oklch, var(--foreground) 6%, transparent); }

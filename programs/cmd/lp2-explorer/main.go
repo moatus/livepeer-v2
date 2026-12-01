@@ -12,8 +12,9 @@
 //
 // Given a chain, it starts nothing: it only reads. Given --simulator, the
 // simulator's folder and no chain, it is the app (app.go): it lists the
-// folder's scenarios, previews one as a run of the simulator, and keeps
-// every run's page.
+// folder's scenarios, previews one as a run of the simulator, deploys one
+// as a live run whose chain it then reads (deploy.go), and keeps every
+// run's page.
 //
 // It keeps an index of the deployment's events in DIR (programs/index),
 // so a restart reads only the blocks after its last checkpoint. One loop,
@@ -152,7 +153,7 @@ func main() {
 		if err != nil {
 			fail(err)
 		}
-		fail(serve(*listen, a.handler()))
+		fail(a.serve(*listen))
 	}
 	if *checkLabels != "" {
 		raw, err := os.ReadFile(*checkLabels)
@@ -233,6 +234,11 @@ func serve(listen string, h http.Handler) error {
 	if err != nil {
 		return err
 	}
+	return serveOn(ln, h)
+}
+
+// serveOn serves h on ln, saying first the address it serves on.
+func serveOn(ln net.Listener, h http.Handler) error {
 	log.Printf("serving on http://%s/", ln.Addr())
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	return srv.Serve(ln)

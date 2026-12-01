@@ -61,7 +61,7 @@ func counted(t *testing.T) *atomic.Int64 {
 	var n atomic.Int64
 	was := command
 	command = func(name string, args ...string) *exec.Cmd {
-		if filepath.Base(name) == "run" {
+		if filepath.Base(name) == "run" && !slices.Contains(args, "--estimate") { // an estimate starts nothing
 			n.Add(1)
 		}
 		return was(name, args...)
@@ -118,23 +118,13 @@ func TestTheExamplesAreWhatTheAppReads(t *testing.T) {
 	if err := strict(raw, &st); err != nil || st.Run == "" {
 		t.Errorf("status.json reads as %+v, %v", st, err)
 	}
-	// The network a live run given an explorer writes: the values it would
-	// start its own explorer with, by the flags' names.
-	var network struct {
-		RPCURL      string `json:"rpc_url"`
-		FirstBlock  *int64 `json:"first_block"`
-		Controller  string `json:"controller"`
-		Parameters  string `json:"parameters"`
-		StakeLedger string `json:"stake_ledger"`
-		Claims      string `json:"claims"`
-		USDC        string `json:"usdc"`
-		LPT         string `json:"lpt"`
-		Labels      string `json:"labels"`
-	}
-	if err := strict(st.Network, &network); err != nil || network.FirstBlock == nil || slices.Contains([]string{
-		network.RPCURL, network.Controller, network.Parameters, network.StakeLedger, network.Claims, network.USDC,
-		network.LPT, network.Labels}, "") {
-		t.Errorf("status.json's network reads as %+v, %v", network, err)
+	// The network a live run given an explorer writes, which the app reads
+	// (deploy.go): the values it would start its own explorer with.
+	if n := st.Network; n == nil || n.FirstBlock == nil || slices.Contains([]string{n.RPCURL, n.Controller, n.Parameters,
+		n.StakeLedger, n.Claims, n.USDC, n.LPT, n.Labels}, "") {
+		t.Errorf("status.json's network reads as %+v", n)
+	} else if _, err := n.config(); err != nil {
+		t.Errorf("status.json's network: %v", err)
 	}
 }
 
@@ -360,10 +350,12 @@ func TestAChainStartHasNoAction(t *testing.T) {
 		e.cycle(context.Background())
 		h := handler(e)
 		for _, path := range actionPaths {
-			r := httptest.NewRequest("POST", path, strings.NewReader("scenario=two-apps&way=fast"))
-			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			if w := serveOne(h, r); w.Code != http.StatusNotFound {
-				t.Errorf("node %v: POST %s: %d", mine, path, w.Code)
+			for _, way := range []string{"fast", "live"} {
+				r := httptest.NewRequest("POST", path, strings.NewReader("scenario=two-apps&way="+way))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				if w := serveOne(h, r); w.Code != http.StatusNotFound {
+					t.Errorf("node %v: POST %s, way %s: %d", mine, path, way, w.Code)
+				}
 			}
 		}
 		for _, path := range []string{"/", "/network", "/orchestrators", "/apps", "/rounds/1"} {

@@ -136,6 +136,16 @@ the scenario reader reads the result. A file the reader refuses shows the
 reader's code on the entry it names. The file stays yours to edit by hand;
 the form reads it again at each load.
 
+Deploy, beside Preview with how long `simulator/run --estimate` says a
+live run takes, runs the scenario live on a local testnet that this same
+explorer then reads: its Network, Rounds, Orchestrators and Apps pages
+fill in round by round, each account named, and the run reads its
+explorer figures from it. One live network at a time. Stop on the run's
+page sends it one SIGTERM (it ends `INCOMPLETE` and closes its chain);
+Ctrl-C at the explorer stops its runs the same way. When the run ends,
+those pages keep its last read until the next Deploy. A deploy needs what
+a live run needs.
+
 `simulator/whole-cast.toml` is the whole cast in one file: apps on every
 route, operators that act, holders of each strategy, validators, an actor
 paying itself fees, a trader and the buyback, a parameter change and a node

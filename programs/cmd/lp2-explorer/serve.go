@@ -64,6 +64,9 @@ type explorer struct {
 	// stop is called with a deployment the index refuses: the explorer
 	// stops, rather than read another deployment into the folder.
 	stop func(error)
+	// framed, when set, completes the frame of each page: the app's, for
+	// the chain of its live run (deploy.go).
+	framed func(*frame)
 
 	// The loop's own, untouched by requests.
 	contracts *index.Contracts

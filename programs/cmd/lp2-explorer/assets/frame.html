@@ -23,7 +23,7 @@
 </nav>
 <div class="spacer"></div>
 {{if .NoNetwork}}<div class="foot">
-<div><div class="label">Network</div><div class="value"><span class="dot"></span>No network is running</div></div>
+<div><div class="label">Network</div><div class="value"><span class="dot{{if .Live}} ok{{end}}"></span>{{with .Live}}{{.Scenario}}, live{{else}}No network is running{{end}}</div></div>
 </div>
 {{else}}<div class="foot">
 <div><div class="label">RPC provider</div>
@@ -39,6 +39,7 @@
 <div class="read">{{/* The run going on now, named with a link to its page. */}}{{block "running" .}}{{end}}{{if .Head.Scenario}}<span class="badge">Scenario: {{str .Head.Scenario}}</span>{{end}}{{if not .NoNetwork}}<span>{{if .Head.Block}}Read at block {{.Num .Head.Block}}, {{.Ago .Head.BlockTime}}{{else}}Not read yet{{end}}</span>{{end}}{{if .JSON}}<a href="{{.JSON}}">JSON</a>{{end}}</div>
 </header>
 {{if .Failure}}<div class="banner" role="status"><strong>The RPC provider is failing:</strong> {{.Failure}}. {{if .Head.Block}}The figures below are as of block {{.Num .Head.Block}}, {{.Ago .Head.BlockTime}}.{{else}}No figure has been read yet.{{end}} To get an RPC URL that works, see {{.Help}}.</div>
+{{end}}{{with .Stopped}}<div class="stopped" role="status">This network stopped when the run ended; figures as of block {{.}}</div>
 {{end}}<main class="page">
 {{template "content" .}}
 {{if .Head.Unavailable}}<section class="notread"><div class="head"><h2>Not read</h2><p>Why a figure shows as {{.Missing}}. Each is read again every {{refresh}} seconds.</p></div>

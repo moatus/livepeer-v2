@@ -9,13 +9,15 @@ package main
 //	/                          Simulations: the scenarios, what is running, the newest runs
 //	/scenarios/<name>          one scenario: what it says, its cast, Preview
 //	/runs, /runs.json          every run kept, newest first
-//	POST /runs                 start a run: scenario=<name>, way=fast
+//	POST /runs                 start a run: scenario=<name>, way=fast (a preview) or live (deploy.go)
 //	/runs/<id>                 a run's page: its outcome, then its report
 //	/runs/<id>/report.html     the run's report file, byte for byte
+//	POST /runs/<id>/stop       stop a run the app holds: one SIGTERM (deploy.go)
 //	/compare?a=<id>&b=<id>     two runs, figure by figure, as simulator/compare prints them
 //
 // The chain's pages (Network, Rounds, Orchestrators, Apps and the pages
-// under them) each show one card while no network is running. A scenario
+// under them) each show one card while no network is running, and the
+// pages of the live run's chain once the app reads it (deploy.go). A scenario
 // is a file DIR/<name>.toml, or a person's, DATA/scenarios/<name>.toml,
 // under a name no shipped file has; a run is a folder DATA/runs/<id>, the
 // record of simulator/run; DATA is .cache/simulator beside DIR, where
@@ -46,6 +48,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -83,9 +86,15 @@ type app struct {
 	wait time.Duration // previewWait
 	now  func() time.Time
 
+	self      string        // the app's own address, which a live run reads its explorer figures from
+	every     time.Duration // how often the reader of a live run's chain reads it
+	deploying sync.Mutex    // held while a Deploy starts its run, so two cannot both start one
+
 	mu       sync.Mutex
 	children map[*child]bool // each run whose child the app holds
 	seq      int
+	live     *child // the newest live run, held or ended
+	net      *taken // the reader of the live run's chain; nil while none is read
 }
 
 // child is a run the app started, until its process ends.
@@ -96,6 +105,8 @@ type child struct {
 	console  string        // the file its console lines go to
 	done     chan struct{} // closed when its process has ended
 	watched  chan struct{} // closed once its status file names its folder, or it ended with none
+	proc     *os.Process   // its process, which Stop sends one SIGTERM
+	stopped  bool          // it was sent its SIGTERM
 }
 
 // openApp is the app on folder dir, serving on listen, or why it cannot
@@ -121,7 +132,7 @@ func openApp(dir, listen string, given map[string]bool) (*app, error) {
 
 func newApp(dir string) *app {
 	return &app{dir: dir, data: filepath.Join(filepath.Dir(dir), ".cache", "simulator"), wait: previewWait, now: time.Now,
-		children: map[*child]bool{}}
+		every: cycleEvery, children: map[*child]bool{}}
 }
 
 // command makes the command for one of the simulator's programs: the one
@@ -160,15 +171,18 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("POST /runs", a.start)
 	mux.HandleFunc("GET /runs/{id}", a.runPage)
 	mux.HandleFunc("GET /runs/{id}/report.html", a.reportFile)
+	mux.HandleFunc("POST /runs/{id}/stop", a.stop)
 	mux.HandleFunc("GET /compare", a.comparePage)
 	for _, path := range chainPages {
-		mux.HandleFunc("GET "+path, a.noNetworkPage)
+		mux.HandleFunc("GET "+path, a.chainPage)
 	}
 	return guarded(mux)
 }
 
-// chainPages are the pages of a chain, which show the no-network card.
-var chainPages = []string{"/network", "/rounds", "/rounds/{file}", "/orchestrators", "/orchestrators/{file}", "/apps", "/apps/{file}"}
+// chainPages are the pages of a chain, which show the no-network card
+// while no network is read.
+var chainPages = []string{"/network", "/rounds", "/rounds/{file}", "/orchestrators", "/orchestrators/{file}", "/apps", "/apps/{file}",
+	"/network.json", "/rounds.json", "/orchestrators.json", "/apps.json"}
 
 // guarded is h with the app's policy on every answer, and a request that
 // changes something refused 403 unless it is to a loopback Host and not
@@ -322,7 +336,8 @@ type outcome struct {
 
 // runsDoc is /runs.json.
 type runsDoc struct {
-	Runs []runRow `json:"runs"`
+	Runs    []runRow `json:"runs"`
+	Reading *string  `json:"reading"` // the live run whose chain the chain pages show, once they do
 }
 
 // runIDs is the name of every run folder kept.
@@ -421,9 +436,18 @@ func (a *app) running() []child {
 	return out
 }
 
+// ID and Scenario are a running run's folder and scenario, as the
+// Simulations page names it.
+func (c child) ID() string       { return c.id }
+func (c child) Scenario() string { return c.scenario }
+
 // startFast starts `run <file> --fast --status <file>` for s, its console
 // lines into a file of the app's own. The child is held until it ends.
-func (a *app) startFast(s scenarioFile) (*child, error) {
+func (a *app) startFast(s scenarioFile) (*child, error) { return a.startRun(s, "--fast") }
+
+// startRun starts `run <file> <way...> --status <file>` for s, as
+// startFast does.
+func (a *app) startRun(s scenarioFile, way ...string) (*child, error) {
 	own := filepath.Join(a.data, "explorer")
 	if err := os.MkdirAll(own, 0o755); err != nil {
 		return nil, err
@@ -439,11 +463,15 @@ func (a *app) startFast(s scenarioFile) (*child, error) {
 		return nil, err
 	}
 	defer console.Close()
-	cmd := command(filepath.Join(a.dir, "run"), s.path, "--fast", "--status", c.status)
+	cmd := command(filepath.Join(a.dir, "run"), append(append([]string{s.path}, way...), "--status", c.status)...)
 	cmd.Stdout, cmd.Stderr = console, console
+	// Its own process group: a Ctrl-C at the explorer's terminal reaches
+	// the explorer, which stops its runs with one SIGTERM each (deploy.go).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	c.proc = cmd.Process
 	a.mu.Lock()
 	a.children[c] = true
 	a.mu.Unlock()
@@ -496,8 +524,8 @@ func (a *app) folderOf(c *child) string {
 // runStatus is the file simulator/run writes once a run's folder exists
 // (testdata/status.json is its example).
 type runStatus struct {
-	Run     string          `json:"run"`
-	Network json.RawMessage `json:"network"`
+	Run     string   `json:"run"`
+	Network *network `json:"network"` // a live run's chain, once it is up (deploy.go)
 }
 
 // folder is the run's folder its status file names, once it does.
@@ -543,7 +571,8 @@ func tail(path string, n int) []string {
 // frame is the frame of an app page: the sidebar with Simulations and
 // Runs, and no network.
 func (a *app) frame(title, nav string, crumbs ...crumb) frame {
-	return frame{Title: title, Nav: nav, Crumbs: crumbs, Still: true, App: true, NoNetwork: true, Now: a.now(), Missing: notRead}
+	return frame{Title: title, Nav: nav, Crumbs: crumbs, Still: true, App: true, NoNetwork: true, Now: a.now(), Missing: notRead,
+		Live: a.liveRun()}
 }
 
 type simulationsPage struct {
@@ -577,12 +606,16 @@ type scenarioPage struct {
 	Failed   string // why describe did not answer
 	Line     string // the last line of a run that ended before it had a folder
 	Edit     edited // a change of the scenario form that was not written
+	Deploy   deployPart
 }
 
 func (a *app) scenarioPage(w http.ResponseWriter, r *http.Request) {
 	s, ok := a.scenario(r.PathValue("name"))
 	if !ok {
 		a.missing(w, "simulations", fmt.Sprintf("No scenario is named %q.", r.PathValue("name")))
+		return
+	}
+	if a.deployed(w, r, s) {
 		return
 	}
 	a.writeScenario(w, http.StatusOK, s, "")
@@ -596,6 +629,7 @@ func (a *app) writeScenario(w http.ResponseWriter, status int, s scenarioFile, l
 	} else {
 		p.Scenario = infos[0]
 	}
+	a.deployPart(&p)
 	writePage(w, status, "scenario", p)
 }
 
@@ -614,21 +648,25 @@ func (a *app) runsJSON(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", " ")
-	enc.Encode(runsDoc{Runs: append([]runRow{}, a.runs()...)})
+	enc.Encode(runsDoc{Runs: append([]runRow{}, a.runs()...), Reading: a.reading()})
 }
 
 // start starts a run of the scenario a request names, the fast way (a
 // preview), and leads to its page: at once when it has ended, else after
 // a.wait. A run that ends before it has a folder leaves no run, and the
-// scenario's page shows its last line.
+// scenario's page shows its last line. A live run is deploy's.
 func (a *app) start(w http.ResponseWriter, r *http.Request) {
 	s, ok := a.scenario(r.PostFormValue("scenario"))
 	if !ok {
 		a.missing(w, "simulations", fmt.Sprintf("No scenario is named %q.", r.PostFormValue("scenario")))
 		return
 	}
+	if r.PostFormValue("way") == "live" {
+		a.deploy(w, r, s)
+		return
+	}
 	if way := r.PostFormValue("way"); way != "fast" {
-		http.Error(w, fmt.Sprintf("way %q: a run is started the fast way, a preview", way), http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("way %q: a run is started the fast way, a preview, or live", way), http.StatusBadRequest)
 		return
 	}
 	began := a.now()
