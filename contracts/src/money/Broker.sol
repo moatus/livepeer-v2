@@ -44,6 +44,25 @@ contract Broker is IFeeShareTicketBroker {
     /// (solc 0.8.30, optimizer off), and 380 x 45 = 17,100, so the
     /// difference is spent to the unit.
     uint256 private constant TURNS_PER_REWRITE = 380;
+    /// A redemption needs the same gas limit whatever its node's fee
+    /// share: none, one keeping nothing, or one keeping part (R-24). One
+    /// keeping part adds to the node's pot and pays the node's payout. A
+    /// redemption that adds to no pot spends in its place what adding to
+    /// one from 0 costs (_toPot), and one that pays the payout nothing
+    /// spends what paying it costs (redeemWinningTicket). So a share
+    /// starting to count at a round start, between a node's estimate and
+    /// its send, leaves the limit it estimated exactly enough, whichever
+    /// share it starts from and goes to. Each is spent in turns of _burn's
+    /// two loops, 45 and 52 gas a turn, so that it is met to the unit:
+    /// 642 x 45 + 14 x 52 = 29,618 gas in place of a pot and 353 x 45 +
+    /// 20 x 52 = 16,925 in place of a transfer, measured for this contract
+    /// as compiled and the test token's transfer to a payout that already
+    /// holds USDC. A transfer to a payout holding none costs about 17,000
+    /// more and is not covered.
+    uint256 private constant TURNS_IN_PLACE_OF_A_POT = 642;
+    uint256 private constant LONG_TURNS_IN_PLACE_OF_A_POT = 14;
+    uint256 private constant TURNS_IN_PLACE_OF_A_TRANSFER = 353;
+    uint256 private constant LONG_TURNS_IN_PLACE_OF_A_TRANSFER = 20;
     /// Half the secp256k1 order: a larger s is the malleable twin of a
     /// signature and is refused, so a submitter cannot re-roll the win test.
     uint256 private constant HALF_N = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
@@ -251,6 +270,7 @@ contract Broker is IFeeShareTicketBroker {
         emit FeeSettled(round, t.recipient, t.sender, ticketHash, paid, nodeAmount, networkAmount, payout);
         uint256 toPayout = nodeAmount - _toPot(t.recipient, round, ticketHash, nodeAmount);
         if (toPayout > 0) require(usdc.transfer(payout, toPayout), "USDC transfer failed");
+        else _burn(TURNS_IN_PLACE_OF_A_TRANSFER, LONG_TURNS_IN_PLACE_OF_A_TRANSFER);
     }
 
     // --- the holders' share of the node's half (R-24) ------------------
@@ -393,11 +413,15 @@ contract Broker is IFeeShareTicketBroker {
     /// What one ticket's node amount `half` adds to `node`'s pot for
     /// `round`: half less floor(half x k / 10^6), with k the share in force
     /// in `round`, so the odd unit of the kept floor falls to the pot. 0,
-    /// reading nothing else, while the node keeps all, and while the
-    /// StakeLedger is not set. Reads no stake and no bond (R-24).
+    /// reading nothing else and spending what a pot would have cost, while
+    /// the node keeps all, and while the StakeLedger is not set. Reads no
+    /// stake and no bond (R-24).
     function _toPot(address node, uint256 round, bytes32 ticketHash, uint256 half) private returns (uint256 toPot) {
         uint256 part = _partIn(feeShares[node], round);
-        if (part == 0 || stakeLedger == address(0)) return 0;
+        if (part == 0 || stakeLedger == address(0)) {
+            _burn(TURNS_IN_PLACE_OF_A_POT, LONG_TURNS_IN_PLACE_OF_A_POT);
+            return 0;
+        }
         uint256 kept = ONE - part;
         toPot = half - _millionths(half, kept);
         FeePot storage p = feePots[round][node];
@@ -416,9 +440,18 @@ contract Broker is IFeeShareTicketBroker {
     /// limit, and a limit must cover what execution uses before any
     /// refund.
     function _spend(uint256 rewrites) private pure {
-        uint256 turns = rewrites * TURNS_PER_REWRITE;
+        _burn(rewrites * TURNS_PER_REWRITE, 0);
+    }
+
+    /// Spends `turns` turns of 45 gas and `longTurns` of 52, as this
+    /// contract is compiled: loops of a fixed count, so the gas does not
+    /// depend on the gas left. The long turn's write to the scratch word
+    /// is there only for its cost; the compiler would remove a step with
+    /// no effect.
+    function _burn(uint256 turns, uint256 longTurns) private pure {
         assembly {
             for {} turns { turns := sub(turns, 1) } {}
+            for {} longTurns { longTurns := sub(longTurns, 1) } { mstore(0, 0) }
         }
     }
 
