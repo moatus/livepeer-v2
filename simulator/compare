@@ -76,7 +76,7 @@ def figures(line: dict) -> dict[str, int]:
                     out[f"{n} tickets of {int(gross):,} micro-USDC, a count"] = count
             elif o[figure] is not None:  # a share is null in a round with no fees or no stake
                 out[f"{n} {NODE_WORDS[figure]}"] = int(o[figure])
-    out["capped by the stake cap, LPT wei"] = int(line["capped_wei"])
+    out["unpaid reward, LPT wei"] = int(line["capped_wei"])  # the round's ceiling less what the calculator allocates
     for a, app in line["apps"].items():
         out[f"{a} booked, micro-USDC"] = sum(app["booked"].values())
         for n, v in app["settled"].items():
@@ -318,8 +318,9 @@ def market_lines(s1: scenario.Scenario, s2: scenario.Scenario, run1: dict, run2:
     """Each round's market in both runs, then the spend reconciled in micro-USDC and the burn apart;
     each run's bookings, cuts and lost tickets read under its own file, s1 for A and s2 for B."""
     out = ["", "Market by round (A, B; times from each run's setup poke):", "",
-           "| Round | Time A | Time B | Spot A | Spot B | TWAP x112 A | TWAP x112 B | Spent A | Spent B | Burned wei A |"
-           " Burned wei B | Held A | Held B | Refused A | Refused B |", "|---:|" + "---:|" * 14]
+           "| Round | Time A, seconds | Time B, seconds | Spot A, micro-USDC per LPT | Spot B, micro-USDC per LPT |"
+           " TWAP x112 A | TWAP x112 B | Spent A, micro-USDC | Spent B, micro-USDC | Burned wei A | Burned wei B |"
+           " Held A, micro-USDC | Held B, micro-USDC | Refused A | Refused B |", "|---:|" + "---:|" * 14]
     zero = []
     for run in (run1, run2):
         poke = next((x for x in run["buyback"]["steps"] if x["action"] == "poke"), {"time": 0})

@@ -82,7 +82,8 @@ def form(text: str, refused: dict | None) -> list[dict] | None:
         elif isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
             for i, item in enumerate(value):
                 title, names = participant(key, i, item)
-                entries.append(entry(title, names, [key, selector(value, i)], item))
+                tasks = key == "apps" and item.get("via") == scenario.GATEWAY  # its demand counts tasks
+                entries.append(entry(title, names, [key, selector(value, i)], item, tasks))
         else:
             leaves(top["fields"], [key], value, [key])
     for e in entries:
@@ -91,9 +92,9 @@ def form(text: str, refused: dict | None) -> list[dict] | None:
     return [{"title": e["title"], "refused": e["refused"], "fields": e["fields"]} for e in entries]
 
 
-def entry(title: str, names: list[str], path: list, value) -> dict:
+def entry(title: str, names: list[str], path: list, value, tasks: bool = False) -> dict:
     fields: list[dict] = []
-    leaves(fields, path, value, [])
+    leaves(fields, path, value, [], tasks)
     return {"title": title, "names": names, "fields": fields}
 
 
@@ -115,19 +116,20 @@ def participant(key: str, i: int, item: dict) -> tuple[str, list[str]]:
     return f"{PARTICIPANTS.get(key, key)} {name}", names
 
 
-def leaves(fields: list[dict], path: list, value, label: list[str]) -> None:
-    """Each value under path a form can show, as a field."""
+def leaves(fields: list[dict], path: list, value, label: list[str], tasks: bool = False) -> None:
+    """Each value under path a form can show, as a field; with tasks, of an
+    app whose demand counts tasks."""
     if isinstance(value, dict):
         for k, v in value.items():
-            leaves(fields, [*path, k], v, [*label, k])
+            leaves(fields, [*path, k], v, [*label, k], tasks)
     elif isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
         for i, item in enumerate(value):
             tag = item.get("capability") or item.get("name") or (f"round {item['round']}" if "round" in item else None)
-            leaves(fields, [*path, selector(value, i)], item, [*label, str(tag) if tag is not None else str(i + 1)])
+            leaves(fields, [*path, selector(value, i)], item, [*label, str(tag) if tag is not None else str(i + 1)], tasks)
     else:
         shown = literal(value, plain=True)
         if shown is not None:
-            fields.append({"path": path, "label": " · ".join(label), "words": words(label), "text": shown})
+            fields.append({"path": path, "label": " · ".join(label), "words": words(path, label, tasks), "text": shown})
 
 
 # Each key a scenario file holds a value under, as a person reads it, with its
@@ -154,7 +156,7 @@ WORDS = {
     # an app
     "budget_micro_usdc": "Budget, micro-USDC", "route": "Route", "demand": "{} demand, jobs a round",
     "vary_millionths": "Demand varies by up to, millionths", "send": "How it sends jobs",
-    "first_route": "First route", "via": "Way to the network", "steps": "Calls a task",
+    "first_route": "First route", "via": "Way to the network", "steps": "Calls per task",
     # a delegator
     "lpt": "Stake, LPT", "start_on": "Node it starts on", "chance_millionths": "Chance of a move, millionths",
     "fee_rounds": "Rounds of fees it weighs", "yield_rounds": "Rounds of yield it weighs",
@@ -173,6 +175,8 @@ WORDS = {
     "reward_delay_rounds": "Reward delay, rounds", "validator_set_size": "Validator set size, nodes",
     "unbonding_period_rounds": "Unbonding period, rounds",
 }
+# A gateway app's demand: it counts tasks, each `steps` calls (jobs) to one node.
+TASKS = "{} demand, tasks a round"
 # A list a value sits in, the next part of its label naming its item: what is said before the value.
 WITHIN = {"may_offer": "offer it may make", "demand_from": "from {}", "trades": "trade of {}"}
 ROUND_OF = {"demand_from": "Round this demand starts in", "trades": "Round of this trade"}  # an item's own round
@@ -181,34 +185,48 @@ UNITS = (("_micro_usdc", ", micro-USDC"), ("_millionths", ", millionths"), ("_pp
 
 
 def plain(key: str) -> str:
-    """A key not in WORDS, said plainly: its words, then its unit."""
+    """A key not in WORDS, said plainly: its words, then its unit; a key
+    with no name as the file writes it."""
+    if not key:
+        return '""'
     for end, unit in UNITS:
         if key.endswith(end) and key != end[1:]:
             return (key[:-len(end)].replace("_", " ") + unit).capitalize()
     return key.replace("_", " ").capitalize()
 
 
-def words(label: list[str]) -> str:
+def words(path: list, label: list[str], tasks: bool = False) -> str:
     """A field in words, from its label's parts (its keys, and the names
     leaves() tags a list's items with): the value's own key from WORDS, of
     the capability it is of, after the list item that holds it, as "From
-    round 2: caption demand, jobs a round"."""
+    round 2: caption demand, jobs a round". Which part is which is read from
+    the field's path, never from the names: a part whose step in the path is
+    not a key names a list's item, and a key of an app's demand names a
+    capability, so a capability may be named as any key is. With tasks, the
+    demand is a gateway app's, in tasks."""
+    item = [not isinstance(step, str) for step in path[len(path) - len(label):]]  # label[i] names a list's item
     before, capability, within = [], "", None
-    for i, k in enumerate(label[:-1]):
-        if k in WITHIN and i + 1 < len(label) - 1:
-            before.append(WITHIN[k].format(label[i + 1]))
-            within = k
-        if k in ("offers", "may_offer", "demand") and i + 1 < len(label):
-            capability = label[i + 1]
     key = label[-1]
-    if len(label) > 1 and label[-2] == "demand":
-        key = "demand"
-    if key == "round" and within:
-        return ROUND_OF[within] + f" ({label[label.index(within) + 1]})"
-    said = (WORDS.get(key) or plain(key)).format(capability).strip()
+    for i, k in enumerate(label[:-1]):
+        if item[i]:
+            continue
+        if item[i + 1]:  # k is a list of tables, label[i + 1] the item that holds the value
+            if k in WITHIN:
+                before.append(WITHIN[k].format(label[i + 1]))
+                within = i
+            if k in ("offers", "may_offer"):
+                capability = label[i + 1]
+        elif k == "demand" and i == len(label) - 2:  # the value is an app's demand of the capability its key names
+            capability, key = label[-1], "demand"
+    if key == "round" and within == len(label) - 3:  # the item's own round
+        return ROUND_OF[label[within]] + f" ({label[within + 1]})"
+    if key in WORDS:  # only the fixed table is a template: a key the file writes is never formatted
+        said = (TASKS if tasks and key == "demand" else WORDS[key]).format(capability).strip()
+    else:
+        said = plain(key)
     if before:
-        return ", ".join(before).capitalize() + ": " + said[0].lower() + said[1:]
-    return said[0].upper() + said[1:]
+        return ", ".join(before).capitalize() + ": " + said[:1].lower() + said[1:]
+    return said[:1].upper() + said[1:]
 
 
 def selector(items: list[dict], i: int):

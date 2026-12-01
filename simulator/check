@@ -1398,6 +1398,35 @@ def check_describe(_: scenario.Scenario) -> None:
     expect("the form says a price in words, with its unit",
            [f["words"] for e in example[0]["form"] for f in e["fields"] if f["path"][-1] == "price_micro_usdc"],
            ["Caption price, micro-USDC per job"])
+
+    def said(d: dict, key: str) -> list[str]:
+        return [f["words"] for e in d["form"] for f in e["fields"] if f["path"][-1] == key]
+
+    def demanded(d: dict) -> list[str]:
+        """An app's demand of each capability in words."""
+        return [f["words"] for e in d["form"] for f in e["fields"] if f["path"][0] == "apps" and f["path"][-2] == "demand"]
+    with tempfile.TemporaryDirectory() as tmp:
+        # A capability's name is data: one named as a key still has its price said as a price.
+        named = Path(tmp) / "named.toml"
+        named.write_text((HERE / "two-apps.toml").read_text().replace('"caption"', '"demand"')
+                         .replace("caption", "demand"))
+        d, = describe(named) or [{"refused": "describe failed", "form": []}]
+        expect("describe: a capability named demand reads", d["refused"], None)
+        expect("describe: a capability named demand, its price and its demand in words",
+               (said(d, "price_micro_usdc"), demanded(d)),
+               (["Demand price, micro-USDC per job"], ["Demand demand, jobs a round"] * 2))
+        # Any valid TOML is described, whatever its keys: an empty one, and one written as a format.
+        odd = Path(tmp) / "odd.toml"
+        odd.write_text('"" = 1\n"{0" = 2\n"{x}" = 3\n')
+        d, = describe(odd) or [{"refused": {}, "form": [{"fields": []}]}]
+        expect("describe on an empty key and keys with braces: refused, each field said",
+               ((d["refused"] or {}).get("code"), [(f["label"], f["words"]) for f in d["form"][0]["fields"]]),
+               ("UNKNOWN_FIELD", [("", '""'), ("{0", "{0"), ("{x}", "{x}")]))
+    # A gateway app's demand counts tasks, each its `steps` calls; an embedded app's counts jobs.
+    d, = describe(FORMATS / "gateway-app.toml") or [{"form": []}]
+    expect("describe: a gateway app's demand in tasks, its steps as calls per task",
+           (demanded(d), said(d, "steps")), (["Chat demand, tasks a round", "Caption demand, jobs a round"],
+                                                   ["Calls per task"]))
     wrong = sorted((FORMATS / "wrong").glob("*.toml"))
     counts = ("name", "apps", "orchestrators", "delegators", "rounds")
     expect("describe on each wrong file: its code, and no counts",
@@ -3412,6 +3441,13 @@ def check_market(_: scenario.Scenario) -> None:
         out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
         expect("compare of two of its runs", (out.returncode, "exact projection: equal" in out.stdout,
                                               "no reconciliation error" in out.stdout), (0, True, True))
+        capped = sum(int(x["capped_wei"]) for x in rounds)
+        expect("compare names the round ceiling the calculator left unallocated as unpaid reward, LPT wei",
+               f"| unpaid reward, LPT wei | {capped:,} | {capped:,} | 0 |" in out.stdout, True)
+        expect("compare's market by round gives each column its unit",
+               "| Round | Time A, seconds | Time B, seconds | Spot A, micro-USDC per LPT | Spot B, micro-USDC per LPT |"
+               " TWAP x112 A | TWAP x112 B | Spent A, micro-USDC | Spent B, micro-USDC | Burned wei A | Burned wei B |"
+               " Held A, micro-USDC | Held B, micro-USDC | Refused A | Refused B |" in out.stdout, True)
         moved = [json.loads(x) for x in (b / "acts.jsonl").read_text().splitlines()]
         next(x for x in moved if x["act"] == "swap")["usdc_micro_usdc"] += 1
         (b / "acts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in moved))
