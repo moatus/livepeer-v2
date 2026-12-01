@@ -128,7 +128,8 @@ func readingOf(t *testing.T, h http.Handler) *string {
 
 // The scenario's page shows, beside Deploy, what run --estimate says,
 // unchanged, and "no estimate" when the command fails; Deploy works
-// either way.
+// either way. Before Deploy is pressed, it also says that a checkout's
+// first live run fetches and builds the node, which the estimate leaves out.
 func TestTheScenarioPageSaysTheEstimate(t *testing.T) {
 	dir := simulatorCopy(t)
 	out, err := exec.Command(filepath.Join(dir, "run"), filepath.Join(dir, "two-apps.toml"), "--estimate").Output()
@@ -142,6 +143,10 @@ func TestTheScenarioPageSaysTheEstimate(t *testing.T) {
 	if !strings.Contains(page, `<span class="estimate"`) || !strings.Contains(page, ">"+said.Said+"</span>") ||
 		!strings.Contains(page, `<input type="hidden" name="way" value="live"><button type="submit">Deploy</button>`) {
 		t.Errorf("the scenario's page does not say %q beside Deploy: %s", said.Said, page)
+	}
+	firstRun := `">` + said.Said + `</span>` + "\n" + `<span class="first-run">The first live run in a checkout also fetches and builds the node, a few minutes more.</span>`
+	if !strings.Contains(page, firstRun) || strings.Contains(page, `<div class="starting">`) {
+		t.Errorf("before Deploy, the scenario's page does not say beside the estimate that a first run also fetches and builds: %s", page)
 	}
 	for _, fault := range pageFaults(page) {
 		t.Errorf("the scenario's page %s", fault)

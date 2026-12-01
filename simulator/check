@@ -1311,7 +1311,7 @@ def check_compare_window(text: str, folder: Path) -> None:
     nodes = list(sides[0][3][0]["orchestrators"])
     want = {n: share(sides[0][3], n, 8) + share(sides[1][3], n, 8) for n in nodes}
     expect("compare --from 8 exits, the two seeds' acts differing", (out.returncode, out.stderr), (2, ""))
-    expect("compare --from 8 names its rounds", f"Stake share in millionths, rounds 8 to {common}:" in lines, True)
+    expect("compare --from 8 names its rounds", f"Stake share in millionths (1,000,000 is all the stake), rounds 8 to {common}:" in lines, True)
     expect("the two records' stake differs, and differs before round 8",
            (want["atlas"][:3] != want["atlas"][3:], share(sides[0][3], "atlas", 1) != want["atlas"][:3]), (True, True))
     expect("each node's stake share over rounds 8 on, A then B", {n: row(n) for n in nodes}, want)
@@ -1387,6 +1387,17 @@ def check_describe(_: scenario.Scenario) -> None:
            [{k: v for k, v in d.items() if k not in ("says", "form")} for d in describe(*shipped)],
            [{"file": path.name, "name": s.name, "apps": len(s.apps), "orchestrators": len(s.orchestrators),
              "delegators": len(s.delegators), "rounds": s.rounds, "refused": None} for path, s in zip(shipped, read)])
+    # Each key the reader takes a value under is said in words by the form,
+    # and a price reads as one: its capability, then its unit.
+    holders = {"capabilities", "orchestrators", "apps", "delegators", "deployment", "buyback", "traders",
+               "announcements", "faults", "offers", "may_offer", "demand", "demand_from", "trades", "values"}
+    keys = {k for table in (scenario.TOP, scenario.CAPABILITY, scenario.ORCHESTRATOR, scenario.OFFER, scenario.APP,
+                            scenario.STEP, scenario.BUYBACK, scenario.TRADER, scenario.TRADE, scenario.ANNOUNCEMENT,
+                            scenario.FAULT, scenario.DELEGATOR, scenario.ADJUSTABLE) for k in table} - holders
+    expect("every key the reader takes has words in the form", sorted(keys - set(scenario_text.WORDS)), [])
+    expect("the form says a price in words, with its unit",
+           [f["words"] for e in example[0]["form"] for f in e["fields"] if f["path"][-1] == "price_micro_usdc"],
+           ["Caption price, micro-USDC per job"])
     wrong = sorted((FORMATS / "wrong").glob("*.toml"))
     counts = ("name", "apps", "orchestrators", "delegators", "rounds")
     expect("describe on each wrong file: its code, and no counts",
@@ -4073,8 +4084,8 @@ def check_fault_compare(_: scenario.Scenario) -> None:
         live = live_shaped(folder, Path(tmp))
         out = subprocess.run([str(HERE / "compare"), str(live), str(folder)], capture_output=True, text=True)
         expect("compare of a live-shaped record and the fast run exits", (out.returncode, out.stderr), (0, ""))
-        for row in ("| atlas down, rounds 5 to 6 | settled_late, tickets | 2 | 0 | 2 |",
-                    "| atlas down, rounds 5 to 6 | settled_down, micro-USDC | 250,000 | 0 | 250,000 |",
+        for row in ("| atlas down, rounds 5 to 6 | settled_late, tickets | 2 | 0 | -2 |",
+                    "| atlas down, rounds 5 to 6 | settled_down, micro-USDC | 250,000 | 0 | -250,000 |",
                     "| atlas down, rounds 5 to 6 | stopped at block | 300 | — | — |"):
             expect(f"compare prints {row}", row in out.stdout, True)
         changed = live_shaped(folder, Path(tmp), back=6)
@@ -4134,7 +4145,7 @@ def check_compare_paid(_: scenario.Scenario) -> None:
         if folder is None or other is None:
             return
         out = subprocess.run([str(HERE / "compare"), str(folder), str(other)], capture_output=True, text=True)
-    row = "| receipts: the tickets the apps booked, each at its round's node cut | | | 225,000 |"
+    row = "| receipts: the tickets the apps booked, each at its round's node cut | | | -225,000 |"
     expect("compare names the tickets one run paid for", row in out.stdout, True)
     expect("compare finds no reconciliation error", "no reconciliation error." in out.stdout, True)
 
@@ -4159,7 +4170,7 @@ def check_compare_cast(_: scenario.Scenario) -> None:
         fees = sum(line["orchestrators"]["atlas"]["fees"] for line in record.read(folder)[3])
     expect("compare of two casts exits, the acts differing", (out.returncode, out.stderr), (2, ""))
     lines = out.stdout.splitlines()
-    for row in (f"| atlas fees | {fees:,} | 0 | {fees:,} |", f"| zenith fees | 0 | {fees:,} | {-fees:,} |",
+    for row in (f"| atlas fees, micro-USDC | {fees:,} | 0 | {-fees:,} |", f"| zenith fees, micro-USDC | 0 | {fees:,} | {fees:,} |",
                 "| atlas | 1,000,000 | 1,000,000 | 1,000,000 | — | — | — |",
                 "| zenith | — | — | — | 1,000,000 | 1,000,000 | 1,000,000 |",
                 "scenario: the files differ (two-apps and two-apps-zenith)", "acts: they differ"):
@@ -4180,7 +4191,7 @@ def check_compare_cast(_: scenario.Scenario) -> None:
             out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
             expect(f"compare {a.name} {b.name}, two casts that buy on schedule, exits", (out.returncode, out.stderr), (2, ""))
             expect(f"compare {a.name} {b.name} reconciles the spend",
-                   ("The spend reconciled, micro-USDC (A − B):" in out.stdout, "no reconciliation error." in out.stdout), (True, True))
+                   ("The spend reconciled, micro-USDC (B − A):" in out.stdout, "no reconciliation error." in out.stdout), (True, True))
 
 
 def check_fault_upper_bound(_: scenario.Scenario) -> None:

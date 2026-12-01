@@ -61,8 +61,10 @@ def described(file: str, text: str, read) -> dict:
 
 def form(text: str, refused: dict | None) -> list[dict] | None:
     """The file's values as written, one entry per participant or table:
-    {"title", "refused", "fields": [{"path", "label", "text"}]}. `path` is
-    the value's place in the file, `text` what a form shows of it. An entry
+    {"title", "refused", "fields": [{"path", "label", "words", "text"}]}.
+    `path` is the value's place in the file, `label` its keys as the file
+    writes them, `words` what it is in words with its unit (words()), and
+    `text` what a form shows of it. An entry
     the reader's refusal names carries that refusal. None when the file is
     not TOML at all."""
     try:
@@ -125,7 +127,88 @@ def leaves(fields: list[dict], path: list, value, label: list[str]) -> None:
     else:
         shown = literal(value, plain=True)
         if shown is not None:
-            fields.append({"path": path, "label": " · ".join(label), "text": shown})
+            fields.append({"path": path, "label": " · ".join(label), "words": words(label), "text": shown})
+
+
+# Each key a scenario file holds a value under, as a person reads it, with its
+# unit. A key not here is said by plain(). A capability's name is put where
+# {} is.
+WORDS = {
+    # the file
+    "name": "Name", "seed": "Seed of the run's draws", "rounds": "Rounds to run",
+    # a capability
+    "runner": "Runner", "hold_ms": "Time each job is held, milliseconds",
+    # an orchestrator
+    "self_stake_lpt": "Own stake, LPT", "ticket_face_micro_usdc": "Ticket face value, micro-USDC",
+    "strategy": "Strategy", "enter_round": "Round it enters in",
+    "switch_cost_micro_usdc": "Cost of a switch of capability, micro-USDC", "patience_rounds": "Patience, rounds",
+    "step_millionths": "Step, millionths", "unpaid_rounds": "Rounds unpaid before it leaves",
+    "least_fees_micro_usdc": "Least fees to stay, micro-USDC", "validator": "Validator role",
+    "late_rounds": "Rounds late", "validator_group": "Validator group",
+    "fail_millionths": "Jobs that fail, millionths", "flip_rounds": "Rounds between flips",
+    "reward_cut_millionths": "Reward cut, millionths", "fee_kept_millionths": "Fees kept, millionths",
+    "owner": "Owner", "count": "How many",
+    # an offer, of the capability put where {} is
+    "capability": "Capability of this offer", "price_micro_usdc": "{} price, micro-USDC per job",
+    "capacity": "{} capacity, jobs at once", "cost_micro_usdc": "{} cost to the node, micro-USDC per job",
+    # an app
+    "budget_micro_usdc": "Budget, micro-USDC", "route": "Route", "demand": "{} demand, jobs a round",
+    "vary_millionths": "Demand varies by up to, millionths", "send": "How it sends jobs",
+    "first_route": "First route", "via": "Way to the network", "steps": "Calls a task",
+    # a delegator
+    "lpt": "Stake, LPT", "start_on": "Node it starts on", "chance_millionths": "Chance of a move, millionths",
+    "fee_rounds": "Rounds of fees it weighs", "yield_rounds": "Rounds of yield it weighs",
+    # [buyback] and a trader's trades
+    "pool_usdc_micro_usdc": "Pool's USDC at the start, micro-USDC", "pool_lpt": "Pool's LPT at the start, LPT",
+    "buys": "When it buys", "usdc_in_micro_usdc": "USDC it buys LPT with, micro-USDC", "lpt_in": "LPT it sells, LPT",
+    "add_usdc_micro_usdc": "USDC it adds to the pool, micro-USDC", "add_lpt": "LPT it adds to the pool, LPT",
+    # a fault
+    "service": "Service that stops", "node": "Node", "round": "Round it is announced in", "from_round": "Round it stops in",
+    "back_round": "Round it is back in", "late_blocks": "Blocks late",
+    # a value [deployment] sets or an announcement changes
+    "node_cut_millionths": "Node cut of fees, millionths",
+    "node_emission_share_millionths": "Nodes' share of new LPT, millionths",
+    "validator_emission_share_millionths": "Validators' share of new LPT, millionths",
+    "treasury_emission_share_millionths": "Treasury's share of new LPT, millionths",
+    "reward_delay_rounds": "Reward delay, rounds", "validator_set_size": "Validator set size, nodes",
+    "unbonding_period_rounds": "Unbonding period, rounds",
+}
+# A list a value sits in, the next part of its label naming its item: what is said before the value.
+WITHIN = {"may_offer": "offer it may make", "demand_from": "from {}", "trades": "trade of {}"}
+ROUND_OF = {"demand_from": "Round this demand starts in", "trades": "Round of this trade"}  # an item's own round
+UNITS = (("_micro_usdc", ", micro-USDC"), ("_millionths", ", millionths"), ("_ppm", ", millionths"),
+         ("_wei", ", wei"), ("_lpt", ", LPT"), ("_rounds", ", rounds"), ("_seconds", ", seconds"), ("_ms", ", milliseconds"))
+
+
+def plain(key: str) -> str:
+    """A key not in WORDS, said plainly: its words, then its unit."""
+    for end, unit in UNITS:
+        if key.endswith(end) and key != end[1:]:
+            return (key[:-len(end)].replace("_", " ") + unit).capitalize()
+    return key.replace("_", " ").capitalize()
+
+
+def words(label: list[str]) -> str:
+    """A field in words, from its label's parts (its keys, and the names
+    leaves() tags a list's items with): the value's own key from WORDS, of
+    the capability it is of, after the list item that holds it, as "From
+    round 2: caption demand, jobs a round"."""
+    before, capability, within = [], "", None
+    for i, k in enumerate(label[:-1]):
+        if k in WITHIN and i + 1 < len(label) - 1:
+            before.append(WITHIN[k].format(label[i + 1]))
+            within = k
+        if k in ("offers", "may_offer", "demand") and i + 1 < len(label):
+            capability = label[i + 1]
+    key = label[-1]
+    if len(label) > 1 and label[-2] == "demand":
+        key = "demand"
+    if key == "round" and within:
+        return ROUND_OF[within] + f" ({label[label.index(within) + 1]})"
+    said = (WORDS.get(key) or plain(key)).format(capability).strip()
+    if before:
+        return ", ".join(before).capitalize() + ": " + said[0].lower() + said[1:]
+    return said[0].upper() + said[1:]
 
 
 def selector(items: list[dict], i: int):

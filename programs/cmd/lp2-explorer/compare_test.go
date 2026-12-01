@@ -114,18 +114,28 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 		return got
 	}
 	compared(one, two, 0, []string{"scenario: one file", "acts: the same"},
-		[]string{"| atlas fees | 3,250,000 | 3,250,000 | 0 |"})
+		[]string{"| atlas fees, micro-USDC | 3,250,000 | 3,250,000 | 0 |"})
+	// B at twice A's price: every difference is B − A, so B's higher fees are
+	// positive, and each figure names its unit.
 	compared(one, dear, 2, []string{"scenario: the files differ (two-apps and two-apps-500000)", "acts: they differ",
-		"The act lines that differ, the first 10 at most (A, B):", `<td class="wrap">caption on atlas, 500,000 micro-USDC booked</td>`},
-		[]string{"| atlas fees | 3,250,000 | 6,500,000 | -3,250,000 |",
+		"The act lines that differ, the first 10 at most (A, B):", `<td class="wrap">caption on atlas, 500,000 micro-USDC booked</td>`,
+		"<h2>Each figure over the run, A and B, and B − A: a figure higher in B is positive.</h2>",
+		`<th class="n">B − A</th>`, "<h2>Fees to date and carried, by round, micro-USDC (B − A):</h2>"},
+		[]string{"| atlas fees, micro-USDC | 3,250,000 | 6,500,000 | 3,250,000 |",
+			"| atlas stake, LPT wei (sum over rounds) | 3,000,000,000,000,000,000,000 | 3,000,000,000,000,000,000,000 | 0 |",
+			"| atlas eligible reward, LPT wei | 2,815,350,489,035,492,117,759 | 2,815,350,489,035,492,117,759 | 0 |",
+			"| atlas share of the round's fees, millionths (sum over rounds) | 3,000,000 | 3,000,000 | 0 |",
+			"| atlas tickets of 500,000 micro-USDC, a count | 0 | 13 | 13 |",
+			"| studio booked, micro-USDC | 1,500,000 | 3,000,000 | 1,500,000 |",
+			"| 3 | 3,250,000 | 0 | 3,250,000 |",
 			"| 1 | 1 | studio | job | caption on atlas, 250,000 micro-USDC booked | caption on atlas, 500,000 micro-USDC booked |"})
 	compared(one, zenith, 2, []string{"scenario: the files differ (two-apps and two-apps-zenith)"},
-		[]string{"| atlas fees | 3,250,000 | 0 |", "| zenith fees | 0 | 3,250,000 |",
+		[]string{"| atlas fees, micro-USDC | 3,250,000 | 0 | -3,250,000 |", "| zenith fees, micro-USDC | 0 | 3,250,000 | 3,250,000 |",
 			"| atlas | 1,000,000 | 1,000,000 | 1,000,000 | — | — | — |", "| zenith | — | — | — | 1,000,000 | 1,000,000 | 1,000,000 |"})
 	got := compared(oddOne, oddDear, 2, nil, nil)
 	for _, want := range [][]string{
 		{"1", "1", "stu|d\\i\no", "job", "caption on atlas, 250,000 micro-USDC booked", "caption on atlas, 500,000 micro-USDC booked"},
-		{"stu|d\\i\no booked", "1,500,000", "3,000,000", "-1,500,000"},
+		{"stu|d\\i\no booked, micro-USDC", "1,500,000", "3,000,000", "1,500,000"},
 	} {
 		if !containsRow(got, want) {
 			t.Errorf("/compare of the odd name has no row %q", want)

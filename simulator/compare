@@ -11,7 +11,9 @@ under its own file. For every figure
 of the round lines (each node's fees, kept, stake, eligible reward and
 cost; capped_wei; each app's booked and its settled on each node; carried)
 it prints both runs' totals over the run, the difference, the largest
-difference in one round and the round it fell in. It then sets the money's
+difference in one round and the round it fell in. Every figure is named with
+its unit (micro-USDC, LPT wei, millionths, or a count), and every difference
+is B − A: a figure higher in B is positive. It then sets the money's
 timing apart: in each round, the difference in fees settled to date against
 what each run carried, the booked and unsettled. Where the acts are the
 same, a difference in fees to date that equals the difference in carried
@@ -53,28 +55,39 @@ from world import STAKE_ACTS  # noqa: E402
 PROJECTION_DIFFERS = 2
 
 
+# A node's figure of the round line, by its key, as a person reads it, with its unit.
+NODE_WORDS = {"fees": "fees, micro-USDC", "kept": "kept by the node, micro-USDC", "stake_wei": "stake, LPT wei",
+              "eligible_wei": "eligible reward, LPT wei", "cost": "cost, micro-USDC",
+              "fee_share_millionths": "share of the round's fees, millionths",
+              "stake_share_millionths": "share of the round's stake, millionths", "minted_wei": "minted, LPT wei"}
+FEES = " " + NODE_WORDS["fees"]  # a node's fees, the figure the fees to date add up
+CARRIED = "carried, micro-USDC"
+# A level or a share, not a flow: its total over the run is a sum of each round's, said so beside it.
+SUMMED = tuple(" " + NODE_WORDS[k] for k in ("stake_wei", "fee_share_millionths", "stake_share_millionths")) + (CARRIED,)
+
+
 def figures(line: dict) -> dict[str, int]:
-    """A round line's figures by name, each a whole number."""
+    """A round line's figures by name, each a whole number, its name saying its unit."""
     out = {}
     for n, o in line["orchestrators"].items():
         for figure in record.NODE:
             if figure == "tickets_micro_usdc":
                 for gross, count in o[figure].items():
-                    out[f"{n} tickets of {gross}"] = count
+                    out[f"{n} tickets of {int(gross):,} micro-USDC, a count"] = count
             elif o[figure] is not None:  # a share is null in a round with no fees or no stake
-                out[f"{n} {figure}"] = int(o[figure])
-    out["capped_wei"] = int(line["capped_wei"])
+                out[f"{n} {NODE_WORDS[figure]}"] = int(o[figure])
+    out["capped by the stake cap, LPT wei"] = int(line["capped_wei"])
     for a, app in line["apps"].items():
-        out[f"{a} booked"] = sum(app["booked"].values())
+        out[f"{a} booked, micro-USDC"] = sum(app["booked"].values())
         for n, v in app["settled"].items():
-            out[f"{a} settled on {n}"] = v
-    out["carried"] = line["carried_micro_usdc"]
+            out[f"{a} settled on {n}, micro-USDC"] = v
+    out[CARRIED] = line["carried_micro_usdc"]
     m = line.get("market")
     if m is not None:
-        out["market spent"] = (m["buy"] or {}).get("usdc_in_micro_usdc", 0)
-        out["market LPT bought"] = int((m["buy"] or {}).get("lpt_out_wei", 0))
-        out["market LPT burned"] = int((m["buy"] or {}).get("burned_wei", 0))
-        out["market buys refused"] = int(m["refused"] is not None)
+        out["market spent, micro-USDC"] = (m["buy"] or {}).get("usdc_in_micro_usdc", 0)
+        out["market LPT bought, LPT wei"] = int((m["buy"] or {}).get("lpt_out_wei", 0))
+        out["market LPT burned, LPT wei"] = int((m["buy"] or {}).get("burned_wei", 0))
+        out["market buys refused, a count"] = int(m["refused"] is not None)
     return out
 
 
@@ -209,7 +222,7 @@ def fault_lines(run1: dict, run2: dict) -> list[str]:
     Faults that are one event in both runs are one pair under its name;
     any other is under its own name, — in the run that lacks it."""
     out = ["", "Faults (A, B; live only, never a failure):", "",
-           "| Fault | Figure | A | B | A − B |", "|---|---|---:|---:|---:|"]
+           "| Fault | Figure | A | B | B − A |", "|---|---|---:|---:|---:|"]
     rest = list(run2.get("faults") or [])
     pairs = []
     for f1 in run1.get("faults") or []:
@@ -224,7 +237,7 @@ def fault_lines(run1: dict, run2: dict) -> list[str]:
         if f1 is None:
             cells1, cells2 = cells2, cells1
         for (label, x), (_, y) in zip(cells1, cells2):
-            diff = f"{x - y:,}" if isinstance(x, int) and isinstance(y, int) else "—"
+            diff = f"{y - x:,}" if isinstance(x, int) and isinstance(y, int) else "—"
             out.append(f"| {cell(name)} | {label} | {'—' if x is None else f'{x:,}'} | {'—' if y is None else f'{y:,}'} | {diff} |")
     return out
 
@@ -331,25 +344,26 @@ def market_lines(s1: scenario.Scenario, s2: scenario.Scenario, run1: dict, run2:
     booked1, booked2 = booked(s1, acts1), booked(s2, acts2)
     cut = across_cut(s1, rounds1, rounds2, run1, run2, booked1, booked2, s2)
     paid = paid_for(s1, booked1, booked2, s2)
-    error = (spend[0] - spend[1]) - ((lost + cut + paid) - (held[0] - held[1]))
-    out += ["", "The spend reconciled, micro-USDC (A − B):", "",
-            "| | A | B | A − B |", "|---|---:|---:|---:|",
-            f"| spent by the buys | {spend[0]:,} | {spend[1]:,} | {spend[0] - spend[1]:,} |",
-            f"| the network's receipts | {got[0]:,} | {got[1]:,} | {got[0] - got[1]:,} |",
-            f"| held at the end | {held[0]:,} | {held[1]:,} | {held[0] - held[1]:,} |",
+    lost, cut, paid = -lost, -cut, -paid  # each part of the receipts' difference as B − A, as the table prints it
+    error = (spend[1] - spend[0]) - ((lost + cut + paid) - (held[1] - held[0]))
+    out += ["", "The spend reconciled, micro-USDC (B − A):", "",
+            "| | A | B | B − A |", "|---|---:|---:|---:|",
+            f"| spent by the buys | {spend[0]:,} | {spend[1]:,} | {spend[1] - spend[0]:,} |",
+            f"| the network's receipts | {got[0]:,} | {got[1]:,} | {got[1] - got[0]:,} |",
+            f"| held at the end | {held[0]:,} | {held[1]:,} | {held[1] - held[0]:,} |",
             f"| receipts: the network share of lost tickets | | | {lost:,} |",
             f"| receipts: the tickets the apps booked, each at its round's node cut | | | {paid:,} |",
             f"| receipts: tickets booked before a node-cut change and settled from it | | | {cut:,} |",
-            f"| receipts not explained by those three parts | | | {(got[0] - got[1]) - lost - cut - paid:,} |"]
+            f"| receipts not explained by those three parts | | | {(got[1] - got[0]) - lost - cut - paid:,} |"]
     out.append("")
     out.append(f"reconciliation error: {error:,} micro-USDC of the spend difference is not explained" if error else
                "The spend difference is the receipts' named parts less the difference in what is held: no reconciliation error.")
     price = [f"{spend[j] * scenario.LPT_WEI // bought(run) / scenario.MILLION:,.6f}" if bought(run) else "—"
              for j, run in enumerate((run1, run2))]
     out += ["", "The burn, apart (no part of it is assigned to receipts or holdings):", "",
-            "| | A | B | A − B |", "|---|---:|---:|---:|",
-            f"| LPT burned, wei | {burned(run1)} | {burned(run2)} | {burned(run1) - burned(run2)} |",
-            f"| USDC spent, micro-USDC | {spend[0]:,} | {spend[1]:,} | {spend[0] - spend[1]:,} |",
+            "| | A | B | B − A |", "|---|---:|---:|---:|",
+            f"| LPT burned, wei | {burned(run1)} | {burned(run2)} | {burned(run2) - burned(run1)} |",
+            f"| USDC spent, micro-USDC | {spend[0]:,} | {spend[1]:,} | {spend[1] - spend[0]:,} |",
             f"| average price paid, USDC per LPT | {price[0]} | {price[1]} | |"]
     return out
 
@@ -378,28 +392,28 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
     per = [[figures(line) for line in rounds] for rounds in (rounds1, rounds2)]
     n = max(len(rounds1), len(rounds2))
     names = list(dict.fromkeys(k for side in per for line in side for k in line))
-    stake_like = {k for k in names if k.endswith((" stake_wei", "carried"))}  # a level, not a flow: summed only to compare
     common = min(len(rounds1), len(rounds2))
-    out.append(f"| Figure | A total | B total | A − B | A − B, rounds 1 to {common} | Largest round difference | In round |")
+    out += ["Each figure over the run, A and B, and B − A: a figure higher in B is positive.", ""]
+    out.append(f"| Figure | A total | B total | B − A | B − A, rounds 1 to {common} | Largest round difference | In round |")
     out.append("|---|---:|---:|---:|---:|---:|---:|")
     for k in names:
         rows = [(r + 1, *(side[r].get(k, 0) if r < len(side) else 0 for side in per)) for r in range(n)]
         total_a, total_b = sum(x for _, x, _ in rows), sum(y for _, _, y in rows)
         worst = max(rows, key=lambda row: abs(row[1] - row[2]))
-        both = sum(x - y for _, x, y in rows[:common])
-        label = f"{k} (sum over rounds)" if k in stake_like else k
-        out.append(f"| {cell(label)} | {total_a:,} | {total_b:,} | {total_a - total_b:,} | {both:,} | {worst[1] - worst[2]:,} |"
+        both = sum(y - x for _, x, y in rows[:common])
+        label = f"{k} (sum over rounds)" if k.endswith(SUMMED) else k
+        out.append(f"| {cell(label)} | {total_a:,} | {total_b:,} | {total_b - total_a:,} | {both:,} | {worst[2] - worst[1]:,} |"
                    f" {worst[0] if worst[1] != worst[2] else '—'} |")
-    out += ["", "Fees to date and carried, by round (A − B):", "",
+    out += ["", "Fees to date and carried, by round, micro-USDC (B − A):", "",
             "| Round | Fees to date | Carried | Fees to date + carried |", "|---:|---:|---:|---:|"]
     to_date = [0, 0]
     for r in range(n):
         for i, side in enumerate(per):
-            to_date[i] += sum(v for k, v in side[r].items() if k.endswith(" fees")) if r < len(side) else 0
-        carried = [side[min(r, len(side) - 1)]["carried"] if side else 0 for side in per]
-        fees, held = to_date[0] - to_date[1], carried[0] - carried[1]
+            to_date[i] += sum(v for k, v in side[r].items() if k.endswith(FEES)) if r < len(side) else 0
+        carried = [side[min(r, len(side) - 1)][CARRIED] if side else 0 for side in per]
+        fees, held = to_date[1] - to_date[0], carried[1] - carried[0]
         out.append(f"| {r + 1} | {fees:,} | {held:,} | {fees + held:,} |")
-    out += ["", f"Stake share in millionths, rounds {first} to {common}:", "",
+    out += ["", f"Stake share in millionths (1,000,000 is all the stake), rounds {first} to {common}:", "",
             "| Node | A mean | A lowest | A highest | B mean | B lowest | B highest |", "|---|---:|---:|---:|---:|---:|---:|"]
     nodes = dict.fromkeys(n for rounds in (rounds1, rounds2) for n in rounds[0]["orchestrators"]) if rounds1 and rounds2 else {}
     for n in nodes:  # a node one run lacks has no share there: —

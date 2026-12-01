@@ -450,7 +450,8 @@ button:hover { background: var(--green-bright); }
 .scenario-form legend { font-weight: 600; padding: 0 6px; }
 .scenario-form .refusal { grid-column: 1 / -1; margin: 0; color: var(--burned); }
 .scenario-form label { display: contents; }
-.scenario-form fieldset label span { color: var(--muted-foreground); font-size: 12px; align-self: center; font-family: var(--font-mono); }
+.scenario-form fieldset label span { font-size: 13px; align-self: center; }
+.scenario-form fieldset label .key { display: block; color: var(--muted-foreground); font-size: 11px; font-family: var(--font-mono); }
 .scenario-form textarea { width: 100%; font-family: var(--font-mono); font-size: 12px; line-height: 18px; }
 .scenario-form .text { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .scenario-form .file { margin: 0; padding: 12px 16px; font-family: var(--font-mono); font-size: 12px; line-height: 18px; white-space: pre-wrap; background: var(--panel); border: 1px solid var(--frame-edge); border-radius: calc(var(--radius) * 0.8); }
@@ -458,6 +459,7 @@ button:hover { background: var(--green-bright); }
 /* Deploy: the estimate beside it, the starting run's lines, Stop, and the
    line over a stopped network's last read. */
 .estimate { color: var(--muted-foreground); }
+.first-run { color: var(--muted-foreground); font-size: 12px; }
 .actions .starting { flex-basis: 100%; }
 .actions .starting p { margin-bottom: 8px; }
 form.stop { display: flex; align-items: center; gap: 12px; margin: 0; }

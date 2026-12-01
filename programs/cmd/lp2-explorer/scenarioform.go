@@ -36,11 +36,13 @@ type formEntry struct {
 }
 
 // formField is one value of a scenario file: its place in the file, its
-// label and its text as written. Was, when set, is the file's text for a
-// field shown as the person sent it.
+// keys as the file writes them (label), what it is in words with its unit,
+// and its text as written. Was, when set, is the file's text for a field
+// shown as the person sent it.
 type formField struct {
 	Path  json.RawMessage `json:"path"`
 	Label string          `json:"label"`
+	Words string          `json:"words"`
 	Text  string          `json:"text"`
 	Was   *string         `json:"-"`
 }

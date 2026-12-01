@@ -21,7 +21,9 @@ raised it: {"code": "UNKNOWN_NAME", "name": <the entry at fault>, "detail": ...}
 `form` is the file's values as written, for a form a person changes them in:
 one entry per participant or table, {"title": "app studio", "refused": ...,
 "fields": [{"path": ["apps", {"name": "studio"}, "route"], "label": "route",
-"text": "lowest_price"}, ...]}, the first entry the file's own values. A path
+"words": "Route", "text": "lowest_price"}, ...]}, the first entry the file's own
+values. `label` is the value's keys as the file writes them, and `words`
+what it is in words with its unit, as "Caption price, micro-USDC per job". A path
 names an entry of a list by its name, capability or round where no other
 shares it, else by its position. An entry the
 refusal names carries it. `path` is what simulator/edit takes; `form` is null
