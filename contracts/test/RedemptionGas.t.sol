@@ -59,21 +59,27 @@ contract RedemptionGasTest is RewardsFixture {
     /// keeping nothing and to one keeping half, which add a pot; from
     /// keeping nothing to keeping half, which adds a transfer to the
     /// payout; and from half to a quarter, to nothing and to all, which
-    /// leave out the transfer or the pot. Each redemption pays by the
-    /// share in force in the round it runs in.
+    /// leave out the transfer or the pot. Then for a ticket of one
+    /// micro-USDC, whose node amount rounds to 0: from half to all, which
+    /// leaves out a pot written with its own value, and from none to half,
+    /// which adds one. Each redemption pays by the share in force in the
+    /// round it runs in.
     /// forge-config: default.isolate = true
     function test_a_fee_share_starting_to_count_does_not_raise_the_gas() external {
-        shareStartsToCount(NEVER_SET, 0);
-        shareStartsToCount(NEVER_SET, ONE / 2);
-        shareStartsToCount(0, ONE / 2);
-        shareStartsToCount(ONE / 2, ONE / 4);
-        shareStartsToCount(ONE / 2, 0);
-        shareStartsToCount(ONE / 2, ONE);
+        shareStartsToCount(NEVER_SET, 0, FACE);
+        shareStartsToCount(NEVER_SET, ONE / 2, FACE);
+        shareStartsToCount(0, ONE / 2, FACE);
+        shareStartsToCount(ONE / 2, ONE / 4, FACE);
+        shareStartsToCount(ONE / 2, 0, FACE);
+        shareStartsToCount(ONE / 2, ONE, FACE);
+        shareStartsToCount(ONE / 2, ONE, 1);
+        shareStartsToCount(NEVER_SET, ONE / 2, 1);
     }
 
     /// N keeps `kept` in round 2 and announces `next` there, which counts
-    /// from round 3. Undone at the end.
-    function shareStartsToCount(uint256 kept, uint256 next) private {
+    /// from round 3; the redemption measured is of a ticket of `face`.
+    /// Undone at the end.
+    function shareStartsToCount(uint256 kept, uint256 next, uint256 face) private {
         uint256 s = vm.snapshotState();
         deployRewards();
         register("N");
@@ -87,18 +93,20 @@ contract RedemptionGasTest is RewardsFixture {
         expectDone(redeemNew("N's earlier", "N"), "N's earlier ticket");
         expectDone(redeemNew("M's earlier", "M"), "M's earlier ticket");
         setShare(n, next);
-        string memory change = string.concat("N's share from ", label(kept), " to ", label(next));
+        string memory change =
+            string.concat("N's share from ", label(kept), " to ", label(next), ", a ticket of ", vm.toString(face));
         paidBy(kept, "N's while announced", string.concat(change, ": announced, not counting"));
 
-        sizedThenMinedAfter(next, change);
+        sizedThenMinedAfter(next, face, change);
         require(vm.revertToState(s), "revert");
     }
 
-    /// A redemption sized now, as a later one in round 2, mined as the
-    /// first of round 3 with exactly that limit, split by `next`.
-    function sizedThenMinedAfter(uint256 next, string memory change) private {
+    /// A redemption of a ticket of `face` sized now, as a later one in
+    /// round 2, mined as the first of round 3 with exactly that limit,
+    /// split by `next`.
+    function sizedThenMinedAfter(uint256 next, uint256 face, string memory change) private {
         address n = who("N");
-        bytes memory data = redemptionOf("measured", 2);
+        bytes memory data = redemptionOf("measured", 2, face);
         uint256 sized = leastGas(n, data);
 
         toRound(3);
@@ -107,7 +115,7 @@ contract RedemptionGasTest is RewardsFixture {
         vm.prank(n);
         (bool ok,) = address(broker).call{gas: sized}(data);
         require(ok, string.concat(change, ": the redemption ran out of its estimated ", vm.toString(sized), " gas"));
-        expectSplitSince(next, 3, pot, paid, change);
+        expectSplitSince(next, face, 3, pot, paid, change);
     }
 
     function setShare(address n, uint256 kept) private {
@@ -119,7 +127,7 @@ contract RedemptionGasTest is RewardsFixture {
         uint256 round = clock.currentRound();
         (uint256 pot, uint256 paid) = held(round);
         expectDone(redeemNew(id, "N"), id);
-        expectSplitSince(kept, round, pot, paid, what);
+        expectSplitSince(kept, FACE, round, pot, paid, what);
     }
 
     /// N's pot for `round` and what its payout holds.
@@ -129,27 +137,32 @@ contract RedemptionGasTest is RewardsFixture {
     }
 
     /// What N's pot for `round` and its payout gained since `pot0` and
-    /// `paid0`, split by `kept`.
-    function expectSplitSince(uint256 kept, uint256 round, uint256 pot0, uint256 paid0, string memory what)
-        private
-        view
-    {
+    /// `paid0` from a ticket of `face`, split by `kept`.
+    function expectSplitSince(
+        uint256 kept,
+        uint256 face,
+        uint256 round,
+        uint256 pot0,
+        uint256 paid0,
+        string memory what
+    ) private view {
         (uint256 pot, uint256 paid) = held(round);
-        expectSplit(kept, pot - pot0, paid - paid0, what);
+        expectSplit(kept, face, pot - pot0, paid - paid0, what);
     }
 
-    /// The node's half, `toPot` + `toPayout`, split by `kept` (R-24): the
-    /// pot gets the half less floor(half x kept / 10^6), nothing with no
-    /// share.
-    function expectSplit(uint256 kept, uint256 toPot, uint256 toPayout, string memory what) private pure {
-        uint256 half = toPot + toPayout;
-        require(half > 0, string.concat(what, ": the node paid nothing"));
+    /// The node's half of a ticket of `face`, floor(face / 2) with the
+    /// fixture's node cut of a half (R-03), is `toPot` + `toPayout`, split
+    /// by `kept` (R-24): the pot gets the half less floor(half x kept /
+    /// 10^6), nothing with no share.
+    function expectSplit(uint256 kept, uint256 face, uint256 toPot, uint256 toPayout, string memory what) private pure {
+        uint256 half = face / 2;
+        expectEq(toPot + toPayout, half, string.concat(what, ": the node's half"));
         uint256 want = kept == NEVER_SET ? 0 : half - half * kept / ONE;
         expectEq(toPot, want, string.concat(what, ": the pot's part"));
     }
 
-    function redemptionOf(string memory id, uint256 created) private view returns (bytes memory) {
-        (ITicketBroker.Ticket memory t, bytes memory sig, uint256 rand) = ticket(id, "P", who("N"), created, FACE);
+    function redemptionOf(string memory id, uint256 created, uint256 face) private view returns (bytes memory) {
+        (ITicketBroker.Ticket memory t, bytes memory sig, uint256 rand) = ticket(id, "P", who("N"), created, face);
         return abi.encodeCall(Broker.redeemWinningTicket, (t, sig, rand));
     }
 

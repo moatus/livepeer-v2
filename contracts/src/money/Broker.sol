@@ -54,15 +54,24 @@ contract Broker is IFeeShareTicketBroker {
     /// its send, leaves the limit it estimated exactly enough, whichever
     /// share it starts from and goes to. Each is spent in turns of _burn's
     /// two loops, 45 and 52 gas a turn, so that it is met to the unit:
-    /// 642 x 45 + 14 x 52 = 29,618 gas in place of a pot and 353 x 45 +
+    /// 607 x 45 + 39 x 52 = 29,343 gas in place of a pot and 353 x 45 +
     /// 20 x 52 = 16,925 in place of a transfer, measured for this contract
     /// as compiled and the test token's transfer to a payout that already
     /// holds USDC. A transfer to a payout holding none costs about 17,000
     /// more and is not covered.
-    uint256 private constant TURNS_IN_PLACE_OF_A_POT = 642;
-    uint256 private constant LONG_TURNS_IN_PLACE_OF_A_POT = 14;
+    uint256 private constant TURNS_IN_PLACE_OF_A_POT = 607;
+    uint256 private constant LONG_TURNS_IN_PLACE_OF_A_POT = 39;
     uint256 private constant TURNS_IN_PLACE_OF_A_TRANSFER = 353;
     uint256 private constant LONG_TURNS_IN_PLACE_OF_A_TRANSFER = 20;
+    /// A ticket whose node amount rounds to 0, such as one settling 1
+    /// micro-USDC, adds 0 to a sharing node's pot: it writes the pot with
+    /// the value it holds, about 19,900 gas less than writing it from 0.
+    /// It spends 440 x 45 + 8 x 52 = 20,216 gas in addition, measured as
+    /// above, so that it needs what leaving out the pot needs, to the
+    /// unit, and a share starting or stopping to count leaves its limit
+    /// enough here too.
+    uint256 private constant TURNS_FOR_A_POT_ADDING_0 = 440;
+    uint256 private constant LONG_TURNS_FOR_A_POT_ADDING_0 = 8;
     /// Half the secp256k1 order: a larger s is the malleable twin of a
     /// signature and is refused, so a submitter cannot re-roll the win test.
     uint256 private constant HALF_N = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
@@ -428,8 +437,10 @@ contract Broker is IFeeShareTicketBroker {
         uint256 pot = p.pot;
         p.pot = pot + toPot;
         // A pot raised from a value spends what raising it from 0 would
-        // have cost more; adding 0 to a pot costs the same either way.
-        _spend(_count(pot != 0) * _count(toPot != 0));
+        // have cost more. Adding 0 to a pot costs the same either way, and
+        // spends what leaving out the pot costs more.
+        if (toPot == 0) _burn(TURNS_FOR_A_POT_ADDING_0, LONG_TURNS_FOR_A_POT_ADDING_0);
+        else _spend(_count(pot != 0));
         emit FeeShared(round, node, ticketHash, kept, toPot);
     }
 
