@@ -429,3 +429,20 @@ func TestClosingDuringALaunchLeavesNoChildUnsignalled(t *testing.T) {
 		t.Errorf("no run started, yet the answer is %d with %d held", code, len(a.running()))
 	}
 }
+
+// A Deploy whose earlier index cannot be emptied starts nothing and says why.
+func TestADeployWhoseIndexCannotBeEmptied(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes any file")
+	}
+	runs := counted(t)
+	a, h, _ := deployApp(t, nil)
+	index := a.indexDir()
+	os.MkdirAll(filepath.Join(index, "pages"), 0o755)
+	os.Chmod(index, 0o555)
+	t.Cleanup(func() { os.Chmod(index, 0o755) })
+	w := serveOne(h, deploy("two-apps"))
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "could not be emptied") || runs.Load() != 0 {
+		t.Errorf("Deploy with an index that cannot be emptied: %d, %d run(s): %s", w.Code, runs.Load(), w.Body.String())
+	}
+}

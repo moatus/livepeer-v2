@@ -131,7 +131,7 @@ Builder Core, the gateway SDK, the runner examples and the node from
 GitHub at their pinned commits, and builds the node and its discovery
 service with Go. A scenario with a gateway app also fetches the inference
 gateway and makes its own environment with `uv`. Expect a few minutes for
-that. The rounds come after it: this file's 18 rounds and a drain round,
+that. The rounds come after it: `stake-follows-fees.toml`'s 18 rounds and a drain round,
 at about 50 seconds each, take about 16 minutes. The environment, the fetched sources and the
 built programs are kept under `.cache/` and reused while their pins are
 unchanged; every run still starts a fresh local chain and its helper

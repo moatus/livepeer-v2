@@ -159,6 +159,9 @@ func TestTheAppListsTheScenariosWithNoNetwork(t *testing.T) {
 			t.Errorf("%s: the no-network card shown %v", path, !chain)
 		}
 	}
+	if !strings.Contains(policy, "script-src 'none'") {
+		t.Error("the app's policy allows script")
+	}
 }
 
 // Preview of two-apps leads to the run's page, which shows its outcome and
@@ -282,8 +285,8 @@ func TestARequestNamesNoPath(t *testing.T) {
 	}
 }
 
-// An explorer given a chain has no action: POST /runs answers 404, and
-// the runs are not there.
+// An explorer given a chain has no action: POST /runs answers 404, a POST
+// to a page 405, and the runs are not there.
 func TestAChainStartHasNoAction(t *testing.T) {
 	f := newFake()
 	f.logs = deployment()
@@ -294,6 +297,9 @@ func TestAChainStartHasNoAction(t *testing.T) {
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if w := serveOne(h, r); w.Code != http.StatusNotFound {
 		t.Errorf("POST /runs: %d", w.Code)
+	}
+	if w := serveOne(h, httptest.NewRequest("POST", "/network", nil)); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /network: %d", w.Code)
 	}
 	if w := serveOne(h, httptest.NewRequest("GET", "/runs", nil)); w.Code != http.StatusNotFound {
 		t.Errorf("GET /runs: %d", w.Code)
@@ -310,6 +316,7 @@ func TestTheAppRefusesAPostFromAnotherSite(t *testing.T) {
 	for what, set := range map[string]func(*http.Request){
 		"marked cross-site":       func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") },
 		"to another host":         func(r *http.Request) { r.Host = "example.com:8080" },
+		"to a host on the LAN":    func(r *http.Request) { r.Host = "192.168.1.2:8080" },
 		"to a name for localhost": func(r *http.Request) { r.Host = "localhost.example.com" },
 	} {
 		r := preview("two-apps")
@@ -332,11 +339,15 @@ func TestTheAppRefusesAPostFromAnotherSite(t *testing.T) {
 // --listen that is not loopback, and a folder that holds no simulator.
 func TestTheAppStartRefuses(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "simulator")
+	addr := nodeAt.Hex()
 	for _, c := range []struct {
 		args []string
 		says string
 	}{
 		{[]string{"--simulator", dir, "--rpc-url", "http://127.0.0.1:8545"}, "--rpc-url is for an explorer given a chain"},
+		{[]string{"--simulator", dir, "--node", addr}, "--node is for an explorer given a chain"},
+		{[]string{"--simulator", dir, "--controller-address", addr}, "--controller-address is for an explorer given a chain"},
+		{[]string{"--simulator", dir, "--index-dir", t.TempDir()}, "--index-dir is for an explorer given a chain"},
 		{[]string{"--simulator", dir, "--listen", "0.0.0.0:0"}, "--listen 0.0.0.0:0 is not a loopback address"},
 		{[]string{"--simulator", dir, "--listen", ":0"}, "--listen :0 is not a loopback address"},
 		{[]string{"--simulator", t.TempDir()}, "holds no simulator"},

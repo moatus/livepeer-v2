@@ -224,12 +224,18 @@ def check_counted(_: scenario.Scenario) -> None:
 
 def check_estimate(_: scenario.Scenario) -> None:
     """The band a live run is said to take holds the measured wall-clock time
-    of kept live runs of these files, the node already built."""
+    of kept live runs of these files, the node already built, and
+    --estimate prints the same figure."""
     for name, measured in (("formats/gateway-app.toml", (5.5,)), ("formats/counted.toml", (4.95,)),
                            ("demand-moves.toml", (14.8, 14.95)), ("whole-cast.toml", (16.7, 16.8, 17.3)),
                            ("stake-follows-fees.toml", (19.1,)), ("hundred-apps.toml", (20.2, 20.9, 21.15))):
         e = estimate.live(scenario.read(HERE / name))
         expect(f"{name}'s measured minutes against {e.said!r}", [m for m in measured if not estimate.holds(e, m)], [])
+    printed = subprocess.run([sys.executable, str(HERE / "run"), str(HERE / "whole-cast.toml"), "--estimate"],
+                             capture_output=True, text=True)
+    expect("--estimate's exit", printed.returncode, 0)
+    if printed.returncode == 0:
+        expect("--estimate's words", json.loads(printed.stdout)["said"], "about 15 to 20 minutes")
 
 
 def check_ports(_: scenario.Scenario) -> None:
@@ -1412,6 +1418,13 @@ def check_status(_: scenario.Scenario) -> None:
         out = subprocess.run([str(HERE / "run"), str(FORMATS / "wrong" / "UNKNOWN_NAME.toml"), "--fast", "--status",
                               str(refused)], capture_output=True, text=True, timeout=60)
         expect("a refused file writes no status file", (out.returncode, refused.exists()), (1, False))
+        out = subprocess.run([str(HERE / "run"), str(HERE / "two-apps.toml"), "--fast", "--status", "--estimate"],
+                             capture_output=True, text=True, timeout=60, cwd=tmp)
+        named = Path(tmp) / "--estimate"
+        expect("--status takes a file named like a flag", (out.returncode, named.is_file()), (0, True))
+        if named.is_file():
+            shutil.rmtree(RUNS / json.loads(named.read_text())["run"], ignore_errors=True)
+            named.unlink()
         runs = sorted(RUNS.glob("two-apps-*"))
         folder = Path(tmp) / "folder"
         folder.mkdir()
@@ -1469,17 +1482,21 @@ ADDRESSES = {k: "0x%040x" % i for i, k in enumerate(
 
 class StubExplorer:
     """An explorer as a live run given one sees it: runs.json says which run
-    it is reading, and /rounds/<r>.json each round it holds; stop() closes
-    it, so nothing answers there."""
+    it is reading, and /rounds/<r>.json each round it holds. From `slow_from`
+    (time.monotonic()) on it takes `slow` seconds over each answer; stop()
+    closes it, so nothing answers there."""
 
     def __init__(self, reading: str | None = None, rounds: dict | None = None):
         import http.server
         import threading
-        self.reading, self.rounds = reading, rounds or {}
+        import time
+        self.reading, self.rounds, self.slow_from, self.slow = reading, rounds or {}, None, 0.0
         stub = self
 
         class Page(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                if stub.slow_from is not None and time.monotonic() >= stub.slow_from:
+                    time.sleep(stub.slow)
                 doc = ({"reading": stub.reading, "runs": []} if self.path == "/runs.json"
                        else stub.rounds.get(self.path))
                 body = json.dumps(doc).encode()
@@ -1569,6 +1586,26 @@ def check_given_explorer(_: scenario.Scenario) -> None:
 
     import live
     example = json.loads((EXAMPLES / "status.json").read_text())["network"]
+    s = scenario.read(HERE / "two-apps.toml")
+
+    # Setup checks its ports before anything starts: the explorer's only when it starts its own.
+    class Checked(Exception):
+        pass
+
+    def preflight(ports, docker=True):
+        raise Checked(list(ports))
+    names = []
+    for given in (None, ("http://127.0.0.1:1", "a run", None)):
+        w = live.LiveWorld(s, say=lambda line: None)
+        w.given = given
+        with (mock.patch.object(live.c, "preflight", preflight), mock.patch.object(live.c, "open_log", lambda: None),
+              mock.patch.dict(live.c.PORT)):
+            try:
+                w.start()
+            except Checked as checked:
+                names.append("explorer" in checked.args[0])
+        w.loop.close()
+    expect("the ports setup checks hold the explorer's only when the run starts its own", names, [True, False])
 
     # Its own explorer: today's arguments.
     started = []
@@ -1641,6 +1678,23 @@ def check_given_explorer(_: scenario.Scenario) -> None:
            (1, record.INCOMPLETE, True, True, True, True))
     expect("the status file names the run and the network, by the example's keys",
            (got["status"].get("run") is not None, sorted(got["status"].get("network") or {})), (True, sorted(example)))
+    # ... and the wait ends within its time, a slow last poll included.
+    stub = StubExplorer(reading="two-apps-20261130T000000Z")
+    stub.slow_from, stub.slow = time.monotonic() + 0.5, 4.0
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.say, w.given = (lambda line: None), (stub.url, "two-apps-20261201T000000Z", lambda network: None)
+    began = time.monotonic()
+    try:
+        with mock.patch.object(live, "EXPLORER_WAIT", 2), mock.patch.dict(live.c.C, ADDRESSES):
+            w.start_explorer(Path("/labels.json"))
+        got = "taken up"
+    except live.c.Failed as failed:
+        got = str(failed)
+    finally:
+        took = time.monotonic() - began
+        stub.stop()
+    expect("the wait for an explorer whose last poll is slow: INCOMPLETE's reason, within the wait",
+           ("never read this run's chain" in got, 2 <= took <= 2.4), (True, True))
 
     # Taken up, then no answer: INCOMPLETE, saying so, once it has given none for the whole wait.
     stub = StubExplorer()
@@ -1654,7 +1708,7 @@ def check_given_explorer(_: scenario.Scenario) -> None:
             got["rounds"], got["closed"]),
            (1, record.INCOMPLETE, True, True, {}, True))
 
-    # The command line: --explorer only with --status on a live run, and kept through the restart.
+    # The command line: --explorer only with --status on a live run, and both kept through the restart.
     run = run_module()
     for argv in ([str(HERE / "two-apps.toml"), "--explorer", "http://127.0.0.1:1"],
                  [str(HERE / "two-apps.toml"), "--fast", "--status", str(HERE / "no-folder" / "s"), "--explorer", "http://127.0.0.1:1"],
@@ -1672,13 +1726,14 @@ def check_given_explorer(_: scenario.Scenario) -> None:
           mock.patch.object(run.os, "execve", execve), contextlib.redirect_stdout(io.StringIO()),
           mock.patch.object(run.upstream, "prepare", return_value=(sys.executable, {}))):
         status = Path(tmp).resolve() / "status.json"
-        try:
-            run.main([str(HERE / "two-apps.toml"), "--status", str(status), "--explorer", "http://127.0.0.1:1"])
-        except Started as started:
-            expect("a live run started again in its environment keeps --status and --explorer", started.args[0][-4:],
-                   ["--status", str(status), "--explorer", "http://127.0.0.1:1"])
-        else:
-            FAILURES.append("a live run given an explorer was not started again in its environment")
+        for flags in (["--status", str(status)], ["--status", str(status), "--explorer", "http://127.0.0.1:1"]):
+            try:
+                run.main([str(HERE / "two-apps.toml"), *flags])
+            except Started as started:
+                expect(f"a live run started again in its environment keeps {' '.join(flags[::2])}",
+                       started.args[0][-len(flags):], flags)
+            else:
+                FAILURES.append(f"a live run with {' '.join(flags[::2])} was not started again in its environment")
 
 
 def check_funding_said(_: scenario.Scenario) -> None:
@@ -1719,6 +1774,7 @@ def check_funding_said(_: scenario.Scenario) -> None:
                       rf" {deposits:,} deposits at their nodes\); (\d+) of {len(s.delegators)} delegators bonded")
     counts = [tuple(int(x.replace(",", "")) for x in m.groups()) for m in (said.fullmatch(line) for _, line in lines) if m]
     times = [began] + [at for at, _ in lines] + [ended]
+    expect("live.PROGRESS_EVERY is under a minute", live.PROGRESS_EVERY < 60, True)
     expect("every line said is the stage's count", (len(counts), len(lines) > 0), (len(lines), True))
     fields = ("sent", "mined", "nodes registered", "apps funded", "deposits", "delegators bonded")
     for i, field in enumerate(fields):

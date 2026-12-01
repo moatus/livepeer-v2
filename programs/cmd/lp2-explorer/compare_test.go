@@ -184,6 +184,9 @@ func TestRunsPicksTwoToCompare(t *testing.T) {
 	dir := simulatorCopy(t)
 	a := newApp(dir)
 	h := a.handler()
+	if page := serveOne(h, httptest.NewRequest("GET", "/runs", nil)).Body.String(); !strings.Contains(page, `<td colspan="7" class="empty">No run yet</td>`) {
+		t.Error("an empty Runs has no row across its seven columns")
+	}
 	out, err := exec.Command(filepath.Join(dir, "run"), filepath.Join(dir, "two-apps.toml"), "--fast").CombinedOutput()
 	if err != nil {
 		t.Fatalf("run --fast: %v %s", err, out)
