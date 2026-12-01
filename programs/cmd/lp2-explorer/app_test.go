@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html/template"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -441,26 +442,35 @@ func TestTheAppStartRefuses(t *testing.T) {
 // A page's part, a file assets/<page>-<part>.html, fills the place its page
 // keeps for it, and a place no part fills renders nothing.
 func TestAPartFillsItsPlace(t *testing.T) {
-	parts, err := fs.Glob(assets, "assets/*-*.html")
-	if err != nil || len(parts) != 0 {
-		t.Fatalf("parts %v, %v: this test reads the pages with none", parts, err)
+	// Each page's own file keeps its places: the page read with the frame
+	// and none of the parts that fill them.
+	bare := func(page string) *template.Template {
+		fsys := fstest.MapFS{}
+		for _, f := range []string{"assets/frame.html", "assets/" + page + ".html"} {
+			raw, err := assets.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fsys[f] = &fstest.MapFile{Data: raw}
+		}
+		return readPage(fsys, page)
 	}
-	page := pages["scenario"]
+	page := bare("scenario")
 	for _, place := range []string{"deploy", "form"} {
 		if page.Lookup(place) == nil {
 			t.Errorf("the scenario page keeps no place %q", place)
 		}
 	}
 	for _, place := range []string{"picked", "pick-head", "pick"} {
-		if pages["runs"].Lookup(place) == nil {
+		if bare("runs").Lookup(place) == nil {
 			t.Errorf("the runs page keeps no place %q", place)
 		}
 	}
-	if pages["run"].Lookup("stop") == nil {
+	if bare("run").Lookup("stop") == nil {
 		t.Error("the run page keeps no place \"stop\"")
 	}
 	for name := range pages {
-		if pages[name].Lookup("running") == nil {
+		if bare(name).Lookup("running") == nil {
 			t.Errorf("the frame of the %s page keeps no place \"running\"", name)
 		}
 	}

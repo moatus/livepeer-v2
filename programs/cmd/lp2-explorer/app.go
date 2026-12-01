@@ -3,8 +3,8 @@ package main
 // The app: the explorer started with --simulator DIR, the simulator's
 // folder, and no chain. It lists the scenarios in DIR, previews one as a
 // run of the simulator with no chain, and keeps every run's page. It reads
-// no scenario key and computes no figure: it runs DIR/describe and DIR/run
-// and reads the folders they leave.
+// no scenario key and computes no figure: it runs DIR/describe, DIR/run and
+// DIR/compare and reads the folders they leave.
 //
 //	/                          Simulations: the scenarios, what is running, the newest runs
 //	/scenarios/<name>          one scenario: what it says, its cast, Preview
@@ -12,6 +12,7 @@ package main
 //	POST /runs                 start a run: scenario=<name>, way=fast
 //	/runs/<id>                 a run's page: its outcome, then its report
 //	/runs/<id>/report.html     the run's report file, byte for byte
+//	/compare?a=<id>&b=<id>     two runs, figure by figure, as simulator/compare prints them
 //
 // The chain's pages (Network, Rounds, Orchestrators, Apps and the pages
 // under them) each show one card while no network is running. A scenario
@@ -158,6 +159,7 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("POST /runs", a.start)
 	mux.HandleFunc("GET /runs/{id}", a.runPage)
 	mux.HandleFunc("GET /runs/{id}/report.html", a.reportFile)
+	mux.HandleFunc("GET /compare", a.comparePage)
 	for _, path := range chainPages {
 		mux.HandleFunc("GET "+path, a.noNetworkPage)
 	}

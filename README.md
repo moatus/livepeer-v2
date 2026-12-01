@@ -125,7 +125,8 @@ simulator/explorer        # http://127.0.0.1:8080/; --listen 127.0.0.1:<port> fo
 It builds `lp2-explorer` and starts it on the simulator's folder with no
 chain: it lists the scenarios, Preview runs one `--fast` and shows its
 report in the explorer's frame, and Runs lists every run kept, from there
-or the command line. It needs Go besides what `--fast` needs, and serves
+or the command line; two of them ticked there are compared figure by
+figure, as `simulator/compare` prints them. It needs Go besides what `--fast` needs, and serves
 this machine only.
 
 `simulator/whole-cast.toml` is the whole cast in one file: apps on every

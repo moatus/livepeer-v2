@@ -1,0 +1,15 @@
+{{define "content"}}<div class="title"><h1>Compare</h1><p class="sub">Two kept runs, figure by figure, as simulator/compare prints them.</p></div>
+<section><div class="card"><table>
+<tr><th></th><th>Run</th><th>Scenario</th><th>Way</th><th>Started</th><th>Outcome</th></tr>
+<tr class="link"><td>A</td>{{template "compare-run" .A}}</tr>
+<tr class="link"><td>B</td>{{template "compare-run" .B}}</tr>
+</table></div></section>
+{{if .Failed}}<section><div class="card alarm" role="alert"><strong>No comparison:</strong> {{.Failed}}</div></section>
+{{end}}{{range .Parts}}<section>{{with .Table}}{{$t := .}}{{with .Heading}}<div class="head"><h2>{{.}}</h2></div>
+{{end}}<div class="card"><table>
+<tr>{{range $i, $h := .Head}}<th{{if index $t.Right $i}} class="n"{{end}}>{{$h}}</th>{{end}}</tr>
+{{range .Rows}}<tr>{{range $i, $c := .}}<td{{if index $t.Right $i}} class="n"{{end}}>{{$c}}</td>{{end}}</tr>
+{{end}}</table></div>{{else}}<div class="card"><pre class="console">{{range .Lines}}{{.}}
+{{end}}</pre></div>{{end}}</section>
+{{end}}{{end}}
+{{define "compare-run"}}<td><a href="/runs/{{pathEscape .ID}}">{{.ID}}</a></td><td>{{str .Scenario}}</td><td>{{str .Way}}</td><td>{{str .Started}}</td><td>{{template "state" .}}</td>{{end}}
