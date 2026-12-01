@@ -3483,7 +3483,8 @@ def check_compare_cast(_: scenario.Scenario) -> None:
     """compare of two-apps against a copy whose node is named zenith: each
     node's figures against 0 in the run that lacks it and its stake share
     there as —, the files and the acts said to differ (exit 2); two runs of
-    one file are said to be of one file."""
+    one file are said to be of one file. And of two such casts that buy on
+    schedule, in both orders: the market's spend reconciled."""
     text = (HERE / "two-apps.toml").read_text()
     folder = cli_fast(HERE / "two-apps.toml")
     with tempfile.TemporaryDirectory() as tmp:
@@ -3504,6 +3505,22 @@ def check_compare_cast(_: scenario.Scenario) -> None:
                 "scenario: the files differ (two-apps and two-apps-zenith)", "acts: they differ"):
         expect(f"compare of two casts prints {row}", any(x.startswith(row) for x in lines), True)
     expect("compare of one file's runs says so", "scenario: one file" in same.stdout.splitlines(), True)
+    # The market's reconciliation reads each run's bookings under its own
+    # file: market-calendar.toml against a copy whose node is zenith, either
+    # way round, prints the spend reconciled with no error.
+    text = (FORMATS / "market-calendar.toml").read_text()
+    folder = cli_fast(FORMATS / "market-calendar.toml")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "market-calendar.toml"
+        path.write_text(text.replace('"atlas"', '"zenith"').replace('name = "market-calendar"', 'name = "market-calendar-zenith"', 1))
+        other = cli_fast(path)
+        if folder is None or other is None:
+            return
+        for a, b in ((folder, other), (other, folder)):
+            out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
+            expect(f"compare {a.name} {b.name}, two casts that buy on schedule, exits", (out.returncode, out.stderr), (2, ""))
+            expect(f"compare {a.name} {b.name} reconciles the spend",
+                   ("The spend reconciled, micro-USDC (A − B):" in out.stdout, "no reconciliation error." in out.stdout), (True, True))
 
 
 def check_fault_upper_bound(_: scenario.Scenario) -> None:
