@@ -30,7 +30,7 @@ func pageRows(page string) []string {
 // The compare page shows simulator/compare's figures for two kept runs,
 // every row of its tables as the command prints it: two previews of
 // two-apps; two-apps against a copy at a caption price of 500,000, whose
-// acts differ (the command's exit 2, a result); and against a copy whose
+// acts differ (the command's exit 2, a result) and are shown in words; and against a copy whose
 // node is named zenith, a node each run lacks shown against 0 and its
 // stake share as —. An id that is no kept run is 404.
 func TestCompareShowsTheCommandsFigures(t *testing.T) {
@@ -116,8 +116,10 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 	}
 	compared(one, two, 0, []string{"scenario: one file", "acts: the same"},
 		[]string{"| atlas fees | 3,250,000 | 3,250,000 | 0 |"})
-	compared(one, dear, 2, []string{"scenario: the files differ (two-apps and two-apps-500000)", "acts: they differ"},
-		[]string{"| atlas fees | 3,250,000 | 6,500,000 | -3,250,000 |"})
+	compared(one, dear, 2, []string{"scenario: the files differ (two-apps and two-apps-500000)", "acts: they differ",
+		"The act lines that differ, the first 10 at most (A, B):", `<td class="wrap">caption on atlas, 500,000 micro-USDC booked</td>`},
+		[]string{"| atlas fees | 3,250,000 | 6,500,000 | -3,250,000 |",
+			"| 1 | 1 | studio | job | caption on atlas, 250,000 micro-USDC booked | caption on atlas, 500,000 micro-USDC booked |"})
 	compared(one, zenith, 2, []string{"scenario: the files differ (two-apps and two-apps-zenith)"},
 		[]string{"| atlas fees | 3,250,000 | 0 |", "| zenith fees | 0 | 3,250,000 |",
 			"| atlas | 1,000,000 | 1,000,000 | 1,000,000 | — | — | — |", "| zenith | — | — | — | 1,000,000 | 1,000,000 | 1,000,000 |"})

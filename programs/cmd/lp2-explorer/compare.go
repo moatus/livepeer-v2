@@ -5,8 +5,9 @@ package main
 // the two runs' folders and lays out what it prints, each table of its
 // output as a table of the page, each other line as it is: every figure
 // on the page is one the command printed, and the app computes none.
-// Exit 2, the two runs' acts differing, is a result like exit 0; any other
-// end shows the command's own last line.
+// A cell of words longer than 40 characters wraps, so an act line said in
+// words stays on the page. Exit 2, the two runs' acts differing, is a
+// result like exit 0; any other end shows the command's own last line.
 
 import (
 	"bytes"

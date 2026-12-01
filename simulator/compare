@@ -26,7 +26,9 @@ held, printing any difference left as a reconciliation error. With
 [[faults]] it adds each fault's live figures, printed with their
 difference and never failing. It also prints the exact projection of the
 act lines, leaving out chain-round offsets and what an act received; for
-files whose decisions read no fees it is equal in both ways.
+files whose decisions read no fees it is equal in both ways. Where it
+differs, the first ten act lines that differ are a table, each run's in
+words.
 
 A figure is a sum over rounds: the drain's rounds count, and a round one
 record lacks counts as zero there; a second difference is over the rounds
@@ -94,6 +96,50 @@ def projection(run: dict, acts: list[dict]) -> list[tuple]:
                            for k in STAKE_ACTS.get(a["act"], ()))
         out.append((a["round"], a["who"], a["act"], inputs))
     return out
+
+
+# A projection input's key in words, its value put where {} is.
+WORDS = {"node": "node {}", "from": "from {}", "to": "to {}", "target": "on {}", "service": "{} down",
+         "score": "score {:,}", "amount_wei": "{:,} wei", "usdc_micro_usdc": "{:,} micro-USDC",
+         "lpt_wei": "{:,} LPT wei", "earned_round": "earned in round {}", "from_round": "from round {}",
+         "back_round": "back in round {}", "late_blocks": "{:,} late blocks"}
+
+
+def in_words(act: str, inputs: tuple) -> str:
+    """A projection line's inputs as a person reads them: a job's capability,
+    node and booking; an announcement's values by name and the round they
+    count from; any other act's inputs each by its key."""
+    if act == "job":
+        capability, to, paid = inputs
+        return f"{capability} on {to}, " + ("nothing booked" if paid is None else f"{paid:,} micro-USDC booked")
+    if act == "announce":
+        group, values, counts_from = inputs
+        names = (("node cut millionths", "network share millionths") if group == "fee" else
+                 [k.replace("_", " ") for k, (g, _, _) in scenario.ADJUSTABLE.items() if g == group])
+        return (f"{group}: " + ", ".join(f"{n} {int(v):,}" for n, v in zip(names, values))
+                + f", counting from round {counts_from}")
+    said = []
+    for k, v in inputs:
+        if k == "earned_rounds":
+            said.append("earned in rounds " + ", ".join(str(r) for r in v))
+        elif v is None:
+            said.append(f"no {k.replace('_', ' ')}")
+        elif k in WORDS:
+            said.append(WORDS[k].format(int(v) if ":," in WORDS[k] else v))
+        else:
+            said.append(f"{k.replace('_', ' ')} {v}")
+    return ", ".join(said) or "—"
+
+
+def differing(p1: list[tuple], p2: list[tuple]) -> list[str]:
+    """The first ten projection lines that differ, as a table: the line's
+    number, its round, who and act (once where both runs have the same,
+    else A's / B's), and each run's inputs in words."""
+    out = ["| Act line | Round | Who | Act | A | B |", "|---:|---:|---|---|---|---|"]
+    for i, x, y in [(i, x, y) for i, (x, y) in enumerate(zip(p1, p2)) if x != y][:10]:
+        same = [f"{u}" if u == v else f"{u} / {v}" for u, v in zip(x[:3], y[:3])]
+        out.append(f"| {i + 1} | {' | '.join(same)} | {in_words(x[2], x[3])} | {in_words(y[2], y[3])} |")
+    return out if len(out) > 2 else []
 
 
 def spent(run: dict) -> int:
@@ -289,11 +335,11 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
     p1, p2 = projection(run1, acts1), projection(run2, acts2)
     same = p1 == p2
     out.append(f"exact projection: {'equal' if same else 'it differs'} ({len(p1)} and {len(p2)} act lines)")
-    if not same:
-        diff = [(i, x, y) for i, (x, y) in enumerate(zip(p1, p2)) if x != y][:10]
-        out += [f"  act line {i + 1}: A {x}, B {y}" for i, x, y in diff]
-        if len(p1) != len(p2):
-            out.append(f"  A has {len(p1)} act lines, B {len(p2)}")
+    if not same and len(p1) != len(p2):
+        out.append(f"  A has {len(p1)} act lines, B {len(p2)}")
+    table = differing(p1, p2)
+    if table:
+        out += ["", "The act lines that differ, the first 10 at most (A, B):", "", *table]
     out.append("")
     per = [[figures(line) for line in rounds] for rounds in (rounds1, rounds2)]
     n = max(len(rounds1), len(rounds2))

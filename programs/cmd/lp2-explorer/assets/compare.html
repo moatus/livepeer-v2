@@ -8,7 +8,7 @@
 {{end}}{{range .Parts}}<section>{{with .Table}}{{$t := .}}{{with .Heading}}<div class="head"><h2>{{.}}</h2></div>
 {{end}}<div class="card"><table>
 <tr>{{range $i, $h := .Head}}<th{{if index $t.Right $i}} class="n"{{end}}>{{$h}}</th>{{end}}</tr>
-{{range .Rows}}<tr>{{range $i, $c := .}}<td{{if index $t.Right $i}} class="n"{{end}}>{{$c}}</td>{{end}}</tr>
+{{range .Rows}}<tr>{{range $i, $c := .}}<td{{if index $t.Right $i}} class="n"{{else if gt (len $c) 40}} class="wrap"{{end}}>{{$c}}</td>{{end}}</tr>
 {{end}}</table></div>{{else}}<div class="card"><pre class="console">{{range .Lines}}{{.}}
 {{end}}</pre></div>{{end}}</section>
 {{end}}{{end}}

@@ -3938,8 +3938,9 @@ def check_fault_compare(_: scenario.Scenario) -> None:
         changed = live_shaped(folder, Path(tmp), back=6)
         out = subprocess.run([str(HERE / "compare"), str(changed), str(folder)], capture_output=True, text=True)
         expect("compare with the fault's back round changed exits", (out.returncode, out.stderr), (2, ""))
-        expect("compare names the fault line that differs", "'start'" in out.stdout and "exact projection: it differs" in out.stdout,
-               True)
+        expect("compare names the fault line that differs, in words", ("exact projection: it differs" in out.stdout,
+               "| 35 | 6 / 7 | atlas | start | orchestrator down, from round 5, back in round 6 |"
+               " orchestrator down, from round 5, back in round 7 |" in out.stdout.splitlines()), (True, True))
         page = report.render(report.figures_of(live))
         text = re.sub(r"<[^>]+>", " ", page)
         for said in ("atlas was down in rounds 5 to 6 and back in round 7: stopped at block 300 and started again after"
