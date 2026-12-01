@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Compare two run records of one scenario file, figure by figure.
+"""Compare two run records, figure by figure.
 
     simulator/compare <run folder> <run folder> [--from <round>]
 
-Each folder is read by the record's own reader (record.py). For every figure
+Each folder is read by the record's own reader (record.py). It says whether
+the two runs are of one scenario file or of two that differ; runs of two
+files are compared as runs of one, the first file's faults and market
+deciding what is added below. For every figure
 of the round lines (each node's fees, kept, stake, eligible reward and
 cost; capped_wei; each app's booked and its settled on each node; carried)
 it prints both runs' totals over the run, the difference, the largest
@@ -13,8 +16,8 @@ what each run carried, the booked and unsettled. Where the acts are the
 same, a difference in fees to date that equals the difference in carried
 is settlement timing and nothing else. Then each node's stake share, its
 mean, lowest and highest over the rounds both records have from round
---from on (1 when not given), and each run's acts by kind and outcome, in
-all and in the round with most.
+--from on (1 when not given), a node one run lacks shown as — there, and
+each run's acts by kind and outcome, in all and in the round with most.
 
 With buys on schedule it adds each round's market and reconciles the
 total spent between the runs against the network's receipts and what is
@@ -276,6 +279,8 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
     a, b = f"{run1['way']} {Path(one).name}", f"{run2['way']} {Path(two).name}"
     out = [f"A: {a}, {len(rounds1)} round lines, {run1['outcome']['code']}",
            f"B: {b}, {len(rounds2)} round lines, {run2['outcome']['code']}",
+           "scenario: one file" if (Path(one) / "scenario.toml").read_bytes() == (Path(two) / "scenario.toml").read_bytes()
+           else f"scenario: the files differ ({s1.name} and {s2.name})",
            f"acts: {'the same' if acts1 == acts2 else 'they differ'} ({len(acts1)} and {len(acts2)} lines)"]
     p1, p2 = projection(run1, acts1), projection(run2, acts2)
     same = p1 == p2
@@ -312,10 +317,12 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
         out.append(f"| {r + 1} | {fees:,} | {held:,} | {fees + held:,} |")
     out += ["", f"Stake share in millionths, rounds {first} to {common}:", "",
             "| Node | A mean | A lowest | A highest | B mean | B lowest | B highest |", "|---|---:|---:|---:|---:|---:|---:|"]
-    for n in rounds1[0]["orchestrators"] if rounds1 and rounds2 else ():
+    nodes = dict.fromkeys(n for rounds in (rounds1, rounds2) for n in rounds[0]["orchestrators"]) if rounds1 and rounds2 else {}
+    for n in nodes:  # a node one run lacks has no share there: —
         cells = []
         for rounds in (rounds1, rounds2):
-            shares = [line["orchestrators"][n]["stake_share_millionths"] for line in rounds[first - 1:common]]
+            shares = [line["orchestrators"][n]["stake_share_millionths"] for line in rounds[first - 1:common]
+                      if n in line["orchestrators"]]
             shares = [x for x in shares if x is not None]
             cells += [f"{sum(shares) // len(shares):,}", f"{min(shares):,}", f"{max(shares):,}"] if shares else ["—"] * 3
         out.append(f"| {n} | {' | '.join(cells)} |")

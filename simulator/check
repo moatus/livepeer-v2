@@ -3479,6 +3479,33 @@ def check_compare_paid(_: scenario.Scenario) -> None:
     expect("compare finds no reconciliation error", "no reconciliation error." in out.stdout, True)
 
 
+def check_compare_cast(_: scenario.Scenario) -> None:
+    """compare of two-apps against a copy whose node is named zenith: each
+    node's figures against 0 in the run that lacks it and its stake share
+    there as —, the files and the acts said to differ (exit 2); two runs of
+    one file are said to be of one file."""
+    text = (HERE / "two-apps.toml").read_text()
+    folder = cli_fast(HERE / "two-apps.toml")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "two-apps.toml"
+        path.write_text(text.replace('name = "atlas"', 'name = "zenith"', 1)
+                        .replace('name = "two-apps"', 'name = "two-apps-zenith"', 1))  # its own record folder
+        other = cli_fast(path)
+        if folder is None or other is None:
+            return
+        out = subprocess.run([str(HERE / "compare"), str(folder), str(other)], capture_output=True, text=True)
+        same = subprocess.run([str(HERE / "compare"), str(folder), str(folder)], capture_output=True, text=True)
+        fees = sum(line["orchestrators"]["atlas"]["fees"] for line in record.read(folder)[3])
+    expect("compare of two casts exits, the acts differing", (out.returncode, out.stderr), (2, ""))
+    lines = out.stdout.splitlines()
+    for row in (f"| atlas fees | {fees:,} | 0 | {fees:,} |", f"| zenith fees | 0 | {fees:,} | {-fees:,} |",
+                "| atlas | 1,000,000 | 1,000,000 | 1,000,000 | — | — | — |",
+                "| zenith | — | — | — | 1,000,000 | 1,000,000 | 1,000,000 |",
+                "scenario: the files differ (two-apps and two-apps-zenith)", "acts: they differ"):
+        expect(f"compare of two casts prints {row}", any(x.startswith(row) for x in lines), True)
+    expect("compare of one file's runs says so", "scenario: one file" in same.stdout.splitlines(), True)
+
+
 def check_fault_upper_bound(_: scenario.Scenario) -> None:
     """The page's figure for a down node's jobs is what they would have paid
     it had every one been routed to it, at its own price: an upper bound.
@@ -3698,6 +3725,7 @@ def main() -> int:
                        ("faults: what a fault excuses", check_fault_reconcile),
                        ("faults: compare and the page", check_fault_compare),
                        ("compare: tickets one run paid for and the other did not", check_compare_paid),
+                       ("compare: a node one run lacks", check_compare_cast),
                        ("faults: the page's upper bound", check_fault_upper_bound),
                        ("faults: a lost ticket and a node-cut change", check_fault_cut),
                        ("faults: the live stop, start and cohorts", check_fault_live),
