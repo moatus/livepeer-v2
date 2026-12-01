@@ -7,7 +7,8 @@ that lists scenarios without reading their keys itself.
 Prints one JSON object a line, one per file, in the order given:
 
     {"file": "two-apps.toml", "name": "two-apps", "says": "Two apps pay ...",
-     "apps": 2, "orchestrators": 1, "delegators": 0, "rounds": 3, "refused": null}
+     "apps": 2, "orchestrators": 1, "delegators": 0, "rounds": 3, "refused": null,
+     "form": [...]}
 
 `file` is the file's name without its folder. `says` is the first sentence
 of the comment the file starts with (after any blank lines, its lines indented
@@ -17,12 +18,17 @@ file starts with no comment. `name` and the counts are
 the reader's (scenario.py), a counted entry counting each member. A file the
 reader refuses has `name` and the counts null and `refused` as the reader
 raised it: {"code": "UNKNOWN_NAME", "name": <the entry at fault>, "detail": ...}.
+`form` is the file's values as written, for a form a person changes them in:
+one entry per participant or table, {"title": "app studio", "refused": ...,
+"fields": [{"path": ["apps", 0, "route"], "label": "route", "text":
+"lowest_price"}, ...]}, the first entry the file's own values. An entry the
+refusal names carries it. `path` is what simulator/edit takes; `form` is null
+when the file is not TOML at all (scenario_text.py).
 A refused file is a result, not a failure: exit 0 printed, 64 usage.
 """
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -30,25 +36,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import scenario  # noqa: E402
-
-SENTENCE = re.compile(r"^(.*?[.?])(?= |$)")
-
-
-def says(text: str) -> str | None:
-    """The first sentence of the comment lines the file starts with."""
-    lines = []
-    for line in text.splitlines():
-        line = line.strip()  # TOML lets a comment be indented, and a file start with blank lines
-        if not line.startswith("#"):
-            if line or lines:
-                break
-            continue
-        lines.append(line[1:])
-    comment = " ".join(" ".join(lines).split())
-    if not comment:
-        return None
-    first = SENTENCE.match(comment)
-    return first.group(1) if first else comment
+import scenario_text  # noqa: E402
 
 
 def describe(path: Path) -> dict:
@@ -56,16 +44,7 @@ def describe(path: Path) -> dict:
         text = path.read_text()
     except (OSError, UnicodeDecodeError):
         text = ""  # the reader refuses it below, naming why
-    out = {"file": path.name, "name": None, "says": says(text),
-           "apps": None, "orchestrators": None, "delegators": None, "rounds": None, "refused": None}
-    try:
-        s = scenario.read(path)
-    except scenario.ScenarioError as error:
-        out["refused"] = {"code": error.code, "name": error.name, "detail": error.detail}
-        return out
-    out.update(name=s.name, apps=len(s.apps), orchestrators=len(s.orchestrators), delegators=len(s.delegators),
-               rounds=s.rounds)
-    return out
+    return scenario_text.described(path.name, text, lambda: scenario.read(path))
 
 
 def main(argv: list[str]) -> int:

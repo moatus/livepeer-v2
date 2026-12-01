@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import types
 from pathlib import Path
 from unittest import mock
@@ -40,6 +41,7 @@ import play  # noqa: E402
 import record  # noqa: E402
 import report  # noqa: E402
 import scenario  # noqa: E402
+import scenario_text  # noqa: E402
 import strategies  # noqa: E402
 import world  # noqa: E402
 from world import RoundRead  # noqa: E402
@@ -1321,7 +1323,7 @@ def check_describe(_: scenario.Scenario) -> None:
     shipped = sorted(HERE.glob("*.toml"))
     read = [scenario.read(path) for path in shipped]
     expect("describe on each shipped file: the reader's counts",
-           [{k: v for k, v in d.items() if k != "says"} for d in describe(*shipped)],
+           [{k: v for k, v in d.items() if k not in ("says", "form")} for d in describe(*shipped)],
            [{"file": path.name, "name": s.name, "apps": len(s.apps), "orchestrators": len(s.orchestrators),
              "delegators": len(s.delegators), "rounds": s.rounds, "refused": None} for path, s in zip(shipped, read)])
     wrong = sorted((FORMATS / "wrong").glob("*.toml"))
@@ -1329,6 +1331,53 @@ def check_describe(_: scenario.Scenario) -> None:
     expect("describe on each wrong file: its code, and no counts",
            [(d["file"], (d["refused"] or {}).get("code"), [d[k] for k in counts]) for d in describe(*wrong)],
            [(path.name, code(path), [None] * len(counts)) for path in wrong])
+
+
+def check_scenario_text(_: scenario.Scenario) -> None:
+    """The form's fields of each shipped file are every value it holds as
+    written, and setting any one field changes that value and nothing else:
+    the text differs only where that value is written, and reads as the file
+    with that one value changed."""
+    def leaf_paths(value, path):
+        if isinstance(value, dict):
+            return [p for k, v in value.items() for p in leaf_paths(v, [*path, k])]
+        if isinstance(value, list) and value and all(isinstance(x, dict) for x in value):
+            return [p for i, v in enumerate(value) for p in leaf_paths(v, [*path, i])]
+        return [path]
+
+    def other(value):
+        if isinstance(value, list):
+            return [*value[:-1], other(value[-1])] if value else [1]
+        return value + 1 if isinstance(value, int) else value + "-x"
+
+    def swapped(before, after, old, written):
+        """after is before with the text old was written as, and nothing
+        else, replaced by written."""
+        for k in (m.start() for m in re.finditer(re.escape(written), after)):
+            head, tail = after[:k], after[k + len(written):]
+            was = before[len(head):len(before) - len(tail)]
+            if before.startswith(head) and before.endswith(tail) and len(head) + len(tail) <= len(before) \
+                    and tomllib.loads(f"v = {was}").get("v") == old:
+                return True
+        return False
+
+    wrong = []
+    for path in sorted(HERE.glob("*.toml")):
+        text = path.read_text()
+        doc = tomllib.loads(text)
+        fields = [f for e in scenario_text.form(text, None) for f in e["fields"]]
+        if sorted(map(json.dumps, (f["path"] for f in fields))) != sorted(map(json.dumps, leaf_paths(doc, []))):
+            wrong.append(f"{path.name}: the fields are not every value it holds")
+        for f in fields:
+            new = other(scenario_text.walk(doc, f["path"]))
+            out = scenario_text.rewrite(text, [(f["path"], scenario_text.literal(new, plain=True))])
+            want = copy.deepcopy(doc)
+            scenario_text.walk(want, f["path"][:-1])[f["path"][-1]] = new
+            lines = [(a, b) for a, b in zip(text.split("\n"), out.split("\n")) if a != b]
+            if tomllib.loads(out) != want or text.count("\n") != out.count("\n") or len(lines) != 1 \
+                    or not swapped(*lines[0], scenario_text.walk(doc, f["path"]), scenario_text.literal(new)):
+                wrong.append(f"{path.name} {f['path']}: set, it changed {lines}")
+    expect("each field of each shipped file changes that value alone", wrong, [])
 
 
 def run_module() -> types.ModuleType:
@@ -4045,7 +4094,8 @@ def main() -> int:
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("a run's own folder", check_run_folder),
-                       ("describe, and its example", check_describe), ("run --status, and its example", check_status),
+                       ("describe, and its example", check_describe), ("a scenario's form changes what is set alone", check_scenario_text),
+                       ("run --status, and its example", check_status),
                        ("a live run given an explorer", check_given_explorer),
                        ("setup says how far its funding has got", check_funding_said),
                        ("names that carry markup, in the report", check_names_as_text),

@@ -1,0 +1,18 @@
+{{define "form"}}<section class="scenario-form">
+{{with .Edit.Note}}<div class="card alarm" role="alert"><strong>Not saved.</strong> {{.}}</div>
+{{end}}<form class="copy" method="post" action="/scenarios/{{pathEscape .Scenario.Key}}"><input type="hidden" name="do" value="copy">
+<label>Copy as <input name="as" value="{{.Edit.As}}" required maxlength="64" placeholder="a name of your own"></label> <button type="submit">Copy</button></form>
+{{if .Scenario.Yours}}{{$form := .Scenario.Form}}{{with .Edit.Form}}{{$form = .}}{{end}}{{if $form}}<form class="fields" method="post" action="/scenarios/{{pathEscape .Scenario.Key}}"><input type="hidden" name="do" value="save">
+{{range $form}}<fieldset{{if .Refused}} class="refused"{{end}}><legend>{{.Title}}</legend>
+{{with .Refused}}<p class="refusal" role="alert"><strong>{{.Code}}</strong> {{.Name}}: {{.Detail}}</p>
+{{end}}{{range .Fields}}<label><span>{{.Label}}</span><input type="hidden" name="path" value="{{.Place}}"><input type="hidden" name="was" value="{{if .Was}}{{.Was}}{{else}}{{.Text}}{{end}}"><input name="value" value="{{.Text}}"></label>
+{{end}}</fieldset>
+{{end}}<button type="submit">Save</button> <span class="small dim">Only the values you change are written, and only when the simulator reads the file.</span></form>
+{{end}}{{else}}<p class="small dim">A scenario that ships is not changed here: copy it under a name of your own, then change the copy in a form.</p>
+{{end}}<h2>The file</h2><p class="small dim">{{.Scenario.Where}}{{if .Scenario.Yours}}: edit it here or in any editor; the form reads it again at each load{{end}}</p>
+{{if .Scenario.Yours}}<form class="text" method="post" action="/scenarios/{{pathEscape .Scenario.Key}}"><input type="hidden" name="do" value="text">
+<textarea name="text" rows="24" spellcheck="false" aria-label="The file's text">{{if .Edit.Text}}{{.Edit.Text}}{{else}}{{.Scenario.Text}}{{end}}</textarea>
+<button type="submit">Save the text</button></form>
+{{else}}<pre class="file">{{.Scenario.Text}}</pre>
+{{end}}</section>
+{{end}}

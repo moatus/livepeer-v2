@@ -438,3 +438,19 @@ button:hover { background: var(--green-bright); }
 /* Runs: what is done with the two runs picked to compare. */
 #compare { margin-bottom: 16px; }
 #compare .small { flex-basis: auto; }
+
+/* The scenario form: copy, a person's scenario's values by entry, the file's text. */
+.scenario-form { margin-top: 32px; display: flex; flex-direction: column; gap: 16px; max-width: 960px; }
+.scenario-form h2 { font-size: 16px; margin: 16px 0 0; }
+.scenario-form input, .scenario-form textarea { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--frame-edge); border-radius: 6px; padding: 4px 8px; }
+.scenario-form .copy { display: flex; align-items: center; gap: 12px; }
+.scenario-form .fields { display: flex; flex-direction: column; gap: 12px; }
+.scenario-form fieldset { border: 1px solid var(--frame-edge); border-radius: calc(var(--radius) * 0.8); padding: 8px 16px 12px; display: grid; grid-template-columns: minmax(180px, max-content) minmax(200px, 1fr); gap: 6px 16px; }
+.scenario-form fieldset.refused { border-color: var(--burned); }
+.scenario-form legend { font-weight: 600; padding: 0 6px; }
+.scenario-form .refusal { grid-column: 1 / -1; margin: 0; color: var(--burned); }
+.scenario-form label { display: contents; }
+.scenario-form fieldset label span { color: var(--muted-foreground); font-size: 12px; align-self: center; font-family: var(--font-mono); }
+.scenario-form textarea { width: 100%; font-family: var(--font-mono); font-size: 12px; line-height: 18px; }
+.scenario-form .text { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.scenario-form .file { margin: 0; padding: 12px 16px; font-family: var(--font-mono); font-size: 12px; line-height: 18px; white-space: pre-wrap; background: var(--panel); border: 1px solid var(--frame-edge); border-radius: calc(var(--radius) * 0.8); }

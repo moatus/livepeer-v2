@@ -460,6 +460,15 @@ func TestTheAppStartRefuses(t *testing.T) {
 // A page's part, a file assets/<page>-<part>.html, fills the place its page
 // keeps for it, and a place no part fills renders nothing.
 func TestAPartFillsItsPlace(t *testing.T) {
+	parts, err := fs.Glob(assets, "assets/*-*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range parts {
+		if name, _, _ := strings.Cut(strings.TrimPrefix(part, "assets/"), "-"); pages[name] == nil && name != "frame" {
+			t.Errorf("%s is named for no page, so no page reads it", part)
+		}
+	}
 	// Each page's own file keeps its places: the page read with the frame
 	// and none of the parts that fill them.
 	bare := func(page string) *template.Template {

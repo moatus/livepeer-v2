@@ -129,6 +129,13 @@ or the command line; two of them ticked there are compared figure by
 figure, as `simulator/compare` prints them. It needs Go besides what `--fast` needs, and serves
 this machine only.
 
+On a scenario's page, Copy makes it yours under a new name, in
+`.cache/simulator/scenarios/`, and a form then changes its values, or its
+whole text: `simulator/edit` writes only the values changed, and only when
+the scenario reader reads the result. A file the reader refuses shows the
+reader's code on the entry it names. The file stays yours to edit by hand;
+the form reads it again at each load.
+
 `simulator/whole-cast.toml` is the whole cast in one file: apps on every
 route, operators that act, holders of each strategy, validators, an actor
 paying itself fees, a trader and the buyback, a parameter change and a node

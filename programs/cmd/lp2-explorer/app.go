@@ -154,6 +154,7 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("GET /style.css", serveStylesheet)
 	mux.HandleFunc("GET /{$}", a.simulationsPage)
 	mux.HandleFunc("GET /scenarios/{name}", a.scenarioPage)
+	mux.HandleFunc("POST /scenarios/{name}", a.changeScenario)
 	mux.HandleFunc("GET /runs", a.runsPage)
 	mux.HandleFunc("GET /runs.json", a.runsJSON)
 	mux.HandleFunc("POST /runs", a.start)
@@ -202,6 +203,8 @@ type described struct {
 	Delegators    *int     `json:"delegators"`
 	Rounds        *int     `json:"rounds"`
 	Refused       *refusal `json:"refused"`
+
+	Form []formEntry `json:"form"` // the file's values as written, for the scenario form
 }
 
 // refusal is why the reader refuses a file.
@@ -573,6 +576,7 @@ type scenarioPage struct {
 	Scenario scenarioInfo
 	Failed   string // why describe did not answer
 	Line     string // the last line of a run that ended before it had a folder
+	Edit     edited // a change of the scenario form that was not written
 }
 
 func (a *app) scenarioPage(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Change a person's scenario file, or copy one, and write it only when the
+scenario reader reads the result. The explorer's scenario form runs it.
+
+    simulator/edit <file> [--from <file>] [--set <path> <value>]...
+    simulator/edit <file> --text
+
+Each --set changes one value of the file, at <path>, a JSON list such as
+["apps", 0, "route"] as describe's `form` gives it, to <value>, what a person
+typed (scenario_text.typed says how it is read). Nothing else in the text
+changes: not another value, a comment or the layout. With --from, the text is
+<from>'s and the result is a new <file>, which must not exist yet: a copy.
+With --text, the whole new text is read from standard input.
+
+The result is read by the scenario reader. Only when it reads is <file>
+written, whole and by rename; otherwise <file> is as it was. A scenario that
+ships, a file in this folder, is never written. Prints one JSON object:
+describe's line for the text made (scenario_text.described), with `written`,
+and `failed`, a sentence when the text could not be made (the text it
+describes is then the one it started from), else null. Exit 0 written, 1 not
+written, 64 usage.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import scenario  # noqa: E402
+import scenario_text  # noqa: E402
+
+
+def usage() -> int:
+    print("\n".join(__doc__.strip().splitlines()[3:5]).strip())
+    return 64
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0].startswith("-"):
+        return usage()
+    file, rest = Path(argv[0]), argv[1:]
+    source, sets, text_in = file, [], False
+    while rest:
+        flag = rest.pop(0)
+        if flag == "--from" and rest:
+            source = Path(rest.pop(0))
+        elif flag == "--set" and len(rest) >= 2:
+            raw, value = rest.pop(0), rest.pop(0)
+            try:
+                path = json.loads(raw)
+            except json.JSONDecodeError:
+                return usage()
+            if not isinstance(path, list) or not path:
+                return usage()
+            sets.append((path, value))
+        elif flag == "--text":
+            text_in = True
+        else:
+            return usage()
+    if text_in and (sets or source != file):
+        return usage()
+    copy = source != file
+
+    failed = None
+    try:
+        before = sys.stdin.read() if text_in else source.read_text()
+    except (OSError, UnicodeDecodeError) as error:
+        before, failed = "", f"{source.name} cannot be read: {error}"
+    text = before
+    if failed is None and file.resolve().parent == HERE:
+        failed = "a scenario that ships is not changed: copy it, and change the copy"
+    if failed is None and copy and file.exists():
+        failed = f"{file.stem} is taken: a copy is a new file"
+    if failed is None and sets:
+        try:
+            text = scenario_text.rewrite(before, sets)
+        except scenario_text.Unplaced as error:
+            failed = str(error)
+        except ValueError as error:  # the file it changes is not TOML at all
+            failed = f"{source.name} is not a scenario file a form changes: {error}"
+    if failed is not None:
+        text = before
+    out = scenario_text.described(file.name, text, lambda: scenario.parse(text))
+    written = failed is None and out["refused"] is None
+    if written:
+        written = write(file, text, new=copy)
+        if not written:
+            failed = f"{file.stem} is taken: a copy is a new file"
+    print(json.dumps({**out, "written": written, "failed": failed}), flush=True)
+    return 0 if written else 1
+
+
+def write(file: Path, text: str, new: bool) -> bool:
+    """file holds text, whole, by rename; with new, only when no file had
+    its name (False then)."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    part = file.with_name(f".{file.name}.{os.getpid()}.part")
+    try:
+        part.write_text(text)
+        if not new:
+            os.replace(part, file)
+            return True
+        try:
+            os.link(part, file)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        part.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
