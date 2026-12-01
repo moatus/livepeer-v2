@@ -363,6 +363,12 @@ def main(argv: list[str]) -> int:
     if way is None:
         say(json.dumps(estimate.live(s).as_json(s.name)))
         return 0
+
+    def stopped(*_):
+        raise KeyboardInterrupt
+    # Set before the fetch and build, so that a SIGTERM there ends the step
+    # it is in, and every process the step started, before the run ends.
+    signal.signal(signal.SIGTERM, stopped)
     if way is live and os.environ.get(INSIDE) != "1":
         first = "" if upstream.made() else ("; not counted: this checkout's first live run fetches and builds the"
                                             " upstream parts and the node first, a few minutes more")
@@ -373,13 +379,13 @@ def main(argv: list[str]) -> int:
         except upstream.NotReady as error:
             say(f"could not run: {error}")
             return 2
+        except KeyboardInterrupt:
+            say("stopped: the run was stopped while it fetched and built the upstream parts, before it began;"
+                " no run is left")
+            return 1
         os.execve(python, [str(python), str(Path(__file__).resolve()), str(path),
                            *(["--status", str(status)] if status else []),
                            *(["--explorer", explorer] if explorer else [])], {**env, INSIDE: "1"})
-
-    def stopped(*_):
-        raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, stopped)
     return live(path, s, status, explorer) if way is live else way(path, s, status)
 
 

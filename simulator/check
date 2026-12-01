@@ -1884,7 +1884,8 @@ def check_cold_setup_said(_: scenario.Scenario) -> None:
     with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "PROGRESS_EVERY", every),
           mock.patch.object(run, "say", lambda line="": lines.append((time.monotonic(), line))),
           mock.patch.object(run.upstream, "CACHE", Path(tmp)), mock.patch.object(run.upstream, "sh", sh),
-          mock.patch.object(run.os, "execve", execve), mock.patch.dict(os.environ, environ, clear=True)):
+          mock.patch.object(run.os, "execve", execve), mock.patch.dict(os.environ, environ, clear=True),
+          mock.patch.object(run.signal, "signal")):  # the run's SIGTERM handler, not this check's
         began = time.monotonic()
         try:
             run.main([str(HERE / "two-apps.toml")])
@@ -1901,6 +1902,68 @@ def check_cold_setup_said(_: scenario.Scenario) -> None:
     expect("no stretch before the restart without a line longer than a few intervals",
            max(b - a for a, b in zip(times, times[1:])) <= 3 * every, True)
     expect("lines once the run has started again", [line for at, line in lines if at > ended], [])
+
+
+# A first live run, its fetch and build one step that starts a process of its own and waits on it, as git, pip and go
+# build do: it writes both process IDs to argv[2] and the run is then sent its SIGTERM.
+STOPPED_IN_SETUP = """
+import sys
+from unittest import mock
+sys.path.insert(0, sys.argv[1])
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("run_command", sys.argv[1] + "/run")
+run = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(run)
+def prepare(say):
+    run.upstream.sh(["sh", "-c", 'sleep 30 & echo $$ $! > "$0.part"; mv "$0.part" "$0"; wait', sys.argv[2]])
+with mock.patch.object(run.upstream, "prepare", prepare), mock.patch.object(run.upstream, "made", lambda: False):
+    sys.exit(run.main([sys.argv[3]]))
+"""
+
+
+def check_stopped_in_setup(_: scenario.Scenario) -> None:
+    """Stopping a first live run while it fetches and builds (one SIGTERM, as
+    the app's close sends) ends the step under way and every process it
+    started, says so, exits 1 and leaves no run: nothing goes on building
+    alone."""
+    import signal
+    import time
+
+    def alive(pid: int) -> bool:
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except (OSError, IndexError):
+            return False
+    with tempfile.TemporaryDirectory() as tmp:
+        pids, runs = Path(tmp) / "pids", sorted(RUNS.glob("two-apps-*"))
+        env = {k: v for k, v in os.environ.items() if k != run_module().INSIDE}
+        proc = subprocess.Popen([sys.executable, "-c", STOPPED_IN_SETUP, str(HERE), str(pids), str(HERE / "two-apps.toml")],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        step: list[int] = []
+        try:
+            for _ in range(500):
+                if pids.is_file() or proc.poll() is not None:
+                    break
+                time.sleep(0.02)
+            step = [int(p) for p in pids.read_text().split()] if pids.is_file() else []
+            proc.send_signal(signal.SIGTERM)
+            out, err = proc.communicate(timeout=20)
+            for _ in range(100):
+                if not any(alive(p) for p in step):
+                    break
+                time.sleep(0.02)
+            expect("a first run stopped in its fetch and build: exit, its last line, nothing on stderr, no run left",
+                   (proc.returncode, out.strip().splitlines()[-1:], err, sorted(RUNS.glob("two-apps-*"))),
+                   (1, ["stopped: the run was stopped while it fetched and built the upstream parts, before it began;"
+                        " no run is left"], "", runs))
+            expect("the step's process and the process it started, once the run has ended",
+                   (len(step), [p for p in step if alive(p)]), (2, []))
+        finally:
+            proc.kill()
+            proc.communicate()
+            for p in step:
+                with contextlib.suppress(OSError):
+                    os.kill(p, signal.SIGKILL)
 
 
 def check_names_as_text(_: scenario.Scenario) -> None:
@@ -4203,6 +4266,7 @@ def main() -> int:
                        ("setup says how far its funding has got", check_funding_said),
                        ("setup before its funding says a line at least every interval", check_setup_said),
                        ("a first run says a line at least every interval while it builds", check_cold_setup_said),
+                       ("a first run stopped while it builds leaves nothing running", check_stopped_in_setup),
                        ("names that carry markup, in the report", check_names_as_text),
                        ("simulator/explorer starts the app", check_explorer),
                        ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),

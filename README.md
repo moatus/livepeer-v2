@@ -166,7 +166,9 @@ explorer then reads: its Network, Rounds, Orchestrators and Apps pages
 fill in round by round, each account named, and the run reads its
 explorer figures from it. One live network at a time. Stop on the run's
 page sends it one SIGTERM (it ends `INCOMPLETE` and closes its chain);
-Ctrl-C at the explorer stops its runs the same way. When the run ends,
+Ctrl-C at the explorer stops its runs the same way; a first live run
+still fetching and building the upstream parts, before it has a page,
+stops that step and leaves no run. When the run ends,
 those pages keep its last read until the next Deploy. A deploy needs what
 a live run needs.
 

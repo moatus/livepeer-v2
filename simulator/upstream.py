@@ -15,9 +15,11 @@ embeds is the one its lock names and the simulator's does not move.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -51,10 +53,22 @@ def printed(line: str) -> None:
 
 
 def sh(argv: list[str], cwd: Path | None = None, env: dict | None = None) -> str:
-    done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, env=env)
-    if done.returncode != 0:
-        raise NotReady(f"{' '.join(argv[:3])} ... failed: {(done.stderr or done.stdout).strip()[-600:]}")
-    return done.stdout.strip()
+    """argv's output. A step stopped while it runs (the run's SIGTERM, a
+    Ctrl-C) ends it and every process it started: git, pip, go and uv each
+    start helpers of their own, so the step has a process group of its own,
+    which is killed whole."""
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          start_new_session=True) as step:
+        try:
+            stdout, stderr = step.communicate()
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(step.pid, signal.SIGKILL)
+            step.wait()
+            raise
+    if step.returncode != 0:
+        raise NotReady(f"{' '.join(argv[:3])} ... failed: {(stderr or stdout).strip()[-600:]}")
+    return stdout.strip()
 
 
 def source(part: str, say=printed) -> Path:
