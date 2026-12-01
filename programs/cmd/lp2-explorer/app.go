@@ -130,7 +130,7 @@ func openApp(dir, listen string, given map[string]bool) (*app, error) {
 		return nil, err
 	}
 	if fi, err := os.Stat(filepath.Join(abs, "run")); err != nil || !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s holds no simulator: --simulator names the simulator's folder, simulator/ in a checkout of lp2-core", dir)
+		return nil, fmt.Errorf("%s holds no simulator: --simulator names the simulator's folder, simulator/ in a checkout of livepeer-v2", dir)
 	}
 	return newApp(abs), nil
 }

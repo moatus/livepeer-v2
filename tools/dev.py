@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""./dev: the one front door for lp2-core. The commands are listed in
+"""./dev: the one front door for livepeer-v2. The commands are listed in
 AGENTS.md.
 
 Standard library only. Everything this file knows about seams comes from the

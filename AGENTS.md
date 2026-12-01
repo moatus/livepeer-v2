@@ -1,4 +1,4 @@
-# lp2-core
+# livepeer-v2
 
 The code for a working testnet of the October 2026 Livepeer 2.0 litepaper:
 the rules it is built against, the contracts, the independent calculator, the

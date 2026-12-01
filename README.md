@@ -1,4 +1,4 @@
-# lp2-core
+# livepeer-v2
 
 A working testnet of the October 2026 Livepeer 2.0 litepaper: its rules
 written out to the exact number, an independent calculator that computes
