@@ -2143,9 +2143,12 @@ def check_said(_: scenario.Scenario) -> None:
             at = page.index('<div class="tiles">')
             tiles = page[at:page.index("</div></div>", at)]
             expect("no demand: no fees, and reward capped", (f["run"]["fees"], int(f["run"]["capped_wei"]) > 0), (0, True))
-            minted = [x for x in tiles.split('<div class="tile">') if x.startswith("<b>no LPT minted</b>")]
+            minted = [x for x in tiles.split('<div class="tile">') if x.startswith("<b>no LPT minted by claims</b>")]
             expect("the minted tile says the capped reward of rounds with no fees",
                    [report.E("rounds with no fees or no stake") in x for x in minted], [True])
+            scoped = "no LPT was minted for the nodes or their delegators"
+            expect("with no claim, the page says for whom no LPT was minted",
+                   (page.count(scoped) > 0, page.count(scoped) == page.count("no LPT was minted")), (True, True))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 

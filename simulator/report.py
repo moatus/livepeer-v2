@@ -742,7 +742,8 @@ def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], cl
         out["delegators_why"] = "the record's scenario file cannot be read today"
         return
     if not claims:
-        out["delegators_why"] = (f"no node claimed in this run, so no LPT was minted and nobody earned any;"
+        out["delegators_why"] = (f"no node claimed in this run, so no LPT was minted for the nodes or their delegators"
+                                 f" and none of them earned any;"
                                  f" the nodes' eligible reward, {lpt(out['run']['eligible_wei'])} LPT, was left unclaimed")
         return
     if refused is not None:
@@ -1089,7 +1090,7 @@ def summary(f: dict) -> list[str]:
         if unchecked:
             minted += f", and claims that differ from the calculator minted {lpt(unchecked)} LPT more, not counted"
     else:
-        minted = "No node claimed, so no LPT was minted"
+        minted = "No node claimed, so no LPT was minted for the nodes or their delegators"
     out.append(f"{minted}. Another {lpt(t['unclaimed_wei'])} LPT was earned (eligible) but not claimed by the run's end."
                f" The reward rule left {lpt(t['capped_wei'])} LPT unpaid, the capped reward (capped_wei): {CAPPED_SAID}.")
     stand = []
@@ -1319,7 +1320,8 @@ def headline(f: dict) -> str:
         minted = (f"{lpt(t['minted_wei'])} LPT", f"minted: created by claims, of {lpt(t['eligible_wei'])} LPT earned"
                   f" (eligible); {lpt(t['unclaimed_wei'])} LPT earned and not claimed by the run's end; {unpaid(t)}")
     else:
-        minted = ("no LPT minted", f"no node claimed; {lpt(t['eligible_wei'])} LPT was earned (eligible); {unpaid(t)}")
+        minted = ("no LPT minted by claims", f"no node claimed, so none was minted for the nodes or their delegators;"
+                  f" {lpt(t['eligible_wei'])} LPT was earned (eligible); {unpaid(t)}")
     tiles = [
         (f"{usdc(t['fees'])} USDC", f"fees paid; the network's share, allocated for the buyback, {usdc(t['network'])} USDC"),
         (pct(balance(per)), f"of the reward the rules offered the nodes, earned (eligible) over all {len(per)} rounds ({pct(balance(half))} over the last"
