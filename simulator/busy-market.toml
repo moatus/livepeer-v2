@@ -1,0 +1,217 @@
+# whole-cast at medium size: the same ten orchestrators, market, parameter
+# change and outage, with 20 apps (6 studio, 6 clipper, 5 newsroom, 2 render
+# and mallory-app) and 20 delegators (8 follow fees, 4 follow yield,
+# 4 wander, 3 hold, and mallory's holder), for 16 rounds.
+#   simulator/run simulator/busy-market.toml --fast
+#   simulator/run simulator/busy-market.toml
+name = "busy-market"
+seed = 34
+rounds = 16
+
+[deployment]                              # each listed in run.json as a stand-in
+reward_delay_rounds = 1                   # the rulebook's 7: a round is claimable the next
+unbonding_period_rounds = 2               # the rulebook's 21: a transfer arrives 2 rounds on
+validator_set_size = 5                    # every validator is seated
+
+[capabilities]
+caption   = { runner = "hello-world" }
+dub       = { runner = "hello-world" }
+summarize = { runner = "hello-world" }
+upscale   = { runner = "hello-world", hold_ms = 6000 }
+own       = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 1000
+strategy = "undercut"
+validator = "honest"
+offers = [ { capability = "caption", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 40000 } ]
+
+[[orchestrators]]
+name = "borealis"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 500
+strategy = "undercut"
+validator = "late"
+late_rounds = 1
+offers = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]
+
+[[orchestrators]]
+name = "cygnus"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 800
+strategy = "switch_capability"
+patience_rounds = 2
+switch_cost_micro_usdc = 50000
+validator = "absent"
+offers    = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]
+may_offer = [ { capability = "dub",     price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]
+
+[[orchestrators]]
+name = "dorado"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 300
+strategy = "draw_stake"
+step_millionths = 100000
+validator = "honest"
+offers = [ { capability = "dub", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]
+
+[[orchestrators]]
+name = "eridanus"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 400
+enter_round = 5
+strategy = "claim_due"
+offers = [ { capability = "dub", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]
+
+[[orchestrators]]
+name = "fornax"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 1500
+strategy = "leave_when_unpaid"
+unpaid_rounds = 2
+least_fees_micro_usdc = 100000
+offers = [ { capability = "caption", price_micro_usdc = 150000, capacity = 4, cost_micro_usdc = 40000 } ]
+
+[[orchestrators]]
+name = "hydra"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 1000
+strategy = "flip_terms"
+flip_rounds = 4
+offers = [ { capability = "upscale", price_micro_usdc = 100000, capacity = 2, cost_micro_usdc = 50000 } ]
+
+[[orchestrators]]
+name = "kepler"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 1000
+strategy = "claim_due"
+fail_millionths = 300000                  # 3 jobs in 10 fail after payment, drawn per job
+offers = [ { capability = "summarize", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 30000 } ]
+
+[[orchestrators]]
+name = "lyra"
+ticket_face_micro_usdc = 50000
+self_stake_lpt = 600
+strategy = "set_terms"
+reward_cut_millionths = 200000
+fee_kept_millionths = 500000
+offers = [ { capability = "summarize", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 30000 } ]
+
+[[orchestrators]]
+name = "mallory-node"
+owner = "mallory"
+self_stake_lpt = 2000
+strategy = "set_terms"
+reward_cut_millionths = 100000
+fee_kept_millionths = 1000000
+validator = "colluding"
+validator_group = "mallory"
+offers = [
+  { capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 40000 },
+  { capability = "own",     price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 0 },
+]
+
+[[apps]]
+name = "studio"
+count = 6
+budget_micro_usdc = 2000000000            # 2,000 USDC: enough for 1,000 rounds
+route = "lowest_price"
+demand = { caption = 3 }
+demand_from = [ { round = 5, demand = { caption = 1, dub = 3 } } ]
+
+[[apps]]
+name = "clipper"
+count = 6
+budget_micro_usdc = 2000000000
+route = "stake_weighted"
+demand = { caption = 2 }
+demand_from = [ { round = 5, demand = { dub = 2 } } ]
+
+[[apps]]
+name = "newsroom"
+count = 5
+budget_micro_usdc = 2000000000
+route = "stay_with_last"
+first_route = "lowest_price"
+demand = { summarize = 3 }
+vary_millionths = 340000                  # 2 to 4 jobs a round
+
+[[apps]]
+name = "render"
+count = 2
+budget_micro_usdc = 2000000000
+send = "at_once"
+route = "lowest_price_with_capacity"
+demand = { upscale = 3 }
+demand_from = [ { round = 13, demand = {} } ]
+
+[[apps]]
+name = "mallory-app"
+owner = "mallory"
+budget_micro_usdc = 2000000000
+route = "lowest_price"
+demand = { own = 4 }
+
+[[delegators]]
+name = "follower"
+count = 8
+lpt = 200
+strategy = "follow_fees"
+fee_rounds = 2
+start_on = "borealis"
+
+[[delegators]]
+name = "yielder"
+count = 4
+lpt = 200
+strategy = "follow_yield"
+yield_rounds = 2
+start_on = "atlas"
+
+[[delegators]]
+name = "wanderer"
+count = 4
+lpt = 200
+strategy = "wander"
+chance_millionths = 250000
+start_on = "fornax"
+
+[[delegators]]
+name = "holder"
+count = 3
+lpt = 200
+strategy = "hold"
+start_on = "dorado"
+
+[[delegators]]
+name = "mallory-holder"
+owner = "mallory"
+lpt = 500
+strategy = "hold"
+start_on = "mallory-node"
+
+[buyback]
+pool_usdc_micro_usdc = 1000000000
+pool_lpt = 200
+buys = "on_schedule"
+
+[[traders]]
+name = "trader"
+strategy = "path"
+trades = [
+  { round = 3, usdc_in_micro_usdc = 30000000 },
+  { round = 8, add_usdc_micro_usdc = 500000000, add_lpt = 100 },
+  { round = 13, lpt_in = 12 },
+]
+
+[[announcements]]
+round = 3
+values = { node_cut_millionths = 700000 }
+
+[[faults]]
+service = "orchestrator"
+node = "atlas"
+from_round = 7
+back_round = 9
