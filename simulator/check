@@ -1826,86 +1826,6 @@ def check_mined(_: scenario.Scenario) -> None:
         expect(f"a mined act: {what}", world.mined_outcome(succeeded, trace, codes), want)
 
 
-def check_redeem_again(s: scenario.Scenario) -> None:
-    """The live world's resend of a node's redemption out of gas, against a
-    stand-in chain that mines a block at each look at the round: a round of
-    blocks 1 to 6, whose node redemptions are each in the ticket's last
-    valid round, so an estimate made after the round ended is refused, as
-    the Broker refuses an expired ticket. While the round is still open,
-    each one out of gas is sent again once: one settles, one is mined and
-    reverts, and one whose estimate is refused is not counted as sent. A
-    coded refusal and a success are left alone."""
-    import live
-    lc = live.c
-    node, redeemer, broker = "0x" + "aa" * 20, "0x" + "bb" * 20, "0x" + "cc" * 20
-    selector = "0x12345678"
-    # Each redemption: the block it is mined in, how it came out, and what
-    # the estimate and the resend do.
-    txs = {"0xa1": (3, "out_of_gas", "settles"), "0xb2": (4, "out_of_gas", "refused"),
-           "0xc3": (5, "out_of_gas", "reverts"), "0xd4": (4, "refused", None), "0xe5": (2, "succeeded", None)}
-    chain = {"head": 0, "sent": []}
-
-    def round_of(block: int) -> int:
-        return 7 if block <= 6 else 8
-
-    def current_round(block="latest"):
-        chain["head"] += 1  # a block is mined each time the round is looked at
-        return round_of(chain["head"])
-
-    def rpc_batch(calls):
-        return [{"result": {"transactions": [{"hash": h, "from": node, "to": broker, "input": selector + h[2:]}
-                                             for h, (at, _, _) in txs.items() if at == int(params[0], 16)]}}
-                for _, params in calls]
-
-    def rpc(method, params):
-        assert method == "eth_estimateGas", method
-        what = txs["0x" + params[0]["data"][10:]][2]
-        if what == "refused" or round_of(chain["head"]) > 7:
-            raise lc.Failed("eth_estimateGas: execution reverted: TICKET_EXPIRED")
-        return hex(200_000)
-
-    def send(key, to, data, gas=None):
-        h = "0x" + data[10:]
-        if round_of(chain["head"]) > 7:
-            raise lc.Failed("expired")
-        chain["sent"].append(h)
-        return {"transactionHash": "0xfeed" + h[2:], "status": "0x1" if txs[h][2] == "settles" else "0x0"}
-
-    saved = {k: getattr(lc, k) for k in ("current_round", "rpc_batch", "rpc", "send", "block_number", "receipt", "sel")}
-    saved_trace, saved_sleep = live.reverted_with, live.time.sleep
-    lc.current_round, lc.rpc_batch, lc.rpc, lc.send = current_round, rpc_batch, rpc, send
-    lc.block_number = lambda: chain["head"]
-    lc.receipt = lambda h: {"status": "0x1" if txs[h][1] == "succeeded" else "0x0"}
-    lc.sel = lambda signature: selector
-    live.reverted_with = lambda h: (txs[h][1], None, f"{h} reverted")
-    live.time.sleep = lambda seconds: None
-    saved_addr = (dict(lc.ADDR), dict(lc.KEY), dict(lc.C))
-    lc.ADDR.update({o.name: "0x%040x" % i for i, o in enumerate(s.orchestrators, 1)})
-    lc.ADDR.update({s.orchestrators[0].name: node, "Redeemer": redeemer})
-    lc.KEY["Redeemer"] = "0x01"
-    lc.C["Broker"] = broker
-    w = live.LiveWorld.__new__(live.LiveWorld)
-    w.s = s
-    w.say, w.scanned, w.redeemed_again, w.redeem_settled, w.not_redeemed = (lambda line: None), 0, [], 0, []
-    try:
-        w.wait_round_end(7)
-        w.redeem_again()  # a later search of the same blocks sends nothing again
-    finally:
-        for k, v in saved.items():
-            setattr(lc, k, v)
-        live.reverted_with, live.time.sleep = saved_trace, saved_sleep
-        for kept, was in zip((lc.ADDR, lc.KEY, lc.C), saved_addr):
-            kept.clear()
-            kept.update(was)
-    expect("the redemptions out of gas sent again, each once, while the round was open", chain["sent"], ["0xa1", "0xc3"])
-    expect("sent again, and of them settled", (len(w.redeemed_again), w.redeem_settled), (2, 1))
-    expect("the resends: one settled, one mined and reverted",
-           [line.rsplit(", ", 1)[-1] for line in w.redeemed_again], ["settled", "reverted"])
-    expect("the one whose estimate was refused is not counted as sent",
-           [line.split("'s redemption ")[1].split()[0] for line in w.not_redeemed], ["0xb2"])
-
-
-
 def check_round_bounds(s: scenario.Scenario) -> None:
     """The live world keeps each logical round's work in its chain round,
     against a stand-in clock: a node's entry that the round ends during, a
@@ -1938,7 +1858,6 @@ def check_round_bounds(s: scenario.Scenario) -> None:
         w.stake_act = lambda act: {"outcome": "succeeded", "code": None, "results": {}}
         w.offer_act = lambda act: {"outcome": "succeeded", "code": None, "results": {}}
         w.start_orchestrator = lambda *a: None
-        w.redeem_again = lambda: None
         w.loop = loop
 
         async def job(act, fail=False):
@@ -2225,7 +2144,6 @@ def check_reads_at_scale(_: scenario.Scenario) -> None:
         w.s, w.say, w.chain_round, w.round_start, w.down, w.validating = s, (lambda line: None), 7, 0, {}, False
         w.explorer_reads, w.market_read, w.node_jobs = [], None, {}
         w.tally = world.Tally([o.name for o in s.orchestrators])
-        w.redeem_again = lambda: chain["steps"].append(("scan", at()))
         w.keeper_back = lambda: chain["steps"].append(("keeper", at()))
         w.settled = lambda r: ({}, {}, {})
         w.stakes = lambda r: {}
@@ -2251,9 +2169,8 @@ def check_reads_at_scale(_: scenario.Scenario) -> None:
         except lc.Failed as failed:
             FAILURES.append(f"a stalled explorer stopped the run at a round's end: {failed}")
         after = chain["steps"][chain["steps"].index(("work", 8)) + 1:]
-        expect("with the explorer stalled, round 8's end: the searches for redemptions to send again and the keeper's"
-               " looks begin while it is open, and one search follows its end",
-               (after[:2], after[-1]), ([("scan", 8), ("keeper", 8)], ("scan", 9)))
+        expect("with the explorer stalled, round 8's end: the keeper's looks begin while it is open",
+               after[:1], [("keeper", 8)])
         expect("with the explorer stalled, nothing of it is given while the rounds go on", w.explored(), [])
         chain["explorer_looks"] = -(10 ** 7)  # it shows them now
         live.get_json = lambda url: page
@@ -3407,7 +3324,7 @@ def check_down_validator(_: scenario.Scenario) -> None:
 def live_shaped(folder: Path, into: Path, back: int | None = None) -> Path:
     """A fast record made to look as a live one would: its atlas fault with
     stop and start blocks and a cohort (one ticket settled while down, two
-    late, one of them sent again by the run's own account). With `back`, the
+    late). With `back`, the
     fault's back round, in the file and the record, is that one."""
     out = into / f"live-{len(list(into.iterdir()))}"
     shutil.copytree(folder, out)
@@ -3416,7 +3333,7 @@ def live_shaped(folder: Path, into: Path, back: int | None = None) -> Path:
     f = run["faults"][0]
     cands = [{"app": a, "sig": s_, "face_micro_usdc": 250000, "created_chain_round": f["stopped_chain_round"] - 1}
              for a, s_ in (("studio", "0a"), ("clipper", "0b"), ("studio", "0c"))]
-    settled = {"0a": {"block": 305, "by": "node"}, "0b": {"block": 370, "by": "node"}, "0c": {"block": 371, "by": "run"}}
+    settled = {"0a": {"block": 305, "by": "node"}, "0b": {"block": 370, "by": "node"}, "0c": {"block": 371, "by": "node"}}
     f.update(stopped_block=300, started_block=360)
     f["dropped"], f["cohort"] = record.cohort(cands, settled, 300, 360, f["started_chain_round"])
     f["candidates"], f["by_state"] = len(cands), record.by_state(f["cohort"])
@@ -3440,8 +3357,7 @@ def check_fault_compare(_: scenario.Scenario) -> None:
     """compare on a live-shaped record against the fast run of the fault
     example: the cohort's rows printed with their difference, exit 0; with
     the fault's back round changed, the exact projections differ, exit 2.
-    The report page gives the cohort by state and does not credit the
-    restarted node with a ticket the run sent again."""
+    The report page gives the cohort by state."""
     folder = cli_fast(FORMATS / "market-calendar-faults.toml")
     if folder is None:
         return
@@ -3451,7 +3367,6 @@ def check_fault_compare(_: scenario.Scenario) -> None:
         expect("compare of a live-shaped record and the fast run exits", (out.returncode, out.stderr), (0, ""))
         for row in ("| atlas down, rounds 5 to 6 | settled_late, tickets | 2 | 0 | 2 |",
                     "| atlas down, rounds 5 to 6 | settled_down, micro-USDC | 250,000 | 0 | 250,000 |",
-                    "| atlas down, rounds 5 to 6 | sent again by the run | 1 | 0 | 1 |",
                     "| atlas down, rounds 5 to 6 | stopped at block | 300 | — | — |"):
             expect(f"compare prints {row}", row in out.stdout, True)
         changed = live_shaped(folder, Path(tmp), back=6)
@@ -3465,8 +3380,7 @@ def check_fault_compare(_: scenario.Scenario) -> None:
                      " block 360.",
                      "the 10 job(s) of its capabilities in those rounds went elsewhere: 10 to borealis (3.00 USDC booked)",
                      "held 3 unredeemed ticket(s): 1 settled while down (0.25 USDC), 2 settled late (0.50 USDC),"
-                     " 0 lost (0.00 USDC), 0 unresolved (0.00 USDC).",
-                     "1 of the settled ones were sent again by the run's own account"):
+                     " 0 lost (0.00 USDC), 0 unresolved (0.00 USDC)."):
             expect(f"the page says: {said[:60]}...", html.unescape(said) in html.unescape(text), True)
         expect("the share chart shades atlas's down rounds", page.count("<title>atlas down</title>") >= 3, True)
 
@@ -3584,7 +3498,6 @@ def check_fault_live(s0: scenario.Scenario) -> None:
     w.s, w.first, w.say = s, 1, (lambda line: None)
     try:
         lc.settlements, lc.name = (lambda: []), (lambda a: a)
-        lc.ADDR["Redeemer"] = "0x" + "bb" * 20
         w.down = {0: {"stopped_chain_round": 6, "stopped_block": 300, "started_block": 350, "started_chain_round": 7,
                       "candidates": held},
                   1: {"stopped_chain_round": 2, "stopped_block": 100, "started_block": 150, "started_chain_round": 4,
@@ -3696,7 +3609,6 @@ def main() -> int:
                        ("the manifest's stand-ins a live run lists", check_manifest_stand_ins), ("a reward delay announced", check_delay_announced), ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims),
                        ("votes.jsonl recomputes", check_votes),
                        ("the fast way asks the validators case at most twice a round", check_validator_calls), ("what came of a mined act", check_mined),
-                       ("a node's redemption out of gas is sent again", check_redeem_again),
                        ("each live round's work in its chain round", check_round_bounds),
                        ("a step's publications and clears have one deadline", check_address_deadline),
                        ("what a live round reads, at a hundred apps", check_reads_at_scale),

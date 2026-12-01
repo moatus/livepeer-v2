@@ -202,8 +202,8 @@ def cohort(candidates: list[dict], settled: dict[str, dict], stopped_block: int,
     unredeemed tickets at the stop, each {app, sig, face_micro_usdc,
     created_chain_round}), those with no FeeSettled at or before the stop
     block, each with its end. `settled` is every FeeSettled of the node by
-    ticket signature, {block, by}, `by` "node" or "run" (the run's own
-    account sent it again). A FeeSettled after the stop block and at or
+    ticket signature, {block, by}, `by` "node" (the format's "run", a
+    redemption the run's own account sent again, no run sends now). A FeeSettled after the stop block and at or
     before the block the node was started at is `settled_down`; after it,
     `settled_late`; with none, a ticket whose creation round + 2 is before
     the restart's chain round is `lost` (R-22), else `unresolved`. The

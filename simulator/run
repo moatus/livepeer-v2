@@ -283,8 +283,6 @@ def live(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
         run["explorer"].update(world.finish())
         named = {n: run["explorer"]["names"].get(n) for n in run["accounts"]}
         say("  the explorer names " + ", ".join(f"{n} as {v!r}" for n, v in named.items()))
-        say(f"  node redemptions sent again after running out of gas: {len(world.redeemed_again)},"
-            f" {world.redeem_settled} of them settled; not sent again: {len(world.not_redeemed)}")
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
         # The fee cut as the chain applied it: each node's node amounts over the
         # run against the record's kept, the calculator's ticket by ticket.

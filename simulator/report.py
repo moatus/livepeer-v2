@@ -638,8 +638,7 @@ def faults(s, run: dict, acts: list[dict], rounds: list[dict], per: list[dict]) 
                  rounds_before=len(before), fees_during=sum(r["nodes"][f.node]["fees"] for r in per if r["round"] in down),
                  went=dict(sorted(went.items())), own_price_micro_usdc=own,
                  capped_wei=str(sum(int(r["capped_wei"]) for r in per if r["round"] in down)),
-                 candidates=got["candidates"], dropped=len(got["dropped"]), cohort=cohort,
-                 resent=sum(1 for c in got["cohort"] if c["settled_by"] == "run"))
+                 candidates=got["candidates"], dropped=len(got["dropped"]), cohort=cohort)
         out.append(x)
     return out
 
@@ -677,9 +676,7 @@ def fault_said(x: dict, fast: bool) -> str:
                  f" ({usdc(c[k]['micro_usdc'])} USDC)" for k in record.STATES]
         said.append(f"When it stopped its database held {x['candidates']} unredeemed ticket(s)"
                     + (f", {x['dropped']} of them already settled and left out" if x["dropped"] else "")
-                    + f": {', '.join(parts)}."
-                    + (f" {x['resent']} of the settled ones were sent again by the run's own account after the node's"
-                       " redemption ran out of gas, so they are not the restarted node's." if x["resent"] else ""))
+                    + f": {', '.join(parts)}.")
     return " ".join(said)
 
 

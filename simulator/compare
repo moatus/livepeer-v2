@@ -139,8 +139,6 @@ def fault_lines(run1: dict, run2: dict) -> list[str]:
                 n = [sum(1 for x in f["cohort"] if x["state"] == state) for f in (f1, f2)]
                 v = [sum(f["by_state"].get(state, {}).values()) for f in (f1, f2)]
                 cells += [(f"{state}, tickets", *n), (f"{state}, micro-USDC", *v)]
-            cells.append(("sent again by the run", *(sum(1 for x in f["cohort"] if x["settled_by"] == "run")
-                                                     for f in (f1, f2))))
         for label, x, y in cells:
             diff = f"{x - y:,}" if isinstance(x, int) and isinstance(y, int) else "—"
             out.append(f"| {name} | {label} | {'—' if x is None else f'{x:,}'} | {'—' if y is None else f'{y:,}'} | {diff} |")
