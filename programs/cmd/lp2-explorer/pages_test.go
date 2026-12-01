@@ -79,6 +79,29 @@ func outside(v string) bool {
 	return !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") || strings.HasPrefix(v, "/\\")
 }
 
+// pageFaults is what a page carries that no page may: a script, a style
+// block, a frame or an embedded object, an event handler, a reference
+// outside the explorer; or that it does not load the stylesheet.
+func pageFaults(page string) []string {
+	var out []string
+	low := strings.ToLower(page)
+	for _, bad := range []string{"<script", "javascript:", "<iframe", "<object", "<embed", "<style"} {
+		if strings.Contains(low, bad) {
+			out = append(out, "carries "+bad)
+		}
+	}
+	if regexp.MustCompile(`(?i)<[^>]*\son[a-z]+\s*=`).MatchString(page) {
+		out = append(out, "carries an event handler")
+	}
+	for _, r := range references(page) {
+		out = append(out, "refers outside the explorer: "+r)
+	}
+	if !strings.Contains(page, `<link rel="stylesheet" href="/style.css">`) {
+		out = append(out, "does not load the stylesheet")
+	}
+	return out
+}
+
 // Every page is served with no script and nothing from outside the
 // explorer, its stylesheet and templates from the binary: the explorer
 // runs from a folder that holds none of them.
@@ -100,23 +123,12 @@ func TestEveryPageIsServedFromTheBinaryAlone(t *testing.T) {
 			for _, path := range htmlPaths {
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
-				page, low := w.Body.String(), strings.ToLower(w.Body.String())
+				page := w.Body.String()
 				if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
 					t.Errorf("%s (node %v, read %v): %d %s", path, mine, read, w.Code, page)
 				}
-				for _, bad := range []string{"<script", "javascript:", "<iframe", "<object", "<embed", "<style"} {
-					if strings.Contains(low, bad) {
-						t.Errorf("%s (node %v, read %v) carries %s", path, mine, read, bad)
-					}
-				}
-				if regexp.MustCompile(`(?i)<[^>]*\son[a-z]+\s*=`).MatchString(page) {
-					t.Errorf("%s (node %v, read %v) carries an event handler", path, mine, read)
-				}
-				for _, r := range references(page) {
-					t.Errorf("%s (node %v, read %v) refers outside the explorer: %s", path, mine, read, r)
-				}
-				if !strings.Contains(page, `<link rel="stylesheet" href="/style.css">`) {
-					t.Errorf("%s (node %v, read %v) does not load the stylesheet", path, mine, read)
+				for _, fault := range pageFaults(page) {
+					t.Errorf("%s (node %v, read %v) %s", path, mine, read, fault)
 				}
 			}
 		}

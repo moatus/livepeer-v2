@@ -1,0 +1,16 @@
+{{define "content"}}<div class="title"><h1>Simulations</h1><p class="sub">The scenarios in {{.Folder}}, and any of yours, each as the simulator reads it. Open one to preview it: a run with no chain, in seconds, kept with every other run.</p></div>
+{{if .Failed}}<div class="card alarm" role="alert">{{.Failed}}</div>
+{{end}}<section><div class="card"><table>
+<tr><th>Scenario</th><th>What it shows</th><th class="n">Apps</th><th class="n">Nodes</th><th class="n">Delegators</th><th class="n">Rounds</th></tr>
+{{range .Scenarios}}<tr class="link"><td><a href="/scenarios/{{pathEscape .Key}}">{{.Key}}</a>{{if .Yours}}<span class="badge">yours</span>{{end}}</td>{{if .Refused}}<td class="wrap" colspan="5"><span class="warn">Refused, {{.Refused.Code}}:</span> {{.Refused.Name}}: {{.Refused.Detail}}</td>{{else}}<td class="wrap">{{str .Says}}</td><td class="n">{{count .Apps}}</td><td class="n">{{count .Orchestrators}}</td><td class="n">{{count .Delegators}}</td><td class="n">{{count .Rounds}}</td>{{end}}</tr>
+{{else}}<tr><td colspan="6" class="empty">No scenario</td></tr>
+{{end}}</table></div></section>
+{{if .Running}}<section><div class="head"><h2>Running</h2></div><div class="card"><table>
+{{range .Running}}<tr><td>{{if .ID}}<a href="/runs/{{pathEscape .ID}}">{{.ID}}</a>{{else}}{{.Scenario}}, starting{{end}}</td></tr>
+{{end}}</table></div></section>
+{{end}}<section><div class="head"><h2>Newest runs</h2><p><a href="/runs">Every run kept</a></p></div><div class="card"><table>
+<tr><th>Run</th><th>Scenario</th><th>Way</th><th>Started</th><th>Outcome</th></tr>
+{{range .Newest}}<tr class="link"><td><a href="/runs/{{pathEscape .ID}}">{{.ID}}</a></td><td>{{str .Scenario}}</td><td>{{str .Way}}</td><td>{{str .Started}}</td><td>{{template "state" .}}</td></tr>
+{{else}}<tr><td colspan="5" class="empty">No run yet</td></tr>
+{{end}}</table></div></section>
+{{end}}

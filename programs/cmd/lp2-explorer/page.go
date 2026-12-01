@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"math"
 	"math/big"
 	"net/http"
@@ -106,6 +107,13 @@ var funcs = template.FuncMap{
 	"deref":        func(n *[]RoundNode) []RoundNode { return *n },
 	"claimWindow":  func() int { return claimWindow + 1 },
 	"gridRows":     func() int { return gridRows },
+	"pathEscape":   url.PathEscape,
+	"count": func(n *int) string {
+		if n == nil {
+			return ""
+		}
+		return fmt.Sprint(*n)
+	},
 }
 
 // ring is the round clock: a circle whose arc is how far through the
@@ -288,11 +296,20 @@ func mintedChart(rows []MintedRound) template.HTML {
 	return template.HTML(b.String())
 }
 
-// The pages, each its content in the frame every page shares.
+// The pages, each its content in the frame every page shares. A page's
+// file may keep a place, {{block "<place>" .}}{{end}}, that renders
+// nothing until a part fills it: a file assets/<page>-<part>.html that
+// defines it, read with its page.
 var pages = func() map[string]*template.Template {
 	m := map[string]*template.Template{}
-	for _, name := range []string{"network", "orchestrators", "node", "apps", "app", "round", "rounds", "missing"} {
-		m[name] = template.Must(template.New(name).Funcs(funcs).ParseFS(assets, "assets/frame.html", "assets/"+name+".html"))
+	for _, name := range []string{"network", "orchestrators", "node", "apps", "app", "round", "rounds", "missing",
+		"simulations", "scenario", "runs", "run", "nonetwork"} {
+		parts, err := fs.Glob(assets, "assets/"+name+"-*.html")
+		if err != nil {
+			panic(err)
+		}
+		files := append([]string{"assets/frame.html", "assets/" + name + ".html"}, parts...)
+		m[name] = template.Must(template.New(name).Funcs(funcs).ParseFS(assets, files...))
 	}
 	return m
 }()
@@ -305,16 +322,20 @@ type crumb struct{ Label, Href string }
 // figure is read at, the scenario, and, while the provider fails, the
 // banner. Its methods write figures, a figure not read as Missing.
 type frame struct {
-	Title   string
-	Nav     string // the navigation entry the page is under
-	Crumbs  []crumb
-	JSON    string // the page's JSON
-	Head    Head
-	Net     *NetworkDoc     // the snapshot's, for the round clock; nil before the first
-	Mine    *common.Address // the node / opens on
-	Missing string
-	Now     time.Time
-	names   *labelSet // the labels the page is served with
+	Title     string
+	Nav       string // the navigation entry the page is under
+	Crumbs    []crumb
+	JSON      string // the page's JSON
+	Still     bool   // the browser does not load the page again
+	Reload    int    // every how many seconds it does, when not every refreshSeconds
+	App       bool   // a page of the app (app.go): the sidebar has Simulations and Runs
+	NoNetwork bool   // no network is running: the sidebar's foot says so, and nothing says it was read
+	Head      Head
+	Net       *NetworkDoc     // the snapshot's, for the round clock; nil before the first
+	Mine      *common.Address // the node / opens on
+	Missing   string
+	Now       time.Time
+	names     *labelSet // the labels the page is served with
 }
 
 func (f frame) figure(n *Int, decimals int, unit string) string {

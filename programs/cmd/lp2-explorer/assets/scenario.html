@@ -1,0 +1,16 @@
+{{define "content"}}<div class="title"><h1>{{.Scenario.Key}}</h1><p class="sub">{{.Scenario.File}}{{if .Scenario.Yours}}, yours{{end}}{{with .Scenario.Name}}; its runs are named {{.}}{{end}}</p></div>
+{{if .Failed}}<div class="card alarm" role="alert">{{.Failed}}</div>
+{{end}}{{if .Line}}<div class="card alarm" role="alert"><strong>The run did not start:</strong> {{.Line}}</div>
+{{end}}{{with .Scenario.Refused}}<div class="card alarm" role="alert"><strong>The simulator refuses this file, {{.Code}}:</strong> {{.Name}}: {{.Detail}}</div>
+{{end}}{{with .Scenario.Says}}<p class="says">{{.}}</p>
+{{end}}{{if not .Scenario.Refused}}{{if .Scenario.Apps}}<section><div class="kpis">
+<div><span class="k">Apps</span><span class="v">{{count .Scenario.Apps}}</span></div>
+<div><span class="k">Nodes</span><span class="v">{{count .Scenario.Orchestrators}}</span></div>
+<div><span class="k">Delegators</span><span class="v">{{count .Scenario.Delegators}}</span></div>
+<div><span class="k">Rounds</span><span class="v">{{count .Scenario.Rounds}}</span></div>
+</div></section>
+{{end}}<section class="actions"><form method="post" action="/runs"><input type="hidden" name="scenario" value="{{.Scenario.Key}}"><input type="hidden" name="way" value="fast"><button type="submit">Preview</button></form>
+{{/* Beside Preview: a live run's Deploy, and about how long it takes. */}}{{block "deploy" .}}{{end}}
+<p class="small dim">Preview runs the scenario with no chain, as a loop over the independent calculator, in seconds. Each preview is kept as a run.</p></section>
+{{end}}{{/* Below: the scenario as a form, and its file's text. */}}{{block "form" .}}{{end}}
+{{end}}

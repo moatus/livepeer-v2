@@ -8,6 +8,12 @@
 //	  --claims-address ADDR --usdc-address ADDR --first-block N \
 //	  --index-dir DIR [--node ADDR] [--lpt-address ADDR] [--labels FILE] \
 //	  [--log-page-blocks 5000] [--requests-per-second 5] [--listen 127.0.0.1:8080]
+//	lp2-explorer --simulator DIR [--listen 127.0.0.1:8080]
+//
+// Given a chain, it starts nothing: it only reads. Given --simulator, the
+// simulator's folder and no chain, it is the app (app.go): it lists the
+// folder's scenarios, previews one as a run of the simulator, and keeps
+// every run's page.
 //
 // It keeps an index of the deployment's events in DIR (programs/index),
 // so a restart reads only the blocks after its last checkpoint. One loop,
@@ -109,6 +115,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -136,7 +143,17 @@ func main() {
 	pageBlocks := flag.Uint64("log-page-blocks", 5000, "the most blocks one eth_getLogs asks for")
 	perSecond := flag.Int("requests-per-second", 5, "the most request elements sent to the provider in one second")
 	listen := flag.String("listen", "127.0.0.1:8080", "the address to serve on")
+	simulator := flag.String("simulator", "", "the simulator's folder: start the app, with no chain")
 	flag.Parse()
+	if *simulator != "" {
+		given := map[string]bool{}
+		flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
+		a, err := openApp(*simulator, *listen, given)
+		if err != nil {
+			fail(err)
+		}
+		fail(serve(*listen, a.handler()))
+	}
 	if *checkLabels != "" {
 		raw, err := os.ReadFile(*checkLabels)
 		if err == nil {
@@ -206,9 +223,19 @@ func main() {
 		log.Printf("index in %s: reading from block %d", *indexDir, firstBlock)
 	}
 	go e.run(context.Background())
-	log.Printf("serving on http://%s/", *listen)
-	srv := &http.Server{Addr: *listen, Handler: handler(e), ReadHeaderTimeout: 10 * time.Second}
-	fail(srv.ListenAndServe())
+	fail(serve(*listen, handler(e)))
+}
+
+// serve serves h on listen, saying first the address it serves on: the
+// port the system chose when listen names port 0.
+func serve(listen string, h http.Handler) error {
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	log.Printf("serving on http://%s/", ln.Addr())
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	return srv.Serve(ln)
 }
 
 // failure is how a failure to reach the chain at start is told: the step,

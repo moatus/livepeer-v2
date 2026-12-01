@@ -116,6 +116,18 @@ simulator/run simulator/stake-follows-fees.toml --fast   # no chain: a loop over
 simulator/run simulator/stake-follows-fees.toml          # a fresh local testnet, in minutes
 ```
 
+Or open them in a browser:
+
+```sh
+simulator/explorer        # http://127.0.0.1:8080/; --listen 127.0.0.1:<port> for another
+```
+
+It builds `lp2-explorer` and starts it on the simulator's folder with no
+chain: it lists the scenarios, Preview runs one `--fast` and shows its
+report in the explorer's frame, and Runs lists every run kept, from there
+or the command line. It needs Go besides what `--fast` needs, and serves
+this machine only.
+
 `simulator/whole-cast.toml` is the whole cast in one file: apps on every
 route, operators that act, holders of each strategy, validators, an actor
 paying itself fees, a trader and the buyback, a parameter change and a node

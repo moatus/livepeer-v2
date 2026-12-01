@@ -1,0 +1,8 @@
+{{define "content"}}<div class="title"><h1>{{.Run.ID}}</h1><p class="sub">{{with .Run.Scenario}}Scenario {{.}}{{end}}{{with .Run.Way}}, {{.}} run{{end}}{{with .Run.Started}}, started {{.}}{{end}}</p></div>
+<section><div class="card pad outcome-line"><div>{{template "state" .Run}}{{with .Run.Outcome}}{{if .Round}} at round {{.Round}}{{end}}{{end}}</div>{{with .Run.Outcome}}{{if and .Detail (ne $.Run.State "running")}}<p>{{.Detail}}</p>{{end}}{{end}}
+{{/* Beside the outcome: stopping a run that goes on. */}}{{block "stop" .}}{{end}}</div></section>
+{{if .Console}}<section><div class="head"><h2>Console</h2><p>The run's last lines; this page loads again until it ends.</p></div><div class="card"><pre class="console">{{range .Console}}{{.}}
+{{end}}</pre></div></section>
+{{end}}{{if .Report}}<section><div class="report">{{.Report}}</div><p class="small dim"><a href="/runs/{{pathEscape .Run.ID}}/report.html">The report file alone</a></p></section>
+{{else if ne .Run.State "running"}}<section><div class="card"><p class="empty">This run left no report.</p></div></section>
+{{end}}{{end}}
