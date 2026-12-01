@@ -389,9 +389,7 @@ func explorerIn(t *testing.T, dir string, c index.Caller, cfg config) *explorer 
 
 func get(t *testing.T, h http.Handler, path string) string {
 	t.Helper()
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
-	return w.Body.String()
+	return serveOne(h, httptest.NewRequest("GET", path, nil)).Body.String()
 }
 
 func getJSON(t *testing.T, h http.Handler, path string) map[string]any {

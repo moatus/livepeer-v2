@@ -340,6 +340,9 @@ func TestARunThatEndsLeavesItsLastRead(t *testing.T) {
 	if !strings.Contains(page, "atlas") || a.runRow("scripted-1").Outcome.Code != "RECONCILED" {
 		t.Errorf("after a run that ended: %s", page)
 	}
+	if files := ownFiles(t, a); len(files) != 0 {
+		t.Errorf("the ended live run left %v in the app's own folder", files)
+	}
 
 	// The second run's chain never answers; it ends with nothing read.
 	setDown(one, true)

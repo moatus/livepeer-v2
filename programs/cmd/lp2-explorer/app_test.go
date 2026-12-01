@@ -66,7 +66,12 @@ func counted(t *testing.T) *atomic.Int64 {
 	return &n
 }
 
+// serveOne is h's answer to r. A request whose Host is httptest's
+// example.com is sent to the app's own loopback address instead.
 func serveOne(h http.Handler, r *http.Request) *httptest.ResponseRecorder {
+	if r.Host == "example.com" {
+		r.Host = "127.0.0.1:8080"
+	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
@@ -78,6 +83,23 @@ func preview(scenario string) *http.Request {
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Host = "127.0.0.1:8080"
 	return r
+}
+
+// ownFiles is what the app keeps in DATA/explorer besides the index of a
+// live run's chain: each run's status and console files.
+func ownFiles(t *testing.T, a *app) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(a.data, "explorer"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if e.Name() != "index" {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }
 
 // The examples of describe's output and of run --status's file, which
@@ -207,6 +229,9 @@ func TestAPreviewLandsOnItsRunsPage(t *testing.T) {
 	if len(doc.Runs) != 1 || doc.Runs[0].ID != id || doc.Runs[0].State != stateEnded || doc.Runs[0].Outcome.Code != "RECONCILED" {
 		t.Errorf("/runs.json: %+v", doc)
 	}
+	if files := ownFiles(t, a); len(files) != 0 {
+		t.Errorf("the ended preview left %v in the app's own folder", files)
+	}
 }
 
 // The app, not the request that started a run, learns the run's folder: a
@@ -222,6 +247,7 @@ until [ -e "$here/announce" ]; do sleep 0.02; done
 mkdir -p "$here/../.cache/simulator/runs/scripted-1"
 printf '{"name":"scripted","way":"fast","started_utc":"2026-12-01T00:00:00Z","outcome":{"code":"INCOMPLETE","round":null,"detail":"the run has not ended"}}' > "$here/../.cache/simulator/runs/scripted-1/run.json"
 printf '{"run":"scripted-1","network":null}' > "$4"
+echo "playing round 1"
 until [ -e "$here/end" ]; do sleep 0.02; done
 `
 	os.WriteFile(filepath.Join(dir, "run"), []byte(script), 0o755)
@@ -236,10 +262,20 @@ until [ -e "$here/end" ]; do sleep 0.02; done
 	<-answered
 	os.WriteFile(filepath.Join(dir, "announce"), nil, 0o644)
 	waitFor(t, "the run shows as running", func() bool { return a.runRow("scripted-1").State == stateRunning })
+	waitFor(t, "the running run's page shows its console", func() bool {
+		return strings.Contains(serveOne(h, httptest.NewRequest("GET", "/runs/scripted-1", nil)).Body.String(), "playing round 1")
+	})
 	os.WriteFile(filepath.Join(dir, "end"), nil, 0o644)
 	waitFor(t, "the run ends", func() bool { return len(a.running()) == 0 })
 	if got := a.runRow("scripted-1").State; got != stateUnended {
 		t.Errorf("the ended run shows as %q", got)
+	}
+	// Its status and console files went with it; its page and the list are as before.
+	if files := ownFiles(t, a); len(files) != 0 {
+		t.Errorf("the ended run left %v in the app's own folder", files)
+	}
+	if w := serveOne(h, httptest.NewRequest("GET", "/runs", nil)); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "scripted-1") {
+		t.Errorf("the runs list after the run ended: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -261,6 +297,9 @@ func TestARefusedScenarioLeavesNoRun(t *testing.T) {
 	}
 	if ids := a.runIDs(); len(ids) != 0 {
 		t.Errorf("a refused file left runs %v", ids)
+	}
+	if files := ownFiles(t, a); len(files) != 0 {
+		t.Errorf("a refused file left %v in the app's own folder", files)
 	}
 }
 
@@ -332,6 +371,21 @@ func TestTheAppRefusesAPostFromAnotherSite(t *testing.T) {
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	if w := serveOne(h, r); w.Code != http.StatusSeeOther || runs.Load() != 1 {
 		t.Errorf("a POST from the app's own page: %d, %d run(s)", w.Code, runs.Load())
+	}
+}
+
+// The app answers a page only to a loopback Host, so no page is read
+// through a name re-pointed at this machine; 127.0.0.1, ::1 and localhost
+// keep working, with a port, as through a tunnel.
+func TestTheAppAnswersOnlyALoopbackHost(t *testing.T) {
+	h := newApp(simulatorCopy(t)).handler()
+	for host, want := range map[string]int{"evil.example": http.StatusForbidden, "evil.example:8080": http.StatusForbidden,
+		"127.0.0.1:8080": http.StatusOK, "[::1]:8080": http.StatusOK, "localhost:8080": http.StatusOK} {
+		r := httptest.NewRequest("GET", "/runs.json", nil)
+		r.Host = host
+		if w := serveOne(h, r); w.Code != want || (want == http.StatusForbidden && strings.Contains(w.Body.String(), "runs")) {
+			t.Errorf("GET /runs.json to Host %s: %d %s", host, w.Code, w.Body.String())
+		}
 	}
 }
 

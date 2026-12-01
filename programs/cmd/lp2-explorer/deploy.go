@@ -412,11 +412,8 @@ func (a *app) deployed(w http.ResponseWriter, r *http.Request, s scenarioFile) b
 		http.Redirect(w, r, "/runs/"+url.PathEscape(id), http.StatusSeeOther)
 		return true
 	case !held:
-		line := ""
-		if last := tail(c.console, 1); len(last) > 0 {
-			line = strings.TrimSpace(last[0])
-		}
-		a.writeScenario(w, http.StatusOK, s, line)
+		<-c.done
+		a.writeScenario(w, http.StatusOK, s, c.last)
 		return true
 	}
 	return false

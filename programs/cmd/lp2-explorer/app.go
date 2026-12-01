@@ -3,8 +3,8 @@ package main
 // The app: the explorer started with --simulator DIR, the simulator's
 // folder, and no chain. It lists the scenarios in DIR, previews one as a
 // run of the simulator with no chain, and keeps every run's page. It reads
-// no scenario key and computes no figure: it runs DIR/describe, DIR/run and
-// DIR/compare and reads the folders they leave.
+// no scenario key and computes no figure: it runs DIR/describe, DIR/run,
+// DIR/edit and DIR/compare and reads the folders they leave.
 //
 //	/                          Simulations: the scenarios, what is running, the newest runs
 //	/scenarios/<name>          one scenario: what it says, its cast, Preview
@@ -22,15 +22,17 @@ package main
 // under a name no shipped file has; a run is a folder DATA/runs/<id>, the
 // record of simulator/run; DATA is .cache/simulator beside DIR, where
 // simulator/run keeps its runs. The app's own files (each run's status
-// file and console lines) are in DATA/explorer. Nothing a request sends
+// file and console lines, removed once the run has ended) are in
+// DATA/explorer. Nothing a request sends
 // names a program or a path: a scenario or a run is found among the
 // entries of those folders, or the answer is 404.
 //
 // The app serves this machine only: it starts on a loopback address, a
-// request that changes something (a POST) is refused 403 when its Host is
-// not a loopback address or the browser marks it as sent from another
-// site (net/http CrossOriginProtection), and every page forbids script by
-// its content security policy. It holds no key and sends no transaction.
+// request is refused 403 when its Host is not a loopback address (so no
+// page is read through a name re-pointed at this machine), a request that
+// changes something (a POST) also when the browser marks it as sent from
+// another site (net/http CrossOriginProtection), and every page forbids
+// script by its content security policy. It holds no key and sends no transaction.
 
 import (
 	"bufio"
@@ -104,10 +106,12 @@ type child struct {
 	id       string        // the run's folder, once its status file names it
 	status   string        // the status file simulator/run writes
 	console  string        // the file its console lines go to
-	done     chan struct{} // closed when its process has ended
+	exited   chan struct{} // closed when its process has ended
+	done     chan struct{} // closed when its process has ended and its two files are removed
 	watched  chan struct{} // closed once its status file names its folder, or it ended with none
 	proc     *os.Process   // its process, which Stop sends one SIGTERM
 	stopped  bool          // it was sent its SIGTERM
+	last     string        // its last console line, kept once its files are removed
 }
 
 // openApp is the app on folder dir, serving on listen, or why it cannot
@@ -185,21 +189,18 @@ func (a *app) handler() http.Handler {
 var chainPages = []string{"/network", "/rounds", "/rounds/{file}", "/orchestrators", "/orchestrators/{file}", "/apps", "/apps/{file}",
 	"/network.json", "/rounds.json", "/orchestrators.json", "/apps.json"}
 
-// guarded is h with the app's policy on every answer, and a request that
-// changes something refused 403 unless it is to a loopback Host and not
-// marked by the browser as sent from another site. A request with no
-// such mark, as a program on the machine sends, is let through.
+// guarded is h with the app's policy on every answer, every request
+// refused 403 unless it is to a loopback Host, and a request that changes
+// something also when the browser marks it as sent from another site. A
+// request with no such mark, as a program on the machine sends, is let
+// through.
 func guarded(h http.Handler) http.Handler {
 	inner := http.NewCrossOriginProtection().Handler(h)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", policy)
-		switch r.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
-		default:
-			if !loopbackHost(r.Host) {
-				http.Error(w, "refused: the app takes a request that changes something only on a loopback address", http.StatusForbidden)
-				return
-			}
+		if !loopbackHost(r.Host) {
+			http.Error(w, "refused: the app answers only a request to a loopback address", http.StatusForbidden)
+			return
 		}
 		inner.ServeHTTP(w, r)
 	})
@@ -444,7 +445,7 @@ func (c child) Scenario() string { return c.scenario }
 
 // startRun starts `run <file> <way...> --status <file>` for s, its
 // console lines into a file of the app's own. The child is held until it
-// ends.
+// ends; then its last console line is kept and both files are removed.
 func (a *app) startRun(s scenarioFile, way ...string) (*child, error) {
 	own := filepath.Join(a.data, "explorer")
 	if err := os.MkdirAll(own, 0o755); err != nil {
@@ -455,12 +456,18 @@ func (a *app) startRun(s scenarioFile, way ...string) (*child, error) {
 	base := fmt.Sprintf("%s-%d", a.now().UTC().Format("20060102T150405.000000000Z"), a.seq)
 	a.mu.Unlock()
 	c := &child{scenario: s.Key, status: filepath.Join(own, base+".status.json"), console: filepath.Join(own, base+".console"),
-		done: make(chan struct{}), watched: make(chan struct{})}
+		exited: make(chan struct{}), done: make(chan struct{}), watched: make(chan struct{})}
 	console, err := os.Create(c.console)
 	if err != nil {
 		return nil, err
 	}
 	defer console.Close()
+	started := false
+	defer func() {
+		if !started {
+			os.Remove(c.console)
+		}
+	}()
 	cmd := command(filepath.Join(a.dir, "run"), append(append([]string{s.path}, way...), "--status", c.status)...)
 	cmd.Stdout, cmd.Stderr = console, console
 	// Its own process group: a Ctrl-C at the explorer's terminal reaches
@@ -477,12 +484,22 @@ func (a *app) startRun(s scenarioFile, way ...string) (*child, error) {
 		a.mu.Unlock()
 		return nil, err
 	}
-	c.proc = cmd.Process
+	c.proc, started = cmd.Process, true
 	a.children[c] = true
 	a.mu.Unlock()
 	go func() {
 		cmd.Wait()
+		close(c.exited)
+		<-c.watched // the status file is read for the last time
+		last := ""
+		if lines := tail(c.console, 1); len(lines) > 0 {
+			last = strings.TrimSpace(lines[0])
+		}
+		// Under the lock a run's page reads the console of a child held.
 		a.mu.Lock()
+		c.last = last
+		os.Remove(c.status)
+		os.Remove(c.console)
 		delete(a.children, c)
 		a.mu.Unlock()
 		close(c.done)
@@ -501,7 +518,7 @@ func (a *app) watch(c *child) {
 	for {
 		ended := false
 		select {
-		case <-c.done:
+		case <-c.exited:
 			ended = true
 		case <-time.After(20 * time.Millisecond):
 		}
@@ -683,11 +700,8 @@ func (a *app) start(w http.ResponseWriter, r *http.Request) {
 	}
 	id := a.folderOf(c)
 	if id == "" {
-		line := ""
-		if last := tail(c.console, 1); len(last) > 0 {
-			line = strings.TrimSpace(last[0])
-		}
-		a.writeScenario(w, http.StatusUnprocessableEntity, s, line)
+		<-c.done
+		a.writeScenario(w, http.StatusUnprocessableEntity, s, c.last)
 		return
 	}
 	select {
