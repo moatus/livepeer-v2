@@ -46,6 +46,10 @@ class NotReady(Exception):
     """An upstream part could not be fetched or built: the run cannot start."""
 
 
+def printed(line: str) -> None:
+    print(line, flush=True)
+
+
 def sh(argv: list[str], cwd: Path | None = None, env: dict | None = None) -> str:
     done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, env=env)
     if done.returncode != 0:
@@ -53,15 +57,16 @@ def sh(argv: list[str], cwd: Path | None = None, env: dict | None = None) -> str
     return done.stdout.strip()
 
 
-def source(part: str) -> Path:
-    """The part's source at its pinned commit, fetched once into the cache."""
+def source(part: str, say=printed) -> Path:
+    """The part's source at its pinned commit, fetched once into the cache.
+    Here and below, `say` takes each line that begins a step."""
     url, commit = PINS[part]
     src = CACHE / "src" / f"{part}-{commit[:12]}"
     if (src / ".fetched").is_file():
         return src
     shutil.rmtree(src, ignore_errors=True)
     src.mkdir(parents=True)
-    print(f"  fetching {part} at {commit[:12]} from {url}", flush=True)
+    say(f"  fetching {part} at {commit[:12]} from {url}")
     sh(["git", "init", "-q"], cwd=src)
     sh(["git", "fetch", "-q", "--depth", "1", url, commit], cwd=src)
     sh(["git", "checkout", "-q", "FETCH_HEAD"], cwd=src)
@@ -69,15 +74,15 @@ def source(part: str) -> Path:
     return src
 
 
-def directory() -> Path:
+def directory(say=printed) -> Path:
     """The on-chain directory, built from its pinned commit: it walks the
     Registry's listing, reads each node's published address and serves what
     each node's own discovery answers, in the node's discovery format."""
     commit = PINS["onchain_discovery"][1]
     binary = CACHE / "bin" / f"livepeer-onchain-discovery-{commit[:12]}"
     if not binary.is_file():
-        src = source("onchain_discovery")
-        print("  building livepeer-onchain-discovery", flush=True)
+        src = source("onchain_discovery", say)
+        say("  building livepeer-onchain-discovery")
         env = {**{k: v for k, v in os.environ.items() if k != "GOFLAGS"}, "GOENV": "off", "GOWORK": "off"}
         sh(["go", "build", "-o", str(binary), "./cmd/livepeer-onchain-discovery"], cwd=src, env=env)
     return binary
@@ -93,29 +98,29 @@ def made() -> bool:
     return (venv() / ".installed").is_file()
 
 
-def environment() -> tuple[Path, dict]:
+def environment(say=printed) -> tuple[Path, dict]:
     """The run's Python, and the environment it runs with: a venv holding
     exactly requirements.txt, and Builder Core and the SDK on PYTHONPATH."""
     env_dir = venv()
     python = env_dir / "bin" / "python"
     if not made():
         shutil.rmtree(env_dir, ignore_errors=True)
-        print("  making the Python environment from simulator/requirements.txt: once, about 30 pinned packages"
-              " downloaded from the Python package index", flush=True)
+        say("  making the Python environment from simulator/requirements.txt: once, about 30 pinned packages"
+            " downloaded from the Python package index")
         sh(["python3", "-m", "venv", str(env_dir)])
         sh([str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check", "--require-hashes",
             "--only-binary", ":all:", "--no-deps", "-r", str(REQUIREMENTS)])
         (env_dir / ".installed").write_text(env_dir.name.removeprefix("venv-") + "\n")
-    paths = [source("builder_core") / "src", source("gateway_sdk") / "src", HERE]
+    paths = [source("builder_core", say) / "src", source("gateway_sdk", say) / "src", HERE]
     return python, {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths)), "PYTHONNOUSERSITE": "1"}
 
 
-def prepare() -> tuple[Path, dict]:
+def prepare(say=printed) -> tuple[Path, dict]:
     """Everything a live run fetches and builds; the run's Python and its environment."""
     CACHE.mkdir(parents=True, exist_ok=True)
-    python, env = environment()
-    source("runner_examples")
-    directory()
+    python, env = environment(say)
+    source("runner_examples", say)
+    directory(say)
     return python, env
 
 

@@ -72,6 +72,7 @@ import play  # noqa: E402
 import record  # noqa: E402
 import scenario  # noqa: E402
 import upstream  # noqa: E402
+from progress import PROGRESS_EVERY, Setup  # noqa: E402
 
 RUNS = upstream.CACHE / "runs"
 INSIDE = "LP2_SIMULATOR_ENVIRONMENT"
@@ -366,8 +367,9 @@ def main(argv: list[str]) -> int:
         first = "" if upstream.made() else ("; not counted: this checkout's first live run fetches and builds the"
                                             " upstream parts and the node first, a few minutes more")
         say(f"Live run of {s.name}, about how long: {estimate.live(s).line()}{first}")
-        try:
-            python, env = upstream.prepare()
+        try:  # a line at least every PROGRESS_EVERY s, ended before the run starts again
+            with Setup(say, PROGRESS_EVERY, "fetching and building the upstream parts") as setup:
+                python, env = upstream.prepare(setup.step)
         except upstream.NotReady as error:
             say(f"could not run: {error}")
             return 2

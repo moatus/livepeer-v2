@@ -1885,6 +1885,62 @@ def check_setup_said(_: scenario.Scenario) -> None:
     expect("lines once start() has ended", [line for at, line in lines if at > ended], [])
 
 
+def check_cold_setup_said(_: scenario.Scenario) -> None:
+    """A checkout's first live run fetches and builds the upstream parts
+    before it starts again in their environment, and one part's build can
+    take minutes: there too a line comes whenever setup has been quiet for
+    PROGRESS_EVERY. Here simulator/run's main on two-apps.toml with an empty
+    cache, each fetch and build succeeding at once but the on-chain
+    directory's build, which takes a few intervals, the interval shortened,
+    up to the restart. A line naming that build comes while it is under way,
+    no two lines are more than a few intervals apart, and none comes once the
+    run has started again."""
+    import time
+
+    run = run_module()
+
+    class Restarted(Exception):
+        pass
+    lines: list[tuple[float, str]] = []
+    built: list[tuple[float, float]] = []
+    restarted: list[float] = []
+    every = 0.1
+
+    def sh(argv, cwd=None, env=None):
+        if argv[:2] == ["go", "build"]:
+            began = time.monotonic()
+            time.sleep(6 * every)
+            built.append((began, time.monotonic()))
+        elif argv[1:3] == ["-m", "venv"]:
+            Path(argv[3], "bin").mkdir(parents=True)
+        return ""
+
+    def execve(*_):
+        restarted.append(time.monotonic())
+        raise Restarted
+    environ = {k: v for k, v in os.environ.items() if k != run.INSIDE}
+    with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "PROGRESS_EVERY", every),
+          mock.patch.object(run, "say", lambda line="": lines.append((time.monotonic(), line))),
+          mock.patch.object(run.upstream, "CACHE", Path(tmp)), mock.patch.object(run.upstream, "sh", sh),
+          mock.patch.object(run.os, "execve", execve), mock.patch.dict(os.environ, environ, clear=True)):
+        began = time.monotonic()
+        try:
+            run.main([str(HERE / "two-apps.toml")])
+        except Restarted:
+            pass
+        time.sleep(3 * every)
+    start, end = built[0] if built else (0.0, 0.0)
+    expect("the first line says the first run fetches and builds",
+           "first live run fetches and builds" in (lines[0][1] if lines else ""), True)
+    expect("a line naming the directory's build while it is under way",
+           any(start <= at <= end and "setup: building livepeer-onchain-discovery" in line for at, line in lines), True)
+    ended = restarted[0] if restarted else time.monotonic()
+    times = [began] + [at for at, _ in lines if at <= ended] + [ended]
+    expect("no stretch before the restart without a line longer than a few intervals",
+           max(b - a for a, b in zip(times, times[1:])) <= 3 * every, True)
+    expect("lines once the run has started again", [line for at, line in lines if at > ended], [])
+
+
 def check_names_as_text(_: scenario.Scenario) -> None:
     """A name may carry markup (the reader refuses only an empty name and a
     /), and the report writes each one as text: whole-cast with every
@@ -4162,6 +4218,7 @@ def main() -> int:
                        ("a live run given an explorer", check_given_explorer),
                        ("setup says how far its funding has got", check_funding_said),
                        ("setup before its funding says a line at least every interval", check_setup_said),
+                       ("a first run says a line at least every interval while it builds", check_cold_setup_said),
                        ("names that carry markup, in the report", check_names_as_text),
                        ("simulator/explorer starts the app", check_explorer),
                        ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),

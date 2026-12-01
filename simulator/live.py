@@ -44,6 +44,7 @@ import gateway_app
 import record
 import scenario
 import upstream
+from progress import PROGRESS_EVERY, Setup
 from world import ACTS, OFFER_ACTS, VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, \
     addressing, fails, mined_outcome
 
@@ -80,7 +81,6 @@ EXPLORER_WAIT = 120  # seconds: the most the run waits for the explorer's figure
 EXPLORER_FLAGS = {"rpc_url": "--rpc-url", "first_block": "--first-block", "controller": "--controller-address",
                   "parameters": "--parameters-address", "stake_ledger": "--stake-ledger-address",
                   "claims": "--claims-address", "usdc": "--usdc-address", "lpt": "--lpt-address", "labels": "--labels"}
-PROGRESS_EVERY = 30  # seconds: how often a long setup stage says how far it has got
 NOTICE = 7         # rounds: a change announced in round A counts from A + 7 (R-25)
 MOST_ROUNDS = 840  # the longest unbonding period or reward delay (R-25)
 FIRST_PORT = 100   # the run's own ports start this far above the base, past the demo's
@@ -179,51 +179,6 @@ class Count:
         self.teller.join()
         if self.told:  # where the stage got to, once it ends, after lines that said it was under way
             self.say(self.line(dict(self.done)))
-
-
-class Setup:
-    """A live run's setup, from its ports to its first round: whenever it
-    has said nothing for PROGRESS_EVERY seconds, a line that names the stage
-    under way and how long it has taken. Several stages take a minute or more
-    at a hundred apps (the keys, the deployment, starting the nodes and the
-    apps, the waits), and no stretch of setup passes a minute without a line.
-    A stage named None says its own count (set_up's)."""
-
-    def __init__(self, say):
-        self.told, self.cond = say, threading.Condition()
-        self.last = self.since = time.monotonic()
-        self.what: str | None = None
-        self.over = False
-
-    def say(self, line: str) -> None:
-        with self.cond:
-            self.last = time.monotonic()
-        self.told(line)
-
-    def now(self, what: str | None) -> None:
-        with self.cond:
-            self.what, self.since = what, time.monotonic()
-            self.cond.notify()
-
-    def __enter__(self):
-        def tell():
-            while True:
-                with self.cond:
-                    while not self.over and (self.what is None or time.monotonic() - self.last < PROGRESS_EVERY):
-                        self.cond.wait(None if self.what is None else PROGRESS_EVERY - (time.monotonic() - self.last))
-                    if self.over:
-                        return
-                    line = f"  setup: {self.what}, {time.monotonic() - self.since:.0f} s so far"
-                self.say(line)
-        self.teller = threading.Thread(target=tell, daemon=True)
-        self.teller.start()
-        return self
-
-    def __exit__(self, *_):
-        with self.cond:
-            self.over = True
-            self.cond.notify()
-        self.teller.join()
 
 
 def test_fault(s: scenario.Scenario) -> tuple[str, str] | None:
@@ -501,7 +456,7 @@ class LiveWorld:
         lines go through a Setup, which says a line whenever it has been
         silent for PROGRESS_EVERY seconds."""
         told = self.say
-        with Setup(told) as self.setup:
+        with Setup(told, PROGRESS_EVERY) as self.setup:
             self.say = self.setup.say
             try:
                 return self.start_all()
