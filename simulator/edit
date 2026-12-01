@@ -6,9 +6,12 @@ scenario reader reads the result. The explorer's scenario form runs it.
     simulator/edit <file> --text
 
 Each --set changes one value of the file, at <path>, a JSON list such as
-["apps", 0, "route"] as describe's `form` gives it, to <value>, what a person
-typed (scenario_text.typed says how it is read). Nothing else in the text
-changes: not another value, a comment or the layout. With --from, the text is
+["apps", {"name": "studio"}, "route"] as describe's `form` gives it, to
+<value>, what a person typed (scenario_text.typed says how it is read). An
+entry of a list is named by its name, capability or round where no other
+shares it, else by its position; every path is found in the file as it is
+before any change is made. Nothing else in the text changes: not another
+value, a comment, the layout or the line endings. With --from, the text is
 <from>'s and the result is a new <file>, which must not exist yet: a copy.
 With --text, the whole new text is read from standard input.
 
@@ -67,7 +70,8 @@ def main(argv: list[str]) -> int:
 
     failed = None
     try:
-        before = sys.stdin.read() if text_in else source.read_text()
+        # Bytes decoded as they are, so a file's own line endings are kept.
+        before = (sys.stdin.buffer.read() if text_in else source.read_bytes()).decode()
     except (OSError, UnicodeDecodeError) as error:
         before, failed = "", f"{source.name} cannot be read: {error}"
     text = before
@@ -87,9 +91,13 @@ def main(argv: list[str]) -> int:
     out = scenario_text.described(file.name, text, lambda: scenario.parse(text))
     written = failed is None and out["refused"] is None
     if written:
-        written = write(file, text, new=copy)
-        if not written:
-            failed = f"{file.stem} is taken: a copy is a new file"
+        try:
+            written = write(file, text, new=copy)
+        except OSError as error:
+            written, failed = False, f"{file.name} cannot be written: {error.strerror}"
+        else:
+            if not written:
+                failed = f"{file.stem} is taken: a copy is a new file"
     print(json.dumps({**out, "written": written, "failed": failed}), flush=True)
     return 0 if written else 1
 
@@ -100,7 +108,7 @@ def write(file: Path, text: str, new: bool) -> bool:
     file.parent.mkdir(parents=True, exist_ok=True)
     part = file.with_name(f".{file.name}.{os.getpid()}.part")
     try:
-        part.write_text(text)
+        part.write_bytes(text.encode())
         if not new:
             os.replace(part, file)
             return True

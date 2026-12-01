@@ -10,6 +10,7 @@ written anywhere (simulator/edit).
 from __future__ import annotations
 
 import copy
+import functools
 import re
 import tomllib
 
@@ -18,6 +19,7 @@ import scenario
 SENTENCE = re.compile(r"^(.*?[.?])(?= |$)")
 # An entry of these lists of tables is a participant, named by its `name`.
 PARTICIPANTS = {"orchestrators": "node", "apps": "app", "delegators": "delegator", "traders": "trader"}
+IDENTIFIED_BY = ("name", "capability", "round")  # the keys a path names an item of a list of tables by
 MOST_MEMBERS = 10_000  # the most members of a counted entry whose names a refusal is matched against
 
 
@@ -78,7 +80,7 @@ def form(text: str, refused: dict | None) -> list[dict] | None:
         elif isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
             for i, item in enumerate(value):
                 title, names = participant(key, i, item)
-                entries.append(entry(title, names, [key, i], item))
+                entries.append(entry(title, names, [key, selector(value, i)], item))
         else:
             leaves(top["fields"], [key], value, [key])
     for e in entries:
@@ -119,11 +121,24 @@ def leaves(fields: list[dict], path: list, value, label: list[str]) -> None:
     elif isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
         for i, item in enumerate(value):
             tag = item.get("capability") or item.get("name") or (f"round {item['round']}" if "round" in item else None)
-            leaves(fields, [*path, i], item, [*label, str(tag) if tag is not None else str(i + 1)])
+            leaves(fields, [*path, selector(value, i)], item, [*label, str(tag) if tag is not None else str(i + 1)])
     else:
         shown = literal(value, plain=True)
         if shown is not None:
             fields.append({"path": path, "label": " · ".join(label), "text": shown})
+
+
+def selector(items: list[dict], i: int):
+    """How a path names items[i]: by the first of its name, capability or
+    round that no other item of the list shares, as {"name": "studio"},
+    so a path still names it after the list is reordered; else by its
+    position."""
+    for key in IDENTIFIED_BY:
+        mine = items[i].get(key)
+        if isinstance(mine, (str, int)) and not isinstance(mine, bool) \
+                and sum(item.get(key) == mine for item in items) == 1:
+            return {key: mine}
+    return i
 
 
 def literal(value, plain: bool = False) -> str | None:
@@ -167,9 +182,8 @@ def typed(old, text: str):
     as TOML writes it. Text that is not that kind is written as a string, and
     the scenario reader refuses it with its own code."""
     if isinstance(old, int) and not isinstance(old, bool):
-        digits = re.sub(r"[,_\s]", "", text)
-        if re.fullmatch(r"[+-]?[0-9]+", digits):
-            return int(digits)
+        if re.fullmatch(r"[+-]?[0-9]+(?:[,_][0-9]+)*", text):
+            return int(re.sub(r"[,_]", "", text))
     if isinstance(old, list):
         try:
             doc = tomllib.loads("v = " + text)
@@ -182,11 +196,12 @@ def typed(old, text: str):
 
 def rewrite(text: str, sets: list[tuple[list, str]]) -> str:
     """text with each value at a path set to what was typed, every other
-    character as it was. Each change is found by trying each place the
-    value's key is written and keeping the one whose text reads as the file
-    with that value, and only that value, changed."""
+    character as it was. Each change is found by trying each place a value
+    is written that holds the old one, and keeping the one whose text reads
+    as the file with that value, and only that value, changed."""
     doc = tomllib.loads(text)
-    for path, typed_text in sets:
+    places = [(concrete(doc, path), typed_text) for path, typed_text in sets]  # before any change renames an item
+    for path, typed_text in places:
         old = at(doc, path)
         value = typed(old, typed_text)
         if value == old and type(value) is type(old):
@@ -202,25 +217,46 @@ def at(doc, path: list):
     """The value at path, one a form changes, or Unplaced."""
     value = walk(doc, path)
     if not path or not isinstance(path[-1], str) or literal(value) is None:
-        raise Unplaced(f"{' · '.join(map(str, path))} is not a value the form changes")
+        raise Unplaced(f"{shown(path)} is not a value the form changes")
     return value
 
 
 def walk(doc, path: list):
+    """The value at path, its items named as selector() names them, or Unplaced."""
     value = doc
+    for step in concrete(doc, path):
+        value = value[step]
+    return value
+
+
+def concrete(doc, path: list) -> list:
+    """path with each item a selector names given as its position in the
+    file as it is now, or Unplaced when the file holds no such value."""
+    out, value = [], doc
     for step in path:
+        if isinstance(value, list) and isinstance(step, dict) and len(step) == 1:
+            (key, mine), = step.items()
+            found = [i for i, item in enumerate(value) if isinstance(item, dict) and item.get(key) == mine]
+            if len(found) != 1:
+                raise Unplaced(f"{shown(path)} is not in the file: it holds {len(found)} entries whose {key} is {mine}")
+            step = found[0]
         if isinstance(value, dict) and isinstance(step, str) and step in value:
             value = value[step]
         elif isinstance(value, list) and isinstance(step, int) and not isinstance(step, bool) and 0 <= step < len(value):
             value = value[step]
         else:
-            raise Unplaced(f"{' · '.join(map(str, path))} is not in the file")
-    return value
+            raise Unplaced(f"{shown(path)} is not in the file")
+        out.append(step)
+    return out
+
+
+def shown(path: list) -> str:
+    """A path as a sentence names it."""
+    return " · ".join(str(next(iter(step.values()))) if isinstance(step, dict) else str(step) for step in path)
 
 
 def placed(text: str, path: list, old, value, expected: dict) -> str:
-    key = re.escape(path[-1])
-    for m in re.finditer(rf"(?<![\w-])(?:{key}|\"{key}\"|'{key}')[ \t]*=[ \t]*", text):
+    for m in re.finditer(r"=[ \t]*", text):  # every place a value is written, whatever its key's spelling
         end = value_end(text, m.end())
         if end is None or reads(text[m.end():end]) != old:  # a quick look first: only a place holding old can be it
             continue
@@ -230,11 +266,12 @@ def placed(text: str, path: list, old, value, expected: dict) -> str:
                 return candidate
         except (tomllib.TOMLDecodeError, ValueError):
             continue
-    raise Unplaced(f"{' · '.join(map(str, path))} could not be found in the file's text")
+    raise Unplaced(f"{shown(path)} could not be found in the file's text")
 
 
+@functools.lru_cache(maxsize=4096)
 def reads(written: str):
-    """The value a TOML value's text reads as, or None."""
+    """The value a TOML value's text reads as, or None (not to be changed: it may be kept)."""
     try:
         return tomllib.loads("v = " + written)["v"]
     except (tomllib.TOMLDecodeError, ValueError):
@@ -243,13 +280,24 @@ def reads(written: str):
 
 def value_end(text: str, i: int) -> int | None:
     """Where the value written at text[i] ends, or None for one a form does
-    not change in place (a multi-line string, an inline table)."""
+    not change in place (an inline table)."""
     if i >= len(text):
         return None
     c = text[i]
+    if c in "\"'" and text.startswith(c * 3, i):  # a multi-line string, which may end in up to two more quotes
+        j = i + 3
+        while j < len(text):
+            if c == '"' and text[j] == "\\":
+                j += 2
+                continue
+            if text.startswith(c * 3, j):
+                end = j + 3
+                while end < len(text) and text[end] == c and end < j + 5:
+                    end += 1
+                return end
+            j += 1
+        return None
     if c in "\"'":
-        if text.startswith(c * 3, i):
-            return None
         j = i + 1
         while j < len(text) and text[j] != "\n":
             if c == '"' and text[j] == "\\":

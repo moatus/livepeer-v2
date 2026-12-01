@@ -1366,7 +1366,8 @@ def check_scenario_text(_: scenario.Scenario) -> None:
         text = path.read_text()
         doc = tomllib.loads(text)
         fields = [f for e in scenario_text.form(text, None) for f in e["fields"]]
-        if sorted(map(json.dumps, (f["path"] for f in fields))) != sorted(map(json.dumps, leaf_paths(doc, []))):
+        if sorted(json.dumps(scenario_text.concrete(doc, f["path"])) for f in fields) \
+                != sorted(map(json.dumps, leaf_paths(doc, []))):
             wrong.append(f"{path.name}: the fields are not every value it holds")
         for f in fields:
             new = other(scenario_text.walk(doc, f["path"]))

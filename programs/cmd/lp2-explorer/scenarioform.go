@@ -23,8 +23,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // formEntry is one participant or table of a scenario file, as describe's
@@ -65,8 +65,11 @@ func (s scenarioFile) Text() string {
 // Where is the scenario file's path on this machine.
 func (s scenarioFile) Where() string { return s.path }
 
-// scenarioName is a name a copy may take: its file's name less .toml.
-var scenarioName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+// fileName says whether a copy may take name: one plain file's name, less
+// .toml. What else a name may be is the scenario reader's to say.
+func fileName(name string) bool {
+	return name != "" && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, "/\x00") && utf8.ValidString(name)
+}
 
 // mostSent is the most a request to change a scenario may send.
 const mostSent = 1 << 20
@@ -106,8 +109,8 @@ func (a *app) changeScenario(w http.ResponseWriter, r *http.Request) {
 func (a *app) copyScenario(w http.ResponseWriter, r *http.Request, s scenarioFile) {
 	as := strings.TrimSpace(r.PostFormValue("as"))
 	e := edited{As: as}
-	if !scenarioName.MatchString(as) {
-		e.Note = fmt.Sprintf("%q cannot name a scenario: a name is 1 to 64 letters, digits, - and _, starting with a letter or digit.", as)
+	if !fileName(as) {
+		e.Note = fmt.Sprintf("%q cannot name a scenario's file: a name is not empty, does not start with a dot and holds no /.", as)
 		a.writeEdited(w, http.StatusUnprocessableEntity, s, e)
 		return
 	}

@@ -1,7 +1,7 @@
 {{define "form"}}<section class="scenario-form">
 {{with .Edit.Note}}<div class="card alarm" role="alert"><strong>Not saved.</strong> {{.}}</div>
 {{end}}<form class="copy" method="post" action="/scenarios/{{pathEscape .Scenario.Key}}"><input type="hidden" name="do" value="copy">
-<label>Copy as <input name="as" value="{{.Edit.As}}" required maxlength="64" placeholder="a name of your own"></label> <button type="submit">Copy</button></form>
+<label>Copy as <input name="as" value="{{.Edit.As}}" required placeholder="a name of your own"></label> <button type="submit">Copy</button></form>
 {{if .Scenario.Yours}}{{$form := .Scenario.Form}}{{with .Edit.Form}}{{$form = .}}{{end}}{{if $form}}<form class="fields" method="post" action="/scenarios/{{pathEscape .Scenario.Key}}"><input type="hidden" name="do" value="save">
 {{range $form}}<fieldset{{if .Refused}} class="refused"{{end}}><legend>{{.Title}}</legend>
 {{with .Refused}}<p class="refusal" role="alert"><strong>{{.Code}}</strong> {{.Name}}: {{.Detail}}</p>

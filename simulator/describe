@@ -20,8 +20,10 @@ reader refuses has `name` and the counts null and `refused` as the reader
 raised it: {"code": "UNKNOWN_NAME", "name": <the entry at fault>, "detail": ...}.
 `form` is the file's values as written, for a form a person changes them in:
 one entry per participant or table, {"title": "app studio", "refused": ...,
-"fields": [{"path": ["apps", 0, "route"], "label": "route", "text":
-"lowest_price"}, ...]}, the first entry the file's own values. An entry the
+"fields": [{"path": ["apps", {"name": "studio"}, "route"], "label": "route",
+"text": "lowest_price"}, ...]}, the first entry the file's own values. A path
+names an entry of a list by its name, capability or round where no other
+shares it, else by its position. An entry the
 refusal names carries it. `path` is what simulator/edit takes; `form` is null
 when the file is not TOML at all (scenario_text.py).
 A refused file is a result, not a failure: exit 0 printed, 64 usage.
@@ -40,11 +42,12 @@ import scenario_text  # noqa: E402
 
 
 def describe(path: Path) -> dict:
+    """The file read once: the reader's counts and the form are of the same text."""
     try:
         text = path.read_text()
     except (OSError, UnicodeDecodeError):
-        text = ""  # the reader refuses it below, naming why
-    return scenario_text.described(path.name, text, lambda: scenario.read(path))
+        return scenario_text.described(path.name, "", lambda: scenario.read(path))  # the reader refuses it, naming why
+    return scenario_text.described(path.name, text, lambda: scenario.parse(text))
 
 
 def main(argv: list[str]) -> int:
