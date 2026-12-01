@@ -1527,7 +1527,7 @@ def render(f: dict) -> str:
     rows = []
     for i, n in enumerate(nodes):
         x = t["nodes"][n]
-        own = "not given: " + model(f, f["delegators_why"]) if x["own_lpt_wei"] is None and f["delegators_why"] else \
+        own = "not given" if x["own_lpt_wei"] is None and f["delegators_why"] else \
             ("–" if x["own_lpt_wei"] is None else lpt(x["own_lpt_wei"]))
         rows.append([opens(f"n{i + 1}", n), share_said(x["stake_share"], "no stake"), share_said(x["fee_share"], "no fees"),
                      usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]), lpt(x["eligible_wei"]),
@@ -1535,6 +1535,8 @@ def render(f: dict) -> str:
         pops.append(node_popup(f, i, n, wide))
     body.append(table(["node", "stake share", "fee share", "fees USDC", "kept USDC", "assumed cost USDC", "profit USDC",
                        "eligible LPT", "minted LPT", "operator's own LPT"], rows))
+    if any(t["nodes"][n]["own_lpt_wei"] is None for n in nodes) and f["delegators_why"]:
+        body.append(f'<p class="note">The operator\'s own LPT is not given: {E(model(f, f["delegators_why"]))}.</p>')
     if f["apps"]:
         body.append('<h2 id="apps">Apps</h2>')
         body.append('<p class="note">How each app reaches the network: Builder Core embedded, or the inference gateway,'
