@@ -181,6 +181,51 @@ class Count:
             self.say(self.line(dict(self.done)))
 
 
+class Setup:
+    """A live run's setup, from its ports to its first round: whenever it
+    has said nothing for PROGRESS_EVERY seconds, a line that names the stage
+    under way and how long it has taken. Several stages take a minute or more
+    at a hundred apps (the keys, the deployment, starting the nodes and the
+    apps, the waits), and no stretch of setup passes a minute without a line.
+    A stage named None says its own count (set_up's)."""
+
+    def __init__(self, say):
+        self.told, self.cond = say, threading.Condition()
+        self.last = self.since = time.monotonic()
+        self.what: str | None = None
+        self.over = False
+
+    def say(self, line: str) -> None:
+        with self.cond:
+            self.last = time.monotonic()
+        self.told(line)
+
+    def now(self, what: str | None) -> None:
+        with self.cond:
+            self.what, self.since = what, time.monotonic()
+            self.cond.notify()
+
+    def __enter__(self):
+        def tell():
+            while True:
+                with self.cond:
+                    while not self.over and (self.what is None or time.monotonic() - self.last < PROGRESS_EVERY):
+                        self.cond.wait(None if self.what is None else PROGRESS_EVERY - (time.monotonic() - self.last))
+                    if self.over:
+                        return
+                    line = f"  setup: {self.what}, {time.monotonic() - self.since:.0f} s so far"
+                self.say(line)
+        self.teller = threading.Thread(target=tell, daemon=True)
+        self.teller.start()
+        return self
+
+    def __exit__(self, *_):
+        with self.cond:
+            self.over = True
+            self.cond.notify()
+        self.teller.join()
+
+
 def test_fault(s: scenario.Scenario) -> tuple[str, str] | None:
     """The (node, capability) LP2_SIMULATOR_TEST_FAULT names, or None when it is unset."""
     value = os.environ.get(TEST_FAULT, "")
@@ -452,9 +497,21 @@ class LiveWorld:
         return f"http://127.0.0.1:{c.PORT[f'orch-{node}']}"
 
     def start(self) -> dict:
-        """Start everything; what run.json records of it."""
-        s = self.s
+        """Start everything; what run.json records of it. While it does, its
+        lines go through a Setup, which says a line whenever it has been
+        silent for PROGRESS_EVERY seconds."""
+        told = self.say
+        with Setup(told) as self.setup:
+            self.say = self.setup.say
+            try:
+                return self.start_all()
+            finally:
+                self.say = told
+
+    def start_all(self) -> dict:
+        s, now = self.s, self.setup.now
         self.ports()
+        now("building the node and the run's own programs")
         c.open_log()
         gateways = bool(s.gateway_apps)
         c.preflight(["chain", *([] if self.given else ["explorer"]), "sim-discovery", *(["model"] if gateways else []),
@@ -465,10 +522,12 @@ class LiveWorld:
         self.runner_source = upstream.source("runner_examples")
         directory = upstream.directory()
         if gateways:
+            now("making the inference gateway's environment and starting the tiny model's server")
             self.gateway_python = upstream.gateway_environment()
             c.start_model(c.fetch_model())
             self.say(f"  the tiny model's server on port {c.PORT['model']}; the inference gateway at"
                      f" {upstream.PINS['inference_gateway'][1][:12]}")
+        now("starting the local chain")
         c.start_chain()
         pw = self.pw = c.RUN / "pw"
         pw.write_text(os.urandom(16).hex())
@@ -478,28 +537,37 @@ class LiveWorld:
         self.secret.chmod(0o600)
         self.keys = {}
         authority = ["G"] if s.deployment or s.announcements else []  # Parameters' authority, to announce
-        for who in ("deployer", "Treasury", "Keeper", *authority, *self.names()):
+        keyed = ("deployer", "Treasury", "Keeper", *authority, *self.names())
+        now(f"local chain {c.RPC} answering; making {len(keyed)} accounts' keys")
+        for who in keyed:
             c.new_key(who)
             if who not in ("deployer", "Treasury"):
                 self.keys[who] = c.keystore(who, pw)
+        now(f"deploying the contracts ({DEPLOYMENT})")
         c.deploy_system(c.FULL)
         self.say(f"  local chain {c.RPC}; contracts deployed ({DEPLOYMENT})")
+        now("announcing the file's [deployment] and mining to the round it counts from")
         counts_from = self.change_parameters(pw)
 
         starting = [o for o in s.orchestrators if o.enter_round == 1]
+        now(None)  # set_up says its own count
         self.set_up(starting)
+        now("seeding the market")
         self.bb = self.seed_market() if s.on_schedule else None
         setup_round = c.current_round()
         held = f"; {len(s.delegators)} delegator(s) bonded" if s.delegators else ""
         self.say(f"  in chain round {setup_round}: {', '.join(o.name for o in starting)} registered and bonded;"
                  f" {', '.join(a.name for a in s.apps)} funded{held}")
 
+        now(f"starting {len(starting)} node(s) and their offers")
         for o in starting:
             self.start_orchestrator(o, node_bin, pw)
             self.offers[o.name] = {}
             for x in o.offers:
                 self.start_offer(o.name, x.capability, x.price_micro_usdc, x.capacity)
+        now("publishing the nodes' addresses on the Registry")
         setup_block = max((int(x["blockNumber"], 16) for x in self.publish(self.changes()).values()), default=None)
+        now(f"starting {len(s.apps)} app signer(s) and the on-chain directory, until it lists every node and offer")
         for a in s.apps:  # no ports: no list of orchestrators
             c.start_signer(a.name, node_bin, self.keys[a.name], pw, c.PORT[f"signer-{a.name}"],
                            c.PORT[f"signer-{a.name}/metrics"], [])
@@ -519,9 +587,14 @@ class LiveWorld:
         labels = c.RUN / "labels.json"
         labels.write_text(json.dumps({"scenario": s.name, "accounts": {addr: {"name": n, "simulated": True}
                                                                         for n, addr in accounts.items()}}))
+        now("starting the explorer" if self.given is None
+            else f"waiting for the explorer at {self.given[0]} to read this chain")
         self.start_explorer(labels)
+        now("opening each app's Builder Core")
         self.loop.run_until_complete(self.open_engines())
+        now("starting the inference gateways")
         self.start_gateways()
+        now("waiting for every app to see every offer")
         self.seen()
         self.moved = False
         self.keeper = [str(c.RUN / "bin" / "lp2-keeper"), "--rpc-url", c.RPC, "--keystore-file", str(self.keys["Keeper"]),
@@ -531,6 +604,7 @@ class LiveWorld:
         # A bond counts from the round after the one it was made in: the file's
         # round 1 is the first in which every starting bond counts.
         first = setup_round + 1
+        now(f"waiting for chain round {first}, the file's round 1")
         wait(f"chain round {first}", lambda: c.current_round() >= first, ROUND_WAIT)
         if c.current_round() != first:
             raise c.Failed(f"chain round {c.current_round()} began before the run could start in round {first}")

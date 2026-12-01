@@ -1823,6 +1823,68 @@ def check_funding_said(_: scenario.Scenario) -> None:
            max(b - a for a, b in zip(times, times[1:])) <= 5 * every, True)
 
 
+def check_setup_said(_: scenario.Scenario) -> None:
+    """Setup before its funding, about two minutes at a hundred apps and as
+    silent before, says a line whenever it has been quiet for PROGRESS_EVERY:
+    here the real start() on two-apps.toml, the chain's start and the
+    contracts' deployment each a few intervals long and the interval
+    shortened, until the announcement after the deployment stops it. A line
+    naming each of the two stages comes while it is under way, no two lines
+    are more than a few intervals apart, and none comes once start() ends."""
+    import time
+
+    import live
+
+    class Stop(Exception):
+        pass
+    s = scenario.read(HERE / "two-apps.toml")
+    lines: list[tuple[float, str]] = []
+    under_way: dict[str, tuple[float, float]] = {}
+    every = 0.1
+
+    def slow(stage: str):
+        def stand_in(*_):
+            began = time.monotonic()
+            time.sleep(6 * every)
+            under_way[stage] = (began, time.monotonic())
+        return stand_in
+
+    def new_key(name: str) -> None:
+        live.c.KEY[name], live.c.ADDR[name] = "0x01", "0x%040x" % (len(live.c.ADDR) + 1)
+
+    def stop(_):
+        raise Stop
+    w = live.LiveWorld(s, say=lambda line: lines.append((time.monotonic(), line)))
+    w.change_parameters = stop
+    with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(live, "PROGRESS_EVERY", every),
+          mock.patch.object(live.c, "RUN", Path(tmp)), mock.patch.object(live.c, "open_log", lambda: None),
+          mock.patch.object(live.c, "preflight", lambda *a, **k: None),
+          mock.patch.object(live.c, "fetch_node", lambda: Path(tmp)),
+          mock.patch.object(live.c, "build_ours", lambda: None),
+          mock.patch.object(live.upstream, "source", lambda part: Path(tmp)),
+          mock.patch.object(live.upstream, "directory", lambda: Path(tmp)),
+          mock.patch.object(live.c, "start_chain", slow("chain")), mock.patch.object(live.c, "new_key", new_key),
+          mock.patch.object(live.c, "keystore", lambda name, pw: Path(tmp) / name),
+          mock.patch.object(live.c, "deploy_system", slow("deployment")),
+          mock.patch.dict(live.c.PORT), mock.patch.dict(live.c.KEY), mock.patch.dict(live.c.ADDR)):
+        began = time.monotonic()
+        try:
+            w.start()
+        except Stop:
+            pass
+        ended = time.monotonic()
+        time.sleep(3 * every)
+    w.loop.close()
+    for stage, named in (("chain", "starting the local chain"), ("deployment", "deploying the contracts")):
+        start, end = under_way.get(stage, (0.0, 0.0))
+        expect(f"a line naming the {stage}'s stage while it is under way",
+               any(start <= at <= end and named in line for at, line in lines), True)
+    times = [began] + [at for at, _ in lines if at <= ended] + [ended]
+    expect("no stretch of setup before its funding without a line longer than a few intervals",
+           max(b - a for a, b in zip(times, times[1:])) <= 3 * every, True)
+    expect("lines once start() has ended", [line for at, line in lines if at > ended], [])
+
+
 def check_names_as_text(_: scenario.Scenario) -> None:
     """A name may carry markup (the reader refuses only an empty name and a
     /), and the report writes each one as text: whole-cast with every
@@ -4099,6 +4161,7 @@ def main() -> int:
                        ("run --status, and its example", check_status),
                        ("a live run given an explorer", check_given_explorer),
                        ("setup says how far its funding has got", check_funding_said),
+                       ("setup before its funding says a line at least every interval", check_setup_said),
                        ("names that carry markup, in the report", check_names_as_text),
                        ("simulator/explorer starts the app", check_explorer),
                        ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),
