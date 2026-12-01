@@ -47,6 +47,9 @@ import world  # noqa: E402
 from world import RoundRead  # noqa: E402
 
 FAILURES: list[str] = []
+# The record folders the check's own `run --fast` named, removed when it ends: RUNS is the list of every run kept
+# that the app shows, and a run a person made there is never touched.
+MADE: list[Path] = []
 
 
 def expect(what: str, got, want) -> None:
@@ -1191,6 +1194,7 @@ def fast_once(path: Path, _text: str) -> subprocess.CompletedProcess | None:
         run.communicate()
         FAILURES.append(f"run {path.name} --fast was still running after a minute")
         return None
+    MADE.extend(Path(line.split("the record: ", 1)[1]) for line in stdout.splitlines() if "the record: " in line)
     return subprocess.CompletedProcess(run.args, run.returncode, stdout, stderr)
 
 
@@ -4249,6 +4253,14 @@ def main() -> int:
     except scenario.ScenarioError as error:
         print(f"failed   formats/first-loop.toml was refused: {error}")
         return 1
+    try:
+        return steps(s)
+    finally:
+        for folder in MADE:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def steps(s: scenario.Scenario) -> int:
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
                        ("routes and demand steps", check_routes), ("decide", check_decide),
                        ("jobs at once, and what a refused job books", check_at_once),
