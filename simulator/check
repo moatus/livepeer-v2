@@ -1369,6 +1369,13 @@ def check_status(_: scenario.Scenario) -> None:
         out = subprocess.run([str(HERE / "run"), str(FORMATS / "wrong" / "UNKNOWN_NAME.toml"), "--fast", "--status",
                               str(refused)], capture_output=True, text=True, timeout=60)
         expect("a refused file writes no status file", (out.returncode, refused.exists()), (1, False))
+        out = subprocess.run([str(HERE / "run"), str(HERE / "two-apps.toml"), "--fast", "--status", "--estimate"],
+                             capture_output=True, text=True, timeout=60, cwd=tmp)
+        named = Path(tmp) / "--estimate"
+        expect("--status takes a file named like a flag", (out.returncode, named.is_file()), (0, True))
+        if named.is_file():
+            shutil.rmtree(RUNS / json.loads(named.read_text())["run"], ignore_errors=True)
+            named.unlink()
         runs = sorted(RUNS.glob("two-apps-*"))
         folder = Path(tmp) / "folder"
         folder.mkdir()
