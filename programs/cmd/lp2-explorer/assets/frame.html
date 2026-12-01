@@ -36,7 +36,7 @@
 <div class="main"><div class="panel">
 <header class="topbar">
 <nav class="crumbs" aria-label="Where you are">{{range $i, $c := .Crumbs}}{{if $i}}<span class="sep">›</span>{{end}}{{if $c.Href}}<a href="{{$c.Href}}">{{$c.Label}}</a>{{else}}<span>{{$c.Label}}</span>{{end}}{{end}}</nav>
-<div class="read">{{if .Head.Scenario}}<span class="badge">Scenario: {{str .Head.Scenario}}</span>{{end}}{{if not .NoNetwork}}<span>{{if .Head.Block}}Read at block {{.Num .Head.Block}}, {{.Ago .Head.BlockTime}}{{else}}Not read yet{{end}}</span>{{end}}{{if .JSON}}<a href="{{.JSON}}">JSON</a>{{end}}</div>
+<div class="read">{{/* The run going on now, named with a link to its page. */}}{{block "running" .}}{{end}}{{if .Head.Scenario}}<span class="badge">Scenario: {{str .Head.Scenario}}</span>{{end}}{{if not .NoNetwork}}<span>{{if .Head.Block}}Read at block {{.Num .Head.Block}}, {{.Ago .Head.BlockTime}}{{else}}Not read yet{{end}}</span>{{end}}{{if .JSON}}<a href="{{.JSON}}">JSON</a>{{end}}</div>
 </header>
 {{if .Failure}}<div class="banner" role="status"><strong>The RPC provider is failing:</strong> {{.Failure}}. {{if .Head.Block}}The figures below are as of block {{.Num .Head.Block}}, {{.Ago .Head.BlockTime}}.{{else}}No figure has been read yet.{{end}} To get an RPC URL that works, see {{.Help}}.</div>
 {{end}}<main class="page">

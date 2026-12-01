@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"html/template"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -167,6 +167,14 @@ func TestTheAppListsTheScenariosWithNoNetwork(t *testing.T) {
 // the page test; the run is kept in /runs.
 func TestAPreviewLandsOnItsRunsPage(t *testing.T) {
 	dir := simulatorCopy(t)
+	// One app is named with markup, which the page shows as text. Its fees
+	// are the same under any name.
+	file := filepath.Join(dir, "two-apps.toml")
+	text, err := os.ReadFile(file)
+	if err != nil || !bytes.Contains(text, []byte(`name = "studio"`)) {
+		t.Fatalf("two-apps.toml names no studio: %v", err)
+	}
+	os.WriteFile(file, bytes.Replace(text, []byte(`name = "studio"`), []byte(`name = "<b>x"`), 1), 0o644)
 	runs := counted(t)
 	a := newApp(dir)
 	h := a.handler()
@@ -184,6 +192,9 @@ func TestAPreviewLandsOnItsRunsPage(t *testing.T) {
 	}
 	for _, fault := range pageFaults(page) {
 		t.Errorf("the run's page %s", fault)
+	}
+	if !strings.Contains(page, "&lt;b&gt;x") || strings.Contains(page, "<b>x") {
+		t.Error("the run's page does not show the app named <b>x as text")
 	}
 	raw, err := os.ReadFile(filepath.Join(a.data, "runs", id, "report.html"))
 	if err != nil {
@@ -204,6 +215,48 @@ func TestAPreviewLandsOnItsRunsPage(t *testing.T) {
 	json.Unmarshal(serveOne(h, httptest.NewRequest("GET", "/runs.json", nil)).Body.Bytes(), &doc)
 	if len(doc.Runs) != 1 || doc.Runs[0].ID != id || doc.Runs[0].State != stateEnded || doc.Runs[0].Outcome.Code != "RECONCILED" {
 		t.Errorf("/runs.json: %+v", doc)
+	}
+}
+
+// The app, not the request that started a run, learns the run's folder: a
+// browser that leaves a Preview before the run has a folder does not lose
+// it, and the run shows as running until its child ends.
+func TestARunOutlivesThePreviewThatStartedIt(t *testing.T) {
+	dir := t.TempDir()
+	// A run that names its folder once told to, and ends once told to, as
+	// simulator/run would: run.json still saying the run has not ended.
+	script := `#!/bin/sh
+here=$(dirname "$0")
+until [ -e "$here/announce" ]; do sleep 0.02; done
+mkdir -p "$here/../.cache/simulator/runs/scripted-1"
+printf '{"name":"scripted","way":"fast","started_utc":"2026-12-01T00:00:00Z","outcome":{"code":"INCOMPLETE","round":null,"detail":"the run has not ended"}}' > "$here/../.cache/simulator/runs/scripted-1/run.json"
+printf '{"run":"scripted-1","network":null}' > "$4"
+until [ -e "$here/end" ]; do sleep 0.02; done
+`
+	os.WriteFile(filepath.Join(dir, "run"), []byte(script), 0o755)
+	os.WriteFile(filepath.Join(dir, "two-apps.toml"), nil, 0o644)
+	a := newApp(dir)
+	h := a.handler()
+	ctx, leave := context.WithCancel(context.Background())
+	answered := make(chan int)
+	go func() { answered <- serveOne(h, preview("two-apps").WithContext(ctx)).Code }()
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: not within 10 s", what)
+			}
+		}
+	}
+	waitFor("the run starts", func() bool { return len(a.running()) == 1 })
+	leave()
+	<-answered
+	os.WriteFile(filepath.Join(dir, "announce"), nil, 0o644)
+	waitFor("the run shows as running", func() bool { return a.runRow("scripted-1").State == stateRunning })
+	os.WriteFile(filepath.Join(dir, "end"), nil, 0o644)
+	waitFor("the run ends", func() bool { return len(a.running()) == 0 })
+	if got := a.runRow("scripted-1").State; got != stateUnended {
+		t.Errorf("the ended run shows as %q", got)
 	}
 }
 
@@ -406,20 +459,39 @@ func TestAPartFillsItsPlace(t *testing.T) {
 	if pages["run"].Lookup("stop") == nil {
 		t.Error("the run page keeps no place \"stop\"")
 	}
-	filled := template.Must(template.New("scenario").Funcs(funcs).ParseFS(assets, "assets/frame.html", "assets/scenario.html"))
-	if filled.Lookup("deploy") == nil {
-		t.Fatal("the scenario page keeps no place \"deploy\"")
+	for name := range pages {
+		if pages[name].Lookup("running") == nil {
+			t.Errorf("the frame of the %s page keeps no place \"running\"", name)
+		}
 	}
-	if _, err := filled.New("part").Parse(`{{define "deploy"}}<p>a part</p>{{end}}`); err != nil {
-		t.Fatal(err)
+	// With parts beside them, each fills its place, once; without, the
+	// place renders nothing.
+	read := func(fsys fs.FS, page string, data any) string {
+		var b bytes.Buffer
+		if err := readPage(fsys, page).ExecuteTemplate(&b, "frame", data); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
 	}
-	empty := `{{define "deploy"}}{{end}}`
-	if _, err := filled.New("later").Parse(empty); err != nil {
-		t.Fatal(err)
+	with := fstest.MapFS{"assets/frame-running.html": {Data: []byte(`{{define "running"}}<p>a frame part</p>{{end}}`)},
+		"assets/scenario-deploy.html": {Data: []byte(`{{define "deploy"}}<p>a page part</p>{{end}}`)}}
+	without := fstest.MapFS{}
+	for _, f := range []string{"assets/frame.html", "assets/scenario.html", "assets/missing.html"} {
+		raw, err := assets.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		with[f], without[f] = &fstest.MapFile{Data: raw}, &fstest.MapFile{Data: raw}
 	}
-	var b bytes.Buffer
-	p := scenarioPage{frame: frame{App: true, NoNetwork: true}, Scenario: scenarioInfo{scenarioFile: scenarioFile{Key: "two-apps"}}}
-	if err := filled.ExecuteTemplate(&b, "frame", p); err != nil || !strings.Contains(b.String(), "<p>a part</p>") {
-		t.Errorf("a part read before the page's empty place: %v %s", err, b.String())
+	scenario := scenarioPage{frame: frame{App: true, NoNetwork: true}, Scenario: scenarioInfo{scenarioFile: scenarioFile{Key: "two-apps"}}}
+	missing := missingPage{frame: frame{App: true, NoNetwork: true}, What: "nothing"}
+	if page := read(with, "scenario", scenario); strings.Count(page, "<p>a page part</p>") != 1 || strings.Count(page, "<p>a frame part</p>") != 1 {
+		t.Errorf("the scenario page with parts: %s", page)
+	}
+	if page := read(with, "missing", missing); strings.Count(page, "<p>a frame part</p>") != 1 {
+		t.Errorf("another page with a frame part: %s", page)
+	}
+	if page := read(without, "scenario", scenario) + read(without, "missing", missing); strings.Contains(page, " part</p>") {
+		t.Errorf("an empty place renders: %s", page)
 	}
 }

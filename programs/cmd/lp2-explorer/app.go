@@ -89,11 +89,12 @@ type app struct {
 
 // child is a run the app started, until its process ends.
 type child struct {
-	scenario string // the scenario's name, as its page is named
-	id       string // the run's folder, once its status file names it
-	status   string // the status file simulator/run writes
-	console  string // the file its console lines go to
-	done     chan struct{}
+	scenario string        // the scenario's name, as its page is named
+	id       string        // the run's folder, once its status file names it
+	status   string        // the status file simulator/run writes
+	console  string        // the file its console lines go to
+	done     chan struct{} // closed when its process has ended
+	watched  chan struct{} // closed once its status file names its folder, or it ended with none
 }
 
 // openApp is the app on folder dir, serving on listen, or why it cannot
@@ -427,7 +428,7 @@ func (a *app) startFast(s scenarioFile) (*child, error) {
 	base := fmt.Sprintf("%s-%d", a.now().UTC().Format("20060102T150405.000000000Z"), a.seq)
 	a.mu.Unlock()
 	c := &child{scenario: s.Key, status: filepath.Join(own, base+".status.json"), console: filepath.Join(own, base+".console"),
-		done: make(chan struct{})}
+		done: make(chan struct{}), watched: make(chan struct{})}
 	console, err := os.Create(c.console)
 	if err != nil {
 		return nil, err
@@ -448,7 +449,43 @@ func (a *app) startFast(s scenarioFile) (*child, error) {
 		a.mu.Unlock()
 		close(c.done)
 	}()
+	go a.watch(c)
 	return c, nil
+}
+
+// watch reads c's status file until it names the run's folder, and holds
+// the child under that folder: the app does, not the request that started
+// it, so a run started from a page the browser leaves is still shown as
+// running. It ends when the folder is named, or when the child ends with
+// none.
+func (a *app) watch(c *child) {
+	defer close(c.watched)
+	for {
+		ended := false
+		select {
+		case <-c.done:
+			ended = true
+		case <-time.After(20 * time.Millisecond):
+		}
+		if id, ok := c.folder(); ok {
+			a.mu.Lock()
+			c.id = id
+			a.mu.Unlock()
+			return
+		}
+		if ended {
+			return
+		}
+	}
+}
+
+// folderOf is the folder c's status file names, once watch has read it;
+// empty when the child ended with none.
+func (a *app) folderOf(c *child) string {
+	<-c.watched
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return c.id
 }
 
 // runStatus is the file simulator/run writes once a run's folder exists
@@ -594,11 +631,18 @@ func (a *app) start(w http.ResponseWriter, r *http.Request) {
 		a.writeScenario(w, http.StatusInternalServerError, s, "the run could not start: "+err.Error())
 		return
 	}
-	id, ok := a.folderOf(r, c)
-	if !ok {
-		if r.Context().Err() == nil {
-			a.writeScenario(w, http.StatusUnprocessableEntity, s, lastLine(strings.Join(tail(c.console, 1), "\n")))
+	select {
+	case <-c.watched:
+	case <-r.Context().Done():
+		return
+	}
+	id := a.folderOf(c)
+	if id == "" {
+		line := ""
+		if last := tail(c.console, 1); len(last) > 0 {
+			line = strings.TrimSpace(last[0])
 		}
+		a.writeScenario(w, http.StatusUnprocessableEntity, s, line)
 		return
 	}
 	select {
@@ -608,30 +652,6 @@ func (a *app) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/runs/"+url.PathEscape(id), http.StatusSeeOther)
-}
-
-// folderOf waits for c's status file to name its folder, and holds the
-// child under it; false when the run ends with none, or the request goes.
-func (a *app) folderOf(r *http.Request, c *child) (string, bool) {
-	for {
-		ended := false
-		select {
-		case <-c.done:
-			ended = true
-		case <-time.After(20 * time.Millisecond):
-		case <-r.Context().Done():
-			return "", false
-		}
-		if id, ok := c.folder(); ok {
-			a.mu.Lock()
-			c.id = id
-			a.mu.Unlock()
-			return id, true
-		}
-		if ended {
-			return "", false
-		}
-	}
 }
 
 type runPage struct {

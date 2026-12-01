@@ -299,20 +299,30 @@ func mintedChart(rows []MintedRound) template.HTML {
 // The pages, each its content in the frame every page shares. A page's
 // file may keep a place, {{block "<place>" .}}{{end}}, that renders
 // nothing until a part fills it: a file assets/<page>-<part>.html that
-// defines it, read with its page.
+// defines it, read with its page; a place the frame keeps is filled by a
+// file assets/frame-<part>.html, read with every page.
 var pages = func() map[string]*template.Template {
 	m := map[string]*template.Template{}
 	for _, name := range []string{"network", "orchestrators", "node", "apps", "app", "round", "rounds", "missing",
 		"simulations", "scenario", "runs", "run", "nonetwork"} {
-		parts, err := fs.Glob(assets, "assets/"+name+"-*.html")
-		if err != nil {
-			panic(err)
-		}
-		files := append([]string{"assets/frame.html", "assets/" + name + ".html"}, parts...)
-		m[name] = template.Must(template.New(name).Funcs(funcs).ParseFS(assets, files...))
+		m[name] = readPage(assets, name)
 	}
 	return m
 }()
+
+// readPage reads page name from fsys: the frame, the page's file, and the
+// parts that fill their places.
+func readPage(fsys fs.FS, name string) *template.Template {
+	files := []string{"assets/frame.html", "assets/" + name + ".html"}
+	for _, glob := range []string{"assets/frame-*.html", "assets/" + name + "-*.html"} {
+		parts, err := fs.Glob(fsys, glob)
+		if err != nil {
+			panic(err)
+		}
+		files = append(files, parts...)
+	}
+	return template.Must(template.New(name).Funcs(funcs).ParseFS(fsys, files...))
+}
 
 // crumb is one step of the path the page's header shows.
 type crumb struct{ Label, Href string }
