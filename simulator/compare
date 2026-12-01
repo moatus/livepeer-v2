@@ -5,9 +5,9 @@
 
 Each folder is read by the record's own reader (record.py). It says whether
 the two runs are of one scenario file or of two that differ; runs of two
-files are compared as runs of one, the first file's faults and market
-deciding what is added below, and each run's bookings, cuts and lost
-tickets read under its own file. For every figure
+files are compared as runs of one, the first file's market deciding
+what is added below, and each run's bookings, cuts and lost tickets read
+under its own file. For every figure
 of the round lines (each node's fees, kept, stake, eligible reward and
 cost; capped_wei; each app's booked and its settled on each node; carried)
 it prints both runs' totals over the run, the difference, the largest
@@ -23,8 +23,10 @@ each run's acts by kind and outcome, in all and in the round with most.
 With buys on schedule it adds each round's market and reconciles the
 total spent between the runs against the network's receipts and what is
 held, printing any difference left as a reconciliation error. With
-[[faults]] it adds each fault's live figures, printed with their
-difference and never failing. It also prints the exact projection of the
+[[faults]] in either file it adds each fault's live figures, printed with
+their difference and never failing: two faults are one pair only when
+they are one event (one service, node and rounds), and a fault one run
+lacks is shown with — there. It also prints the exact projection of the
 act lines, leaving out chain-round offsets and what an act received; for
 files whose decisions read no fees it is equal in both ways. Where it
 differs, the first ten act lines that differ are a table, each run's in
@@ -196,19 +198,32 @@ def fault_figures(f: dict) -> tuple[str, list[tuple[str, int | None]]]:
     return name, cells
 
 
+def event(f: dict) -> tuple:
+    """What makes two runs' faults one event: the service, the node (none for
+    the keeper) and the rounds."""
+    return tuple(f.get(k) for k in ("service", "node", "from_round", "back_round"))
+
+
 def fault_lines(run1: dict, run2: dict) -> list[str]:
-    """Each fault in both runs, in the file's order, under A's name. Where the
-    two runs' faults in one place are of different services, each is shown
-    under its own name, — in the run that lacks it."""
+    """Each fault of A in its file's order, then each of B's that A lacks.
+    Faults that are one event in both runs are one pair under its name;
+    any other is under its own name, — in the run that lacks it."""
     out = ["", "Faults (A, B; live only, never a failure):", "",
            "| Fault | Figure | A | B | A − B |", "|---|---|---:|---:|---:|"]
-    for f1, f2 in zip(run1.get("faults") or [], run2.get("faults") or []):
-        (name1, cells1), (name2, cells2) = fault_figures(f1), fault_figures(f2)
-        if f1["service"] == f2["service"]:
-            rows = [(name1, label, x, y) for (label, x), (_, y) in zip(cells1, cells2)]
-        else:
-            rows = [(name1, label, x, None) for label, x in cells1] + [(name2, label, None, y) for label, y in cells2]
-        for name, label, x, y in rows:
+    rest = list(run2.get("faults") or [])
+    pairs = []
+    for f1 in run1.get("faults") or []:
+        f2 = next((f for f in rest if event(f) == event(f1)), None)
+        if f2 is not None:
+            rest.remove(f2)
+        pairs.append((f1, f2))
+    pairs += [(None, f2) for f2 in rest]
+    for f1, f2 in pairs:
+        name, cells1 = fault_figures(f1 or f2)
+        cells2 = fault_figures(f2)[1] if f1 and f2 else [(label, None) for label, _ in cells1]
+        if f1 is None:
+            cells1, cells2 = cells2, cells1
+        for (label, x), (_, y) in zip(cells1, cells2):
             diff = f"{x - y:,}" if isinstance(x, int) and isinstance(y, int) else "—"
             out.append(f"| {cell(name)} | {label} | {'—' if x is None else f'{x:,}'} | {'—' if y is None else f'{y:,}'} | {diff} |")
     return out
@@ -407,7 +422,7 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
                     by[x["round"]] = by.get(x["round"], 0) + 1
             cells += [f"{sum(by.values()):,}", f"{max(by.values(), default=0):,}"]
         out.append(f"| {cell(k)} | {' | '.join(cells)} |")
-    if s1.faults:
+    if s1.faults or s2.faults:
         out += fault_lines(run1, run2)
     if s1.on_schedule and run1.get("buyback") and run2.get("buyback"):
         out += market_lines(s1, s2, run1, run2, rounds1, rounds2, acts1, acts2)

@@ -3879,9 +3879,11 @@ def check_fault_compare(_: scenario.Scenario) -> None:
     """compare on a live-shaped record against the fast run of the fault
     example: the cohort's rows printed with their difference, exit 0; with
     the fault's back round changed, the exact projections differ, exit 2.
-    The report page gives the cohort by state. An orchestrator's fault
-    against a keeper's in its place, in both orders: each under its own
-    name, — in the run that lacks it."""
+    The report page gives the cohort by state. Two faults that are not one
+    event (an orchestrator's and a keeper's, atlas's and borealis's in the
+    same rounds, atlas's over different rounds) and a fault the other run
+    lacks, in both orders: each under its own name, — in the run that lacks
+    it."""
     folder = cli_fast(FORMATS / "market-calendar-faults.toml")
     if folder is None:
         return
@@ -3910,14 +3912,27 @@ def check_fault_compare(_: scenario.Scenario) -> None:
         expect("the share chart shades atlas's down rounds", page.count("<title>atlas down</title>") >= 3, True)
     keeper = FAULTED.replace('service = "orchestrator"\nnode = "atlas"\nfrom_round = 3\nback_round = 4',
                              'service = "keeper"\nfrom_round = 3\nlate_blocks = 100')
+    events = {FAULTED: "atlas down, round 3", keeper: "keeper stopped, round 3",
+              FAULTED.replace('node = "atlas"', 'node = "borealis"'): "borealis down, round 3",
+              FAULTED.replace("back_round = 4", "back_round = 5"): "atlas down, rounds 3 to 4",
+              FAULTED[:FAULTED.index("[[faults]]")]: None}
+
+    def alone(name: str, side: int) -> str:
+        """The row a fault of one run shows in a fast compare: its candidates
+        on its side, — on the other; a keeper's late blocks, — on both."""
+        if name.startswith("keeper"):
+            return f"| {name} | late blocks | — | — | — |"
+        return f"| {name} | candidates at the stop | {('0 | —', '— | 0')[side]} | — |"
+
     with tempfile.TemporaryDirectory() as tmp:
-        down, stopped = fault_run(FAULTED, Path(tmp))[1], fault_run(keeper, Path(tmp))[1]
-        for a, b, atlas in ((down, stopped, "| 0 | — |"), (stopped, down, "| — | 0 |")):
-            out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
-            rows = [f"| atlas down, round 3 | candidates at the stop {atlas} — |",
-                    "| keeper stopped, round 3 | late blocks | — | — | — |"]
-            expect(f"compare of an orchestrator's fault and a keeper's, {a.name} first",
-                   (out.returncode, out.stderr, [row in out.stdout.splitlines() for row in rows]), (2, "", [True, True]))
+        folder = {text: fault_run(text, Path(tmp))[1] for text in events}
+        for other in list(events)[1:]:
+            for a, b in ((FAULTED, other), (other, FAULTED)):
+                out = subprocess.run([str(HERE / "compare"), str(folder[a]), str(folder[b])], capture_output=True, text=True)
+                rows = [alone(events[x], side) for side, x in enumerate((a, b)) if events[x]]
+                expect(f"compare of {events[a] or 'no fault'} and {events[b] or 'no fault'}",
+                       (out.returncode, out.stderr, [row in out.stdout.splitlines() for row in rows]),
+                       (2, "", [True] * len(rows)))
 
 
 def check_compare_paid(_: scenario.Scenario) -> None:
