@@ -1,12 +1,14 @@
 # whole-cast at medium size: the same ten orchestrators, market, parameter
 # change and outage, with 20 apps (6 studio, 6 clipper, 5 newsroom, 2 render
 # and mallory-app) and 20 delegators (8 follow fees, 4 follow yield,
-# 4 wander, 3 hold, and mallory's holder), for 16 rounds.
+# 4 wander, 3 hold, and mallory's holder), for 66 rounds: about an hour
+# live. eridanus starts at round 1, as joining at round 5 with 20 apps to
+# fund overran a live round.
 #   simulator/run simulator/busy-market.toml --fast
 #   simulator/run simulator/busy-market.toml
 name = "busy-market"
 seed = 34
-rounds = 16
+rounds = 66
 
 [deployment]                              # each listed in run.json as a stand-in
 reward_delay_rounds = 1                   # the rulebook's 7: a round is claimable the next
@@ -61,7 +63,6 @@ offers = [ { capability = "dub", price_micro_usdc = 100000, capacity = 4, cost_m
 name = "eridanus"
 ticket_face_micro_usdc = 50000
 self_stake_lpt = 400
-enter_round = 5
 strategy = "claim_due"
 offers = [ { capability = "dub", price_micro_usdc = 100000, capacity = 4, cost_micro_usdc = 60000 } ]
 
