@@ -332,6 +332,17 @@ type frame struct {
 	// and, once it has ended, the block its chain was last read at.
 	Live    *liveRun
 	Stopped *uint64
+	// Side is, on a page of the app's own, the frame of the live run's
+	// chain once the app has read it: the sidebar's foot is its.
+	Side *frame
+}
+
+// Foot is the frame whose network the sidebar's foot shows.
+func (f frame) Foot() frame {
+	if f.Side != nil {
+		return *f.Side
+	}
+	return f
 }
 
 func (f frame) figure(n *Int, decimals int, unit string) string {

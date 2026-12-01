@@ -587,10 +587,20 @@ func tail(path string, n int) []string {
 // --- the pages and actions ----------------------------------------------------------
 
 // frame is the frame of an app page: the sidebar with Simulations and
-// Runs, and no network.
+// Runs, and no network of its own. Once the app has read the live run's
+// chain, the sidebar's foot is that chain's, as on its pages.
 func (a *app) frame(title, nav string, crumbs ...crumb) frame {
-	return frame{Title: title, Nav: nav, Crumbs: crumbs, Still: true, App: true, NoNetwork: true, Now: a.now(), Missing: notRead,
+	f := frame{Title: title, Nav: nav, Crumbs: crumbs, Still: true, App: true, NoNetwork: true, Now: a.now(), Missing: notRead,
 		Live: a.liveRun()}
+	a.mu.Lock()
+	t := a.net
+	read := t != nil && t.read
+	a.mu.Unlock()
+	if read {
+		side := t.e.frame(t.e.served(), "", "", "")
+		f.Side = &side
+	}
+	return f
 }
 
 type simulationsPage struct {

@@ -171,6 +171,26 @@ func TestADeployIsTakenUpAndStopped(t *testing.T) {
 	a, h, dir := deployApp(t, map[string]*fakeChain{"http://chain.one": one, "http://chain.two": two})
 	get := func(path string) string { return serveOne(h, httptest.NewRequest("GET", path, nil)).Body.String() }
 	chainOf(t, dir, 1, "http://chain.one", "atlas", "studio")
+	// The sidebar's foot of every page, the app's own and the chain's: no
+	// network, or the provider of the chain read.
+	every := []string{"/", "/runs", "/scenarios/two-apps", "/runs/scripted-1", "/compare?a=scripted-1&b=scripted-1",
+		"/network", "/rounds", "/orchestrators", "/apps"}
+	const noFoot = `<span class="dot"></span>No network is running</div>`
+	foot := func(state, want string, not ...string) {
+		t.Helper()
+		for _, path := range every {
+			_, side, _ := strings.Cut(get(path), `<aside class="sidebar">`)
+			side, _, _ = strings.Cut(side, `</aside>`)
+			if !strings.Contains(side, want) {
+				t.Errorf("%s %s: its sidebar does not say %q: %s", path, state, want, side)
+			}
+			for _, n := range not {
+				if strings.Contains(side, n) {
+					t.Errorf("%s %s: its sidebar says %q", path, state, n)
+				}
+			}
+		}
+	}
 
 	// Deploy leads to the scenario's page, which leads to the run's once it
 	// has a folder.
@@ -205,6 +225,7 @@ func TestADeployIsTakenUpAndStopped(t *testing.T) {
 	if w := serveOne(h, httptest.NewRequest("GET", "/network.json", nil)); w.Code != http.StatusNotFound {
 		t.Errorf("/network.json before the chain is read: %d %s", w.Code, w.Body.String())
 	}
+	foot("before the chain is read", noFoot, "http://chain.one")
 
 	// A second Deploy is refused, and starts nothing.
 	if w := serveOne(h, deploy("two-apps")); w.Code != http.StatusConflict || runs.Load() != 1 ||
@@ -238,11 +259,20 @@ func TestADeployIsTakenUpAndStopped(t *testing.T) {
 	if page := get("/runs/scripted-1"); !strings.Contains(page, `action="/runs/scripted-1/stop"`) {
 		t.Errorf("the running run's page has no Stop: %s", page)
 	}
+	// Every page's sidebar shows the chain read: its provider answering,
+	// the index and the round clock.
+	foot("while the chain is read", `<span class="dot ok"></span>http://chain.one</div>`, noFoot, "Round "+notRead)
 
 	// The chain stops answering as the run closes it: while the run goes,
 	// that is a failure, and the pages say so.
 	setDown(one, true)
 	waitFor(t, "the failure shows", func() bool { return strings.Contains(get("/network"), `class="banner"`) })
+	// An app page's sidebar says so too; its body, which shows no figure
+	// of the chain, has no banner.
+	if page := get("/runs"); !strings.Contains(page, `<span class="dot bad"></span>http://chain.one</div>`) ||
+		strings.Contains(page, `class="banner"`) || strings.Contains(page, `class="notread"`) {
+		t.Errorf("/runs while the chain fails: %s", page)
+	}
 
 	// Stop, pressed three times, sends one SIGTERM; the run's page then
 	// shows its outcome.
@@ -283,6 +313,7 @@ func TestADeployIsTakenUpAndStopped(t *testing.T) {
 	if page := get("/orchestrators"); !strings.Contains(page, "atlas") {
 		t.Error("Orchestrators lost its last read")
 	}
+	foot("after the run ended", noFoot, "http://chain.one")
 	if r := readingOf(t, h); r != nil {
 		t.Errorf("runs.json says reading %q after the run ended", *r)
 	}

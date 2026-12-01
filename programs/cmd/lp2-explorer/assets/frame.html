@@ -22,17 +22,7 @@
 </ul>
 </nav>
 <div class="spacer"></div>
-{{if .NoNetwork}}<div class="foot">
-<div><div class="label">Network</div><div class="value"><span class="dot"></span>No network is running</div></div>
-</div>
-{{else}}<div class="foot">
-<div><div class="label">RPC provider</div>
-<div class="value"><span class="dot {{.Answering}}"></span>{{.Head.RPC.Provider}}</div>
-<div class="sub">{{if eq .Answering "ok"}}answering{{else if eq .Answering "bad"}}not answering{{else}}not asked yet{{end}}{{with .Head.RPC.NewestBlock}}; newest block {{.}}, {{$.Ago $.Head.RPC.NewestBlockTime}}{{end}}</div></div>
-<div><div class="label">Index</div><div class="value">{{.Progress}}</div></div>
-<a class="clock" href="/network">{{with .Clock}}{{ring 28 3 .Progress}}<span><span class="value">Round {{.Round}}</span><br><span class="sub">{{.Into}} of {{.Length}} blocks</span></span>{{else}}{{ring 28 3 0}}<span><span class="value">Round {{$.Missing}}</span></span>{{end}}</a>
-</div>
-{{end}}</aside>
+{{template "foot" .Foot}}</aside>
 <div class="main"><div class="panel">
 <header class="topbar">
 <nav class="crumbs" aria-label="Where you are">{{range $i, $c := .Crumbs}}{{if $i}}<span class="sep">›</span>{{end}}{{if $c.Href}}<a href="{{$c.Href}}">{{$c.Label}}</a>{{else}}<span>{{$c.Label}}</span>{{end}}{{end}}</nav>
@@ -49,6 +39,17 @@
 </body>
 </html>
 {{end}}
+{{define "foot"}}{{if .NoNetwork}}<div class="foot">
+<div><div class="label">Network</div><div class="value"><span class="dot"></span>No network is running</div></div>
+</div>
+{{else}}<div class="foot">
+<div><div class="label">RPC provider</div>
+<div class="value"><span class="dot {{.Answering}}"></span>{{.Head.RPC.Provider}}</div>
+<div class="sub">{{if eq .Answering "ok"}}answering{{else if eq .Answering "bad"}}not answering{{else}}not asked yet{{end}}{{with .Head.RPC.NewestBlock}}; newest block {{.}}, {{$.Ago $.Head.RPC.NewestBlockTime}}{{end}}</div></div>
+<div><div class="label">Index</div><div class="value">{{.Progress}}</div></div>
+<a class="clock" href="/network">{{with .Clock}}{{ring 28 3 .Progress}}<span><span class="value">Round {{.Round}}</span><br><span class="sub">{{.Into}} of {{.Length}} blocks</span></span>{{else}}{{ring 28 3 0}}<span><span class="value">Round {{$.Missing}}</span></span>{{end}}</a>
+</div>
+{{end}}{{end}}
 {{define "fees"}}<div class="card">{{if .Read}}{{if .Rows}}{{bars (.Recent .Rows 48)}}<div class="axis"><span>Round {{(index (.Recent .Rows 48) 0).Round}}</span><span>Round {{(index (.Newest .Rows 1) 0).Round}}</span></div>{{end}}{{end}}
 <table><tr><th>Round</th><th class="n">Fees</th><th class="n">Node amount</th><th class="n">Network amount</th></tr>
 {{if .Read}}{{range .Newest .Rows 30}}<tr><td>{{.Round}}</td><td class="n">{{$.USDC .Fees}}</td><td class="n">{{$.USDC .Node}}</td><td class="n">{{$.USDC .Network}}</td></tr>
