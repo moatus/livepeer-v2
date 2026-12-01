@@ -21,6 +21,7 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -56,16 +57,34 @@ def sh(argv: list[str], cwd: Path | None = None, env: dict | None = None) -> str
     """argv's output. A step stopped while it runs (the run's SIGTERM, a
     Ctrl-C) ends it and every process it started: git, pip, go and uv each
     start helpers of their own, so the step has a process group of its own,
-    which is killed whole."""
-    with subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                          start_new_session=True) as step:
-        try:
-            stdout, stderr = step.communicate()
-        except BaseException:
+    which is sent SIGKILL whole. A SIGTERM or SIGINT that comes while the
+    step is being started is held until its group is known, then acted on."""
+    held: dict[int, object] = {}
+    caught: list[int] = []
+    if threading.current_thread() is threading.main_thread():  # only the main thread may set a handler
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            if signal.getsignal(signum) is not None:
+                held[signum] = signal.signal(signum, lambda n, _frame: caught.append(n))
+
+    def release() -> None:
+        while held:
+            signum, handler = held.popitem()
+            signal.signal(signum, handler)
+    step = None
+    try:
+        step = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True)
+        release()
+        if caught:
+            signal.raise_signal(caught[0])  # under the run's own handler, with the group known
+        stdout, stderr = step.communicate()
+    except BaseException:
+        release()
+        if step is not None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(step.pid, signal.SIGKILL)
             step.wait()
-            raise
+        raise
     if step.returncode != 0:
         raise NotReady(f"{' '.join(argv[:3])} ... failed: {(stderr or stdout).strip()[-600:]}")
     return stdout.strip()
