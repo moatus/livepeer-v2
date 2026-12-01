@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import copy
 import html
+import io
 import dataclasses
 import functools
 import json
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import types
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -1311,6 +1313,11 @@ def check_describe(_: scenario.Scenario) -> None:
     example = [json.loads(line) for line in (EXAMPLES / "describe.jsonl").read_text().splitlines()]
     expect("describe on the example's files", describe(HERE / "two-apps.toml", FORMATS / "wrong" / "UNKNOWN_NAME.toml"),
            example)
+    with tempfile.TemporaryDirectory() as tmp:
+        indented = Path(tmp) / "two-apps.toml"
+        indented.write_text("\n" + re.sub(r"(?m)^#", "    #", (HERE / "two-apps.toml").read_text()))
+        expect("describe: a leading comment indented, after a blank line", [d["says"] for d in describe(indented)],
+               [example[0]["says"]])
     shipped = sorted(HERE.glob("*.toml"))
     read = [scenario.read(path) for path in shipped]
     expect("describe on each shipped file: the reader's counts",
@@ -1324,10 +1331,23 @@ def check_describe(_: scenario.Scenario) -> None:
            [(path.name, code(path), [None] * len(counts)) for path in wrong])
 
 
+def run_module() -> types.ModuleType:
+    """simulator/run as a module, to watch what it does from inside."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader("run_command", str(HERE / "run"))
+    run = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(run)
+    return run
+
+
 def check_status(_: scenario.Scenario) -> None:
-    """run --status against its example: a fast run writes the file whole,
-    naming its own record folder and no network; a refused file writes none;
-    a live run, started again inside its own environment, keeps the flag."""
+    """run --status against its example: a fast run writes the file, naming
+    its own record folder and no network, renamed into place whole before the
+    rounds start; a refused file writes none; a status file that is a folder
+    or cannot be written is "could not run" and leaves no run; a live run,
+    started again inside its own environment, keeps the flag."""
     example = json.loads((EXAMPLES / "status.json").read_text())
     with tempfile.TemporaryDirectory() as tmp:
         status, refused = Path(tmp) / "status.json", Path(tmp) / "refused.json"
@@ -1349,14 +1369,53 @@ def check_status(_: scenario.Scenario) -> None:
         out = subprocess.run([str(HERE / "run"), str(FORMATS / "wrong" / "UNKNOWN_NAME.toml"), "--fast", "--status",
                               str(refused)], capture_output=True, text=True, timeout=60)
         expect("a refused file writes no status file", (out.returncode, refused.exists()), (1, False))
+        runs = sorted(RUNS.glob("two-apps-*"))
+        folder = Path(tmp) / "folder"
+        folder.mkdir()
+        out = subprocess.run([str(HERE / "run"), str(HERE / "two-apps.toml"), "--fast", "--status", str(folder)],
+                             capture_output=True, text=True, timeout=60)
+        expect("--status naming a folder: could not run, said on one line, and no run or file left",
+               (out.returncode, out.stdout.startswith("could not run: "), len(out.stdout.splitlines()), out.stderr,
+                sorted(p.name for p in Path(tmp).iterdir()), list(folder.iterdir()), sorted(RUNS.glob("two-apps-*"))),
+               (2, True, 1, "", ["folder", status.name], [], runs))
 
-    import importlib.machinery
-    import importlib.util
-    from unittest import mock
+    run = run_module()
+    # The file is there before the rounds start, and only ever whole: it is renamed into place, once, from complete
+    # JSON beside it.
+    with tempfile.TemporaryDirectory() as tmp:
+        status, seen, played = Path(tmp) / "status.json", [], []
+        real_replace, real_play = os.replace, run.play.play
 
-    loader = importlib.machinery.SourceFileLoader("run_command", str(HERE / "run"))
-    run = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(run)
+        def replace(src, dst, *args, **kwargs):
+            if Path(dst) == status:
+                seen.append((Path(src).parent == status.parent, json.loads(Path(src).read_text()), status.exists(),
+                             bool(played)))
+            return real_replace(src, dst, *args, **kwargs)
+
+        def play(*args, **kwargs):
+            played.append(True)
+            return real_play(*args, **kwargs)
+        with (mock.patch.object(run.os, "replace", replace), mock.patch.object(run.play, "play", play),
+              contextlib.redirect_stdout(io.StringIO())):
+            run.fast(HERE / "two-apps.toml", scenario.read(HERE / "two-apps.toml"), status)
+        folder = json.loads(status.read_text())["run"] if status.exists() else None
+        expect("the status file: renamed once from complete JSON beside it, before it existed and before the rounds",
+               seen, [(True, {"run": folder, "network": None}, False, False)])
+        if folder:
+            shutil.rmtree(RUNS / folder, ignore_errors=True)
+    # A status file that cannot be written once the run has its folder: could not run, and nothing left.
+    with tempfile.TemporaryDirectory() as tmp:
+        status, runs, said = Path(tmp) / "status.json", sorted(RUNS.glob("two-apps-*")), io.StringIO()
+
+        def refuse(src, dst, *args, **kwargs):
+            if Path(dst) == status:
+                raise PermissionError(13, "Permission denied", str(dst))
+            return real_replace(src, dst, *args, **kwargs)
+        with mock.patch.object(run.os, "replace", refuse), contextlib.redirect_stdout(said):
+            code = run.fast(HERE / "two-apps.toml", scenario.read(HERE / "two-apps.toml"), status)
+        expect("a status file that cannot be written: could not run, said once, and no run or file left",
+               (code, said.getvalue().startswith("could not run: "), len(said.getvalue().splitlines()),
+                list(Path(tmp).iterdir()), sorted(RUNS.glob("two-apps-*"))), (2, True, 1, [], runs))
 
     class Started(Exception):
         pass

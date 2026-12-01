@@ -10,9 +10,10 @@ Prints one JSON object a line, one per file, in the order given:
      "apps": 2, "orchestrators": 1, "delegators": 0, "rounds": 3, "refused": null}
 
 `file` is the file's name without its folder. `says` is the first sentence
-of the comment the file starts with, on one line: up to the first `.` or `?`
-that a space or the comment's end follows, or the whole comment when it has
-none; null when the file starts with no comment. `name` and the counts are
+of the comment the file starts with (after any blank lines, its lines indented
+or not), on one line: up to the first `.` or `?` that a space or the
+comment's end follows, or the whole comment when it has none; null when the
+file starts with no comment. `name` and the counts are
 the reader's (scenario.py), a counted entry counting each member. A file the
 reader refuses has `name` and the counts null and `refused` as the reader
 raised it: {"code": "UNKNOWN_NAME", "name": <the entry at fault>, "detail": ...}.
@@ -37,8 +38,11 @@ def says(text: str) -> str | None:
     """The first sentence of the comment lines the file starts with."""
     lines = []
     for line in text.splitlines():
+        line = line.strip()  # TOML lets a comment be indented, and a file start with blank lines
         if not line.startswith("#"):
-            break
+            if line or lines:
+                break
+            continue
         lines.append(line[1:])
     comment = " ".join(" ".join(lines).split())
     if not comment:

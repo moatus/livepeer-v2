@@ -31,7 +31,8 @@ a record whose round lines' own sums differ from what they are summed from.
 folder from the run itself: as soon as the record folder exists the run
 writes <file>, whole and by rename, as {"run": <the folder's name>,
 "network": null}. A run that ends before it has a folder (a refused file,
-could not run) writes nothing there.
+could not run) writes nothing there. A <file> that is a folder, or cannot be
+written, is "could not run", and no run is left.
 
 Exit 0 RECONCILED (or, with --estimate, printed), 1 any other outcome or a refused file, 2 could not run.
 LP2_DEMO_PORT_BASE moves the ports, as for the demo. A live run lays out its
@@ -46,6 +47,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -139,14 +141,22 @@ def frame(s: scenario.Scenario, way: str, started: time.struct_time, first_chain
             "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
 
 
-def write_status(status: Path | None, folder: Path) -> None:
+def write_status(status: Path | None, folder: Path) -> bool:
     """--status: the run's folder, written whole by rename, so a reader never
-    sees part of the file."""
+    sees part of the file. One that cannot be written is "could not run": the
+    folder just made is removed, so no run is left that never ends."""
     if status is None:
-        return
+        return True
     part = status.with_name(f".{status.name}.{os.getpid()}")
-    part.write_text(json.dumps({"run": folder.name, "network": None}) + "\n")
-    os.replace(part, status)
+    try:
+        part.write_text(json.dumps({"run": folder.name, "network": None}) + "\n")
+        os.replace(part, status)
+    except OSError as error:
+        part.unlink(missing_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        say(f"could not run: the --status file could not be written: {error}")
+        return False
+    return True
 
 
 def fast(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
@@ -164,7 +174,8 @@ def fast(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
                 start["stand_ins"], start["changed_parameters"])
     rec = record.Record(folder, s, path.read_text(), run)
     folder = rec.folder  # another run of the file in the same second has the plain name: this one's has a suffix
-    write_status(status, folder)
+    if not write_status(status, folder):
+        return 2
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, fast")
     say(f"  the record: {folder}")
@@ -231,7 +242,9 @@ def live(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
         return 1
     rec = record.Record(folder, s, path.read_text(), run)
     folder = rec.folder  # another run of the file in the same second has the plain name: this one's has a suffix
-    write_status(status, folder)
+    if not write_status(status, folder):
+        world.close()
+        return 2
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, live")
     say(f"  the record: {folder}")
@@ -308,8 +321,8 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1 or argv[0].startswith("-"):
         say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:7]))
         return 2
-    if status is not None and not status.parent.is_dir():
-        say(f"could not run: --status names a file in {status.parent}, which is not a folder")
+    if status is not None and (status.is_dir() or not status.parent.is_dir()):
+        say(f"could not run: --status names {status}, which is a folder or in no folder")
         return 2
     path = Path(argv[0]).resolve()
     try:
