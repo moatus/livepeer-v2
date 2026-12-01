@@ -1,1 +1,1 @@
-{{define "running"}}{{with .Live}}<a class="badge sim" href="{{if .ID}}/runs/{{pathEscape .ID}}{{else}}/scenarios/{{pathEscape .Scenario}}{{end}}">Running: {{if .ID}}{{.ID}}{{else}}{{.Scenario}}, starting{{end}}</a>{{end}}{{end}}
+{{define "running"}}{{with .Live}}<a class="badge sim" href="{{if .ID}}/runs/{{pathEscape .ID}}{{else}}/scenarios/{{pathEscape .Scenario}}?deployed{{end}}">Running: {{if .ID}}{{.ID}}{{else}}{{.Scenario}}, starting{{end}}</a>{{end}}{{end}}

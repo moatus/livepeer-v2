@@ -5,7 +5,8 @@ package main
 // POST /runs with way=live starts `run <file> --explorer <the app> --status
 // <file>`, one at a time: while one is held a second is answered 409 and
 // starts nothing. From then the app holds no reader, index or snapshot of
-// an earlier run, and the chain pages show the no-network card. Deploy
+// an earlier run, and the chain pages show the no-network card until the
+// new reader has read the run's chain, whatever its provider answers. Deploy
 // answers with the scenario's page, which shows the run's lines and loads
 // again until the run has a folder, then leads to the run's page.
 //
@@ -23,7 +24,7 @@ package main
 // stops and the chain pages keep their last read, under one line saying
 // the network stopped and the block the figures are of, with no failure
 // banner, until the next deploy. Closing the app stops its runs the same
-// way and waits for them.
+// way and waits for them; a run not started by then is not started.
 
 import (
 	"context"
@@ -55,6 +56,9 @@ const liveRequestsPerSecond = 500
 // followEvery is how often the app reads a live run's status file and
 // looks whether its reader has read the chain.
 const followEvery = 50 * time.Millisecond
+
+// errClosing is why no run starts once the app has begun to stop its runs.
+var errClosing = errors.New("the app is closing")
 
 // dial reaches a live run's chain: the one way the app does.
 var dial = func(ctx context.Context, rpcURL string, waits *chain.RetryAfter) (index.Caller, error) {
@@ -109,8 +113,9 @@ type taken struct {
 	done   chan struct{} // closed when its loop has ended
 	once   sync.Once
 	// Under the app's lock:
-	read  bool // it has read the chain: runs.json says the run is reading
-	ended bool // the run has ended: the loop is stopped, its last read kept
+	read  bool // it has read the chain: the chain pages are its, and while the run goes, runs.json says reading
+	over  bool // the run has ended: nothing is reading
+	ended bool // the run has ended and the loop is stopped: its last read is kept under the stopped line
 }
 
 // halt stops the reader's loop and waits for it.
@@ -149,7 +154,10 @@ func (a *app) deploy(w http.ResponseWriter, r *http.Request, s scenarioFile) {
 	if old != nil {
 		old.close()
 	}
-	os.RemoveAll(a.indexDir())
+	if err := os.RemoveAll(a.indexDir()); err != nil {
+		a.writeScenario(w, http.StatusInternalServerError, s, "the run could not start: the index of the earlier run could not be emptied: "+err.Error())
+		return
+	}
 	c, err := a.startRun(s, "--explorer", a.self)
 	if err != nil {
 		a.writeScenario(w, http.StatusInternalServerError, s, "the run could not start: "+err.Error())
@@ -230,8 +238,7 @@ func (a *app) takeUp(c *child, n *network) (*taken, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := a.indexDir()
-	os.RemoveAll(dir)
+	dir := a.indexDir() // emptied when the Deploy was accepted
 	ix, err := index.Open(dir, cfg.first, 5000)
 	if err != nil {
 		return nil, err
@@ -273,7 +280,7 @@ func (a *app) ended(c *child) {
 	t := a.net
 	mine := t != nil && t.run == c
 	if mine {
-		t.read = false
+		t.over = true
 	}
 	a.mu.Unlock()
 	if !mine {
@@ -290,7 +297,7 @@ func (a *app) ended(c *child) {
 	if drop {
 		a.net = nil
 	} else if a.net == t {
-		t.ended = true
+		t.ended, t.read = true, true
 	}
 	a.mu.Unlock()
 	if drop {
@@ -312,13 +319,15 @@ func (a *app) chainFrame(t *taken, f *frame) {
 	}
 }
 
-// chainPage is a page of the chain: the live run's, once the app reads it,
-// else the no-network card (for a document, 404 saying so).
+// chainPage is a page of the chain: the live run's, once the app has read
+// it, else the no-network card (for a document, 404 saying so), whatever
+// its provider answers before that first read.
 func (a *app) chainPage(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	t := a.net
+	read := t != nil && t.read
 	a.mu.Unlock()
-	if t != nil {
+	if read {
 		t.h.ServeHTTP(w, r)
 		return
 	}
@@ -335,7 +344,7 @@ func (a *app) chainPage(w http.ResponseWriter, r *http.Request) {
 func (a *app) reading() *string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if t := a.net; t != nil && t.read && !t.ended && t.run.id != "" {
+	if t := a.net; t != nil && t.read && !t.over && t.run.id != "" {
 		id := t.run.id
 		return &id
 	}
@@ -463,6 +472,7 @@ func (a *app) stop(w http.ResponseWriter, r *http.Request) {
 func (a *app) close() {
 	var ends []chan struct{}
 	a.mu.Lock()
+	a.closing = true
 	for c := range a.children {
 		if !c.stopped {
 			c.stopped = true

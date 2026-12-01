@@ -23,7 +23,7 @@
 </nav>
 <div class="spacer"></div>
 {{if .NoNetwork}}<div class="foot">
-<div><div class="label">Network</div><div class="value"><span class="dot{{if .Live}} ok{{end}}"></span>{{with .Live}}{{.Scenario}}, live{{else}}No network is running{{end}}</div></div>
+<div><div class="label">Network</div><div class="value"><span class="dot"></span>No network is running</div></div>
 </div>
 {{else}}<div class="foot">
 <div><div class="label">RPC provider</div>

@@ -94,6 +94,7 @@ type app struct {
 	children map[*child]bool // each run whose child the app holds
 	seq      int
 	live     *child // the newest live run, held or ended
+	closing  bool   // the app is stopping its runs: it starts no other
 	net      *taken // the reader of the live run's chain; nil while none is read
 }
 
@@ -468,11 +469,18 @@ func (a *app) startRun(s scenarioFile, way ...string) (*child, error) {
 	// Its own process group: a Ctrl-C at the explorer's terminal reaches
 	// the explorer, which stops its runs with one SIGTERM each (deploy.go).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Started and held under the lock that closing the app takes: every
+	// child started is one close finds, or none starts once it has begun.
+	a.mu.Lock()
+	if a.closing {
+		a.mu.Unlock()
+		return nil, errClosing
+	}
 	if err := cmd.Start(); err != nil {
+		a.mu.Unlock()
 		return nil, err
 	}
 	c.proc = cmd.Process
-	a.mu.Lock()
 	a.children[c] = true
 	a.mu.Unlock()
 	go func() {

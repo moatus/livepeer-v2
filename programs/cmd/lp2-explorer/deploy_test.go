@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,19 +27,21 @@ import (
 // test left in network-<n>.json into its status file. It ends RECONCILED
 // when the file end-<n> appears; one SIGTERM ends it INCOMPLETE, "the run
 // was stopped", half a second later, as simulator/run closes its chain.
-// Every SIGTERM it gets is a line of its folder's terms file. Asked for
-// an estimate, it prints the file estimate, or fails when there is none.
+// Every SIGTERM it gets is a line of the file terms-<n>. While the file
+// hold is there, it names no folder. Asked for an estimate, it prints the
+// file estimate, or fails when there is none.
 const scriptedRun = `#!/bin/sh
 here=$(dirname "$0")
 if [ "$2" = "--estimate" ]; then cat "$here/estimate" 2>/dev/null; exit $?; fi
-status=$5
+for arg; do [ "$prev" = "--status" ] && status=$arg; prev=$arg; done
 n=$(($(cat "$here/count" 2>/dev/null || echo 0) + 1))
 echo $n > "$here/count"
 id=scripted-$n
 runs="$here/../.cache/simulator/runs/$id"
 echo "setting up $id"
 stopped=
-trap 'echo TERM >> "$runs/terms"; stopped=1' TERM
+trap 'echo TERM >> "$here/terms-$n"; stopped=1' TERM
+until [ ! -e "$here/hold" ] || [ -n "$stopped" ]; do sleep 0.02; done
 mkdir -p "$runs"
 outcome() { printf '{"name":"two-apps","way":"live","started_utc":"2026-12-01T00:00:0%sZ","outcome":{"code":"%s","round":null,"detail":"%s"}}' $n "$1" "$2" > "$runs/run.json"; }
 outcome INCOMPLETE "the run has not ended"
@@ -189,8 +194,16 @@ func TestADeployIsTakenUpAndStopped(t *testing.T) {
 	if r := readingOf(t, h); r != nil {
 		t.Errorf("runs.json says reading %q before the chain is read", *r)
 	}
-	if page := get("/orchestrators"); strings.Contains(page, "atlas") {
-		t.Error("Orchestrators names the node before the chain is read")
+	// Until then the chain pages are the no-network card, with no failure
+	// banner, whatever the new provider answers.
+	for _, path := range []string{"/network", "/rounds", "/rounds/1", "/orchestrators", "/apps"} {
+		if page := get(path); strings.Contains(page, "atlas") || strings.Contains(page, `class="banner"`) ||
+			!strings.Contains(page, `<p class="empty">`+noNetwork+`</p>`) {
+			t.Errorf("%s before the chain is read: %s", path, page)
+		}
+	}
+	if w := serveOne(h, httptest.NewRequest("GET", "/network.json", nil)); w.Code != http.StatusNotFound {
+		t.Errorf("/network.json before the chain is read: %d %s", w.Code, w.Body.String())
 	}
 
 	// A second Deploy is refused, and starts nothing.
@@ -235,7 +248,7 @@ func TestADeployIsTakenUpAndStopped(t *testing.T) {
 	// shows its outcome.
 	// Signals of one kind that arrive together are one: each press after
 	// the first comes once the run has taken the first.
-	terms := filepath.Join(a.data, "runs", "scripted-1", "terms")
+	terms := filepath.Join(dir, "terms-1")
 	for i := range 3 {
 		r := httptest.NewRequest("POST", "/runs/scripted-1/stop", nil)
 		r.Host = "127.0.0.1:8080"
@@ -301,7 +314,7 @@ func TestADeployIsTakenUpAndStopped(t *testing.T) {
 
 	// Closing the app stops its run the same way: one SIGTERM, and waits.
 	a.close()
-	if terms, _ := os.ReadFile(filepath.Join(a.data, "runs", "scripted-2", "terms")); string(terms) != "TERM\n" {
+	if terms, _ := os.ReadFile(filepath.Join(dir, "terms-2")); string(terms) != "TERM\n" {
 		t.Errorf("closing the app sent %q, not one SIGTERM", terms)
 	}
 	if row := a.runRow("scripted-2"); row.State != stateEnded || row.Outcome.Detail != "the run was stopped" {
@@ -344,5 +357,99 @@ func TestARunThatEndsLeavesItsLastRead(t *testing.T) {
 	})
 	if strings.Contains(page, `class="banner"`) {
 		t.Errorf("after a run whose chain was never read: %s", page)
+	}
+}
+
+// The Running link every page carries, followed while the run has no
+// folder yet, shows its setup and then leads to the run's page once the
+// folder appears, as Deploy's own answer does.
+func TestTheRunningLinkLeadsToTheRunOnceItHasAFolder(t *testing.T) {
+	_, h, dir := deployApp(t, nil)
+	os.WriteFile(filepath.Join(dir, "hold"), nil, 0o644)
+	if w := serveOne(h, deploy("two-apps")); w.Code != http.StatusSeeOther {
+		t.Fatalf("Deploy: %d", w.Code)
+	}
+	var link string
+	waitFor(t, "the run says its first line", func() bool {
+		page := serveOne(h, httptest.NewRequest("GET", "/network", nil)).Body.String()
+		m := regexp.MustCompile(`<a class="badge sim" href="([^"]+)">Running: two-apps, starting</a>`).FindStringSubmatch(page)
+		if m == nil {
+			t.Fatalf("/network names no starting run: %s", page)
+		}
+		link = html.UnescapeString(m[1])
+		w := serveOne(h, httptest.NewRequest("GET", link, nil))
+		return w.Code == http.StatusOK && strings.Contains(w.Body.String(), "setting up scripted-1")
+	})
+	page := serveOne(h, httptest.NewRequest("GET", link, nil)).Body.String()
+	if !strings.Contains(page, `<meta http-equiv="refresh" content="2">`) {
+		t.Errorf("the page the link leads to does not load again: %s", page)
+	}
+	os.Remove(filepath.Join(dir, "hold"))
+	waitFor(t, "the link leads to the run's page", func() bool {
+		w := serveOne(h, httptest.NewRequest("GET", link, nil))
+		return w.Code == http.StatusSeeOther && w.Header().Get("Location") == "/runs/scripted-1"
+	})
+}
+
+// Closing the app while a Deploy or a Preview is starting its run leaves
+// no child it does not signal: the run is started and sent one SIGTERM,
+// or it is not started at all.
+func TestClosingDuringALaunchLeavesNoChildUnsignalled(t *testing.T) {
+	for _, way := range []string{"live", "fast"} {
+		a, h, dir := deployApp(t, nil)
+		a.wait = 200 * time.Millisecond
+		entered, release := make(chan bool), make(chan bool)
+		was := command
+		command = func(name string, args ...string) *exec.Cmd {
+			if filepath.Base(name) == "run" && !slices.Contains(args, "--estimate") {
+				entered <- true
+				<-release
+			}
+			return was(name, args...)
+		}
+		r := deploy("two-apps")
+		if way == "fast" {
+			r = preview("two-apps")
+		}
+		answered := make(chan int)
+		go func() { answered <- serveOne(h, r).Code }()
+		<-entered
+		closed := make(chan bool)
+		go func() { a.close(); closed <- true }()
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: closing the app did not end", way)
+		}
+		close(release)
+		code := <-answered
+		command = was
+		time.Sleep(300 * time.Millisecond)
+		_, err := os.Stat(filepath.Join(dir, "count"))
+		started := err == nil
+		terms, _ := os.ReadFile(filepath.Join(dir, "terms-1"))
+		if started && string(terms) != "TERM\n" {
+			t.Errorf("%s: a run started as the app closed got %q, not one SIGTERM (answer %d)", way, terms, code)
+		}
+		if !started && (code == http.StatusSeeOther || len(a.running()) != 0) {
+			t.Errorf("%s: no run started, yet the answer is %d with %d held", way, code, len(a.running()))
+		}
+	}
+}
+
+// A Deploy whose earlier index cannot be emptied starts nothing and says why.
+func TestADeployWhoseIndexCannotBeEmptied(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes any file")
+	}
+	runs := counted(t)
+	a, h, _ := deployApp(t, nil)
+	index := a.indexDir()
+	os.MkdirAll(filepath.Join(index, "pages"), 0o755)
+	os.Chmod(index, 0o555)
+	t.Cleanup(func() { os.Chmod(index, 0o755) })
+	w := serveOne(h, deploy("two-apps"))
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "could not be emptied") || runs.Load() != 0 {
+		t.Errorf("Deploy with an index that cannot be emptied: %d, %d run(s): %s", w.Code, runs.Load(), w.Body.String())
 	}
 }
