@@ -1447,27 +1447,38 @@ def check_status(_: scenario.Scenario) -> None:
             FAILURES.append("a live run was not started again in its environment")
 
 
+ADDRESSES = {k: "0x%040x" % i for i, k in enumerate(
+    ("Controller", "Parameters", "StakeLedger", "Claims", "MockUSDC", "TestLPT"), 1)}  # the contracts, for the stub runs
+
+
 class StubExplorer:
     """An explorer as a live run given one sees it: runs.json says which run
-    it is reading, and /rounds/<r>.json each round it holds. stop() closes it,
-    so nothing answers there."""
+    it is reading, and /rounds/<r>.json each round it holds. From `slow_from`
+    (time.monotonic()) on it takes `slow` seconds over each answer; stop()
+    closes it, so nothing answers there."""
 
     def __init__(self, reading: str | None = None, rounds: dict | None = None):
         import http.server
         import threading
-        self.reading, self.rounds = reading, rounds or {}
+        import time
+        self.reading, self.rounds, self.slow_from, self.slow = reading, rounds or {}, None, 0.0
         stub = self
 
         class Page(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                if stub.slow_from is not None and time.monotonic() >= stub.slow_from:
+                    time.sleep(stub.slow)
                 doc = ({"reading": stub.reading, "runs": []} if self.path == "/runs.json"
                        else stub.rounds.get(self.path))
                 body = json.dumps(doc).encode()
-                self.send_response(200 if doc is not None else 404)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(200 if doc is not None else 404)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:  # the run stopped waiting for this answer
+                    pass
 
             def log_message(self, *_):
                 pass
@@ -1487,16 +1498,17 @@ def given_run(stub: StubExplorer, rounds=None, reading_once_told: bool = False, 
     (chain round, its end block), read as the run reads them after its last
     round (with `stop_first`, once the stub has stopped), and then the run is
     stopped, as by SIGTERM. What the run said, its exit, outcome and explorer
-    figures, its status file, whether it closed its chain, and how long it took."""
+    figures, its status file, the processes it started, whether it closed its
+    chain, and how long it took."""
     import time
 
     import live
     run = run_module()
     s = scenario.read(HERE / "two-apps.toml")
-    said, closed = io.StringIO(), []
+    said, closed, started = io.StringIO(), [], []
 
     def start(self):
-        self.start_explorer(Path(tmp) / "labels.json")
+        self.start_explorer(Path("/labels.json"))
         return {}
 
     def close(self):
@@ -1517,9 +1529,9 @@ def given_run(stub: StubExplorer, rounds=None, reading_once_told: bool = False, 
             stub.reading = name  # the explorer takes the chain up once it is told it
     with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(live, "EXPLORER_WAIT", 1),
           mock.patch.object(live.LiveWorld, "start", start), mock.patch.object(live.LiveWorld, "close", close),
+          mock.patch.object(live.c, "start", lambda name, argv, cwd=None: started.append(name)),
           mock.patch.object(run.play, "play", play), mock.patch.object(run, "status_file", status_file),
-          mock.patch.dict(live.c.C, {k: "0x%040x" % i for i, k in enumerate(
-              ("Controller", "Parameters", "StakeLedger", "Claims", "MockUSDC", "TestLPT"), 1)}),
+          mock.patch.dict(live.c.C, ADDRESSES),
           mock.patch.dict(live.c.ADDR, {o.name: "0x%040x" % (100 + i) for i, o in enumerate(s.orchestrators)}),
           contextlib.redirect_stdout(said)):
         status, began = Path(tmp) / "status.json", time.monotonic()
@@ -1530,21 +1542,22 @@ def given_run(stub: StubExplorer, rounds=None, reading_once_told: bool = False, 
     kept = json.loads((folder / "run.json").read_text()) if (folder / "run.json").is_file() else {}
     shutil.rmtree(folder, ignore_errors=True)
     return {"code": code, "outcome": kept.get("outcome"), "rounds": (kept.get("explorer") or {}).get("rounds"),
-            "status": told, "closed": closed == [True], "took": took, "said": said.getvalue()}
+            "status": told, "started": started, "closed": closed == [True], "took": took, "said": said.getvalue()}
 
 
 def check_given_explorer(_: scenario.Scenario) -> None:
     """run --explorer: a live run given an explorer starts none of its own,
     writes into its status file the values it would start one with, and takes
     no figure from it until the explorer's runs.json says it reads this run's
-    chain. One that never says so, or says so and then gives no answer for the
-    wait, ends the run INCOMPLETE, saying which, and the chain is closed. The
-    waits are shortened to a second; no chain is started."""
+    chain. One that never says so within the wait, or says so and then gives
+    no answer for the wait, ends the run INCOMPLETE, saying which, and the
+    chain is closed. A run's own explorer is read as before. The waits are
+    shortened to seconds; no chain is started."""
+    import time
+
     import live
     example = json.loads((EXAMPLES / "status.json").read_text())["network"]
     s = scenario.read(HERE / "two-apps.toml")
-    addresses = {k: "0x%040x" % i for i, k in enumerate(
-        ("Controller", "Parameters", "StakeLedger", "Claims", "MockUSDC", "TestLPT"), 1)}
 
     # Setup checks its ports before anything starts: the explorer's only when it starts its own.
     class Checked(Exception):
@@ -1565,55 +1578,63 @@ def check_given_explorer(_: scenario.Scenario) -> None:
         w.loop.close()
     expect("the ports setup checks hold the explorer's only when the run starts its own", names, [True, False])
 
-    # Its own explorer: today's arguments. Given one: no explorer started, and the same values as the network.
-    started, told = [], []
+    # Its own explorer: today's arguments.
+    started = []
+    with (mock.patch.object(live.c, "start", lambda name, argv, cwd=None: started.append((name, argv))),
+          mock.patch.dict(live.c.C, ADDRESSES), mock.patch.dict(live.c.PORT, {"explorer": 27714})):
+        w = live.LiveWorld.__new__(live.LiveWorld)
+        w.say = lambda line: None
+        w.start_explorer(Path("/labels.json"))
+        today = [str(live.c.RUN / "bin" / "lp2-explorer"), "--rpc-url", live.c.RPC,
+                 "--controller-address", ADDRESSES["Controller"], "--parameters-address", ADDRESSES["Parameters"],
+                 "--stake-ledger-address", ADDRESSES["StakeLedger"], "--claims-address", ADDRESSES["Claims"],
+                 "--usdc-address", ADDRESSES["MockUSDC"], "--lpt-address", ADDRESSES["TestLPT"], "--first-block", "0",
+                 "--index-dir", str(live.c.RUN / "explorer-index"), "--listen", "127.0.0.1:27714",
+                 "--labels", "/labels.json", "--requests-per-second", "500"]
+    argv = started[0][1] if started else []
+    expect("without --explorer, the run starts its explorer with today's arguments",
+           (len(started), started[0][0] if started else None, argv[:1], len(argv), dict(zip(argv[1::2], argv[2::2]))),
+           (1, "explorer", today[:1], len(today), dict(zip(today[1::2], today[2::2]))))
+    flags = dict(zip(argv[1::2], argv[2::2]))
+
+    # Its own explorer, its pages missing and then not answering: read as before, the round's wait ending with no
+    # figures, and no stop.
     stub = StubExplorer()
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.say, w.explorer = (lambda line: None), stub.url
+    gone = __import__("threading").Timer(0.5, stub.stop)
+    gone.start()
+    began = time.monotonic()
     try:
-        with (mock.patch.object(live.c, "start", lambda name, argv, cwd=None: started.append((name, argv))),
-              mock.patch.dict(live.c.C, addresses), mock.patch.dict(live.c.PORT, {"explorer": 27714}),
-              mock.patch.object(live, "EXPLORER_WAIT", 1)):
-            w = live.LiveWorld.__new__(live.LiveWorld)
-            w.say = lambda line: None
-            w.start_explorer(Path("/labels.json"))
-            today = [str(live.c.RUN / "bin" / "lp2-explorer"), "--rpc-url", live.c.RPC,
-                     "--controller-address", addresses["Controller"], "--parameters-address", addresses["Parameters"],
-                     "--stake-ledger-address", addresses["StakeLedger"], "--claims-address", addresses["Claims"],
-                     "--usdc-address", addresses["MockUSDC"], "--lpt-address", addresses["TestLPT"], "--first-block", "0",
-                     "--index-dir", str(live.c.RUN / "explorer-index"), "--listen", "127.0.0.1:27714",
-                     "--labels", "/labels.json", "--requests-per-second", "500"]
-            argv = started[0][1] if started else []
-            expect("without --explorer, the run starts its explorer with today's arguments",
-                   (len(started), started[0][0] if started else None, argv[:1], len(argv),
-                    dict(zip(argv[1::2], argv[2::2]))),
-                   (1, "explorer", today[:1], len(today), dict(zip(today[1::2], today[2::2]))))
-            flags = dict(zip(argv[1::2], argv[2::2]))
-
-            def tell(network):
-                told.append(network)
-                stub.reading = "two-apps-20261201T000000Z"
-            w = live.LiveWorld.__new__(live.LiveWorld)
-            w.say, w.given = (lambda line: None), (stub.url + "/", "two-apps-20261201T000000Z", tell)
-            w.start_explorer(Path("/labels.json"))
-            expect("given an explorer, setup starts none, tells it the network once, and reads from it",
-                   (len(started), len(told), w.explorer), (1, 1, stub.url))
-            network = told[0] if told else {}
-            expect("the network told has the example's keys, each of the example's type",
-                   {k: type(v).__name__ for k, v in network.items()}, {k: type(v).__name__ for k, v in example.items()})
-            expect("each value of the network is the one its own explorer is started with",
-                   {k: str(v) for k, v in network.items()},
-                   {k: flags.get(flag) for k, flag in live.EXPLORER_FLAGS.items()})
+        with mock.patch.object(live, "EXPLORER_WAIT", 3):
+            got = w.explorer_round(1, 60)
+    except live.c.Failed as failed:
+        got = f"the run stopped: {failed}"
     finally:
+        gone.join()
         stub.stop()
+    expect("its own explorer gone during a round's wait: the round's wait alone, ending with no figures",
+           (got, time.monotonic() - began <= 3.5),
+           ({"fees_micro_usdc": {}, "stake_wei": {}, "eligible_wei": {}, "capped_wei": None, "fee_share_ppm": {},
+             "stake_share_ppm": {}}, True))
 
-    # Taken up once the network is written: the run reads its round from the explorer and is not stopped.
+    # Given an explorer that takes the chain up once told it: no explorer started, the network the values its own
+    # would be started with, and its figures read, until the run is stopped.
     stub = StubExplorer(rounds={"/rounds/1.json": {"block": 70, "nodes": [], "computed": {"capped_wei": "0"}}})
     try:
         got = given_run(stub, rounds=[(1, 60)], reading_once_told=True)
     finally:
         stub.stop()
-    expect("an explorer that reads the run's chain once told: its figures taken, until the run is stopped",
-           (sorted(got["rounds"] or {}), (got["outcome"] or {}).get("detail"), got["closed"]),
-           (["1"], "the run was stopped", True))
+    network = got["status"].get("network") or {}
+    expect("given an explorer that reads the chain once told: no explorer started, the network written,"
+           " its figures taken, until the run is stopped",
+           (got["started"], got["status"].get("run") is not None, sorted(got["rounds"] or {}),
+            (got["outcome"] or {}).get("detail"), got["closed"]),
+           ([], True, ["1"], "the run was stopped", True))
+    expect("the network written has the example's keys, each of the example's type",
+           {k: type(v).__name__ for k, v in network.items()}, {k: type(v).__name__ for k, v in example.items()})
+    expect("each value of the network is the one its own explorer is started with",
+           {k: str(v) for k, v in network.items()}, {k: flags.get(flag) for k, flag in live.EXPLORER_FLAGS.items()})
 
     # Never taken up: INCOMPLETE, saying so, after the wait, with the network written and the chain closed.
     stub = StubExplorer(reading="two-apps-20261130T000000Z")
@@ -1628,6 +1649,23 @@ def check_given_explorer(_: scenario.Scenario) -> None:
            (1, record.INCOMPLETE, True, True, True, True))
     expect("the status file names the run and the network, by the example's keys",
            (got["status"].get("run") is not None, sorted(got["status"].get("network") or {})), (True, sorted(example)))
+    # ... and the wait ends within its time, a slow last poll included.
+    stub = StubExplorer(reading="two-apps-20261130T000000Z")
+    stub.slow_from, stub.slow = time.monotonic() + 0.5, 4.0
+    w = live.LiveWorld.__new__(live.LiveWorld)
+    w.say, w.given = (lambda line: None), (stub.url, "two-apps-20261201T000000Z", lambda network: None)
+    began = time.monotonic()
+    try:
+        with mock.patch.object(live, "EXPLORER_WAIT", 2), mock.patch.dict(live.c.C, ADDRESSES):
+            w.start_explorer(Path("/labels.json"))
+        got = "taken up"
+    except live.c.Failed as failed:
+        got = str(failed)
+    finally:
+        took = time.monotonic() - began
+        stub.stop()
+    expect("the wait for an explorer whose last poll is slow: INCOMPLETE's reason, within the wait",
+           ("never read this run's chain" in got, 2 <= took <= 2.4), (True, True))
 
     # Taken up, then no answer: INCOMPLETE, saying so, once it has given none for the whole wait.
     stub = StubExplorer()
@@ -1688,10 +1726,12 @@ def check_given_explorer(_: scenario.Scenario) -> None:
 
 def check_funding_said(_: scenario.Scenario) -> None:
     """Setup's funding, minutes long at a hundred apps, says how far it has
-    got every PROGRESS_EVERY seconds, under a minute, while it lasts: here at
-    hundred-apps.toml, with every send a few milliseconds and the interval
-    shortened, each line's counts only grow, and no two lines, nor the stage's
-    start and its first, are further apart than a few intervals."""
+    got every PROGRESS_EVERY seconds, under a minute, from the deployer's
+    first transfer to the last app's deposit: here at hundred-apps.toml, each
+    send, registration and deposit a little slow and the interval shortened.
+    Each count said grows from 0, is said while it is under way, and ends at
+    its whole; no two lines, nor the stage's start and its first, are further
+    apart than a few intervals."""
     import time
 
     import live
@@ -1701,29 +1741,36 @@ def check_funding_said(_: scenario.Scenario) -> None:
     lines: list[tuple[float, str]] = []
     w = live.LiveWorld.__new__(live.LiveWorld)
     w.s, w.say = s, (lambda line: lines.append((time.monotonic(), line)))
-    w.stake = lambda *a: time.sleep(0.002)
-    every = 0.05
-    with (mock.patch.object(live, "PROGRESS_EVERY", every), mock.patch.object(live, "send_in_order", lambda *a: None),
-          mock.patch.object(live, "fund", lambda *a: time.sleep(0.004)), mock.patch.object(live.c, "send", lambda *a: None),
-          mock.patch.object(live.c, "call", lambda *a: 0),
+    w.stake = lambda *a: time.sleep(0.02)
+    every = 0.1
+    with (mock.patch.object(live, "PROGRESS_EVERY", every), mock.patch.object(live.c, "rpc", lambda *a: "0x1"),
+          mock.patch.object(live.c, "sh", lambda *a, **k: time.sleep(0.005) or "0xab\n"),
+          mock.patch.object(live.c, "receipt", lambda *a, **k: time.sleep(0.0001) or {"status": "0x1"}),
+          mock.patch.object(live.c, "send", lambda *a: time.sleep(0.6)),
+          mock.patch.object(live, "fund", lambda *a: time.sleep(0.005)), mock.patch.object(live.c, "call", lambda *a: 0),
           mock.patch.dict(live.c.C, {k: "0x" + "cc" * 20 for k in ("Registry", "TestLPT", "MockUSDC")}),
-          mock.patch.dict(live.c.ADDR, {n: "0x%040x" % i for i, n in enumerate(names, 1)}),
-          mock.patch.dict(live.c.KEY, {n: "0x01" for n in names})):
+          mock.patch.dict(live.c.ADDR, {n: "0x%040x" % i for i, n in enumerate([*names, "deployer"], 1)}),
+          mock.patch.dict(live.c.KEY, {n: "0x01" for n in [*names, "deployer"]})):
         began = time.monotonic()
         w.set_up(starting)
         ended = time.monotonic()
     deposits = len(s.apps) * len(starting)
-    said = re.compile(rf"  funded (\d+) of {len(s.apps)} apps \(([\d,]+) of {deposits:,} deposits at their nodes\);"
-                      rf" (\d+) of {len(s.delegators)} delegators bonded")
+    sends = sum(1 for x in starting if x.self_stake_lpt) + len(s.delegators) + deposits
+    whole = (sends, sends, len(starting), len(s.apps), deposits, len(s.delegators))
+    said = re.compile(rf"  setup: ([\d,]+) of {sends:,} transfers and mints sent, ([\d,]+) mined; (\d+) of"
+                      rf" {len(starting)} nodes registered and bonded; funded (\d+) of {len(s.apps)} apps \(([\d,]+) of"
+                      rf" {deposits:,} deposits at their nodes\); (\d+) of {len(s.delegators)} delegators bonded")
     counts = [tuple(int(x.replace(",", "")) for x in m.groups()) for m in (said.fullmatch(line) for _, line in lines) if m]
     times = [began] + [at for at, _ in lines] + [ended]
     expect("live.PROGRESS_EVERY is under a minute", live.PROGRESS_EVERY < 60, True)
-    expect("the funding stage's lines: several, each its count, the counts only growing",
-           (len(counts) >= 3, len(counts) == len(lines), counts == sorted(counts),
-            all(a <= len(s.apps) and d <= deposits and b <= len(s.delegators) for a, d, b in counts)),
-           (True, True, True, True))
-    expect("no stretch of the funding stage without a line longer than a few intervals",
-           max(b - a for a, b in zip(times, times[1:])) <= 10 * every, True)
+    expect("every line said is the stage's count", (len(counts), len(lines) > 0), (len(lines), True))
+    fields = ("sent", "mined", "nodes registered", "apps funded", "deposits", "delegators bonded")
+    for i, field in enumerate(fields):
+        seen = [x[i] for x in counts]
+        expect(f"the count of {field}: only growing, said while under way, ending at its whole",
+               (seen == sorted(seen), any(0 < v < whole[i] for v in seen), seen[-1:]), (True, True, [whole[i]]))
+    expect("no stretch of setup's funding without a line longer than a few intervals",
+           max(b - a for a, b in zip(times, times[1:])) <= 5 * every, True)
 
 
 def check_names_as_text(_: scenario.Scenario) -> None:
@@ -2499,7 +2546,6 @@ def check_reads_at_scale(_: scenario.Scenario) -> None:
         w.settled = lambda r: ({}, {}, {})
         w.stakes = lambda r: {}
         w.offers_at_end = lambda r: {}
-        w.explorer_json = lambda path: live.get_json(path)  # an explorer that answers, with or without the round
         return w, chain, current_round, get_json
 
     saved = {k: getattr(lc, k) for k in ("logs", "current_round")}

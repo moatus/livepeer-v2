@@ -146,8 +146,8 @@ def get_json(url: str, timeout: float = 10):
 
 
 class ExplorerStopped(c.Failed):
-    """The explorer the run reads gave no answer for EXPLORER_WAIT: the run
-    cannot take its figures, so it ends INCOMPLETE however far it got."""
+    """The explorer the run was given gave no answer for EXPLORER_WAIT: the
+    run cannot take its figures, so it ends INCOMPLETE however far it got."""
 
 
 class Count:
@@ -157,6 +157,7 @@ class Count:
 
     def __init__(self, say, line):
         self.say, self.line, self.done, self.lock, self.over = say, line, {}, threading.Lock(), threading.Event()
+        self.told = False
 
     def add(self, what: str) -> None:
         with self.lock:
@@ -168,6 +169,7 @@ class Count:
                 with self.lock:
                     done = dict(self.done)
                 self.say(self.line(done))
+                self.told = True
         self.teller = threading.Thread(target=tell, daemon=True)
         self.teller.start()
         return self
@@ -175,6 +177,8 @@ class Count:
     def __exit__(self, *_):
         self.over.set()
         self.teller.join()
+        if self.told:  # where the stage got to, once it ends, after lines that said it was under way
+            self.say(self.line(dict(self.done)))
 
 
 def test_fault(s: scenario.Scenario) -> tuple[str, str] | None:
@@ -274,11 +278,12 @@ def at_once(do, items) -> None:
         list(pool.map(do, items))
 
 
-def send_in_order(who: str, sends: list[tuple[str, str, tuple]]) -> None:
+def send_in_order(who: str, sends: list[tuple[str, str, tuple]], count: Count | None = None) -> None:
     """One account's transactions in the order given, without waiting for
     each to be mined: each takes the next nonce, they are sent at once, and
     then every receipt is read. Each fee is well above the chain's price, so
-    blocks filled by them cannot leave one behind."""
+    blocks filled by them cannot leave one behind. `count`, when given, counts
+    each one "sent" and then "mined"."""
     if not sends:
         return
     nonce = int(c.rpc("eth_getTransactionCount", [c.ADDR[who], "pending"]), 16)
@@ -288,12 +293,16 @@ def send_in_order(who: str, sends: list[tuple[str, str, tuple]]) -> None:
         i, (to, signature, args) = item
         out = c.sh(["cast", "send", "--async", "--rpc-url", c.RPC, "--private-key", c.KEY[who], "--nonce", str(nonce + i),
                     "--gas-price", price, to, signature, *map(str, args)])
+        if count:
+            count.add("sent")
         return out.strip().splitlines()[-1]
     with ThreadPoolExecutor(SETUP_AT_ONCE) as pool:
         txs = list(pool.map(one, enumerate(sends)))
     for tx, (_, signature, _) in zip(txs, sends):
         if c.receipt(tx, timeout=ROUND_WAIT)["status"] != "0x1":
             raise c.Failed(f"{who}'s {signature} {tx} reverted")
+        if count:
+            count.add("mined")
 
 
 def fund(payer: str, deposit: int, earmark: int, node: str) -> None:
@@ -563,30 +572,38 @@ class LiveWorld:
         tell(network)
         self.say(f"  the network written for the explorer at {url}; waiting for it to read this chain")
 
+        by = time.monotonic() + EXPLORER_WAIT  # no poll outlasts the wait
+
         def reads() -> bool:
-            doc = get_json(f"{self.explorer}/runs.json", timeout=5)
+            doc = get_json(f"{self.explorer}/runs.json", timeout=max(0.1, min(5.0, by - time.monotonic())))
             return isinstance(doc, dict) and doc.get("reading") == run
         try:
-            wait(f"the explorer at {url} to read the chain", reads, EXPLORER_WAIT)
+            wait(f"the explorer at {url} to read the chain", reads, EXPLORER_WAIT, until=by)
         except c.Failed:
             raise c.Failed(f"the explorer at {url} never read this run's chain: its runs.json did not say"
                            f" \"reading\": \"{run}\" within {EXPLORER_WAIT} s") from None
         self.say(f"  the explorer at {url} reads this chain")
 
     def explorer_json(self, path: str):
-        """The explorer's answer at `path`: its JSON, or None for an answer
-        that is an error or not JSON. An explorer that gives no answer at all
-        is asked again for EXPLORER_WAIT, and then the run stops."""
+        """The explorer's JSON at `path`, or None. The run's own explorer is
+        asked once, as get_json asks. A given explorer's error page is an
+        answer, and None; one that gives no answer at all is asked again
+        until EXPLORER_WAIT has passed, and then the run stops."""
+        if self.given is None:
+            return get_json(self.explorer + path)
+        by = time.monotonic() + EXPLORER_WAIT  # no request outlasts the wait
+
         def answer():
             try:
-                with urllib.request.urlopen(self.explorer + path, timeout=10) as r:
+                with urllib.request.urlopen(self.explorer + path,
+                                            timeout=max(0.1, min(10.0, by - time.monotonic()))) as r:
                     return (r.read(),)
             except urllib.error.HTTPError:
                 return (b"",)
             except (urllib.error.URLError, ConnectionError, OSError):
                 return None
         try:
-            body, = wait(f"an answer from the explorer at {self.explorer}", answer, EXPLORER_WAIT, every=2)
+            body, = wait(f"an answer from the explorer at {self.explorer}", answer, EXPLORER_WAIT, every=2, until=by)
         except c.Failed:
             raise ExplorerStopped(f"the explorer at {self.explorer} stopped answering: no answer to {path} for"
                                   f" {EXPLORER_WAIT} s") from None
@@ -610,15 +627,15 @@ class LiveWorld:
                  for a in s.apps for i, o in enumerate(starting)]
         lpt = [(x.name, x.self_stake_lpt * scenario.LPT_WEI) for x in starting if x.self_stake_lpt] + \
               [(d.name, d.lpt * scenario.LPT_WEI) for d in s.delegators]
-        send_in_order("deployer",
-                      [(c.C["TestLPT"], "transfer(address,uint256)", (c.ADDR[n], wei)) for n, wei in lpt]
-                      + [(c.C["MockUSDC"], "mint(address,uint256)", (c.ADDR[a.name], deposit + earmark))
-                         for a, _, deposit, earmark in funds])
+        sends = ([(c.C["TestLPT"], "transfer(address,uint256)", (c.ADDR[n], wei)) for n, wei in lpt]
+                 + [(c.C["MockUSDC"], "mint(address,uint256)", (c.ADDR[a.name], deposit + earmark))
+                    for a, _, deposit, earmark in funds])
 
         def node(o: scenario.Orchestrator) -> None:
             c.send(c.KEY[o.name], c.C["Registry"], "register()")
             if o.self_stake_lpt:
                 self.stake(o.name, "bond", c.ADDR[o.name], str(o.self_stake_lpt * scenario.LPT_WEI))
+            count.add("registered")
 
         def delegator(d: scenario.Delegator) -> None:
             self.stake(d.name, "bond", c.ADDR[d.start_on], str(d.lpt * scenario.LPT_WEI))
@@ -634,11 +651,13 @@ class LiveWorld:
 
         def said(done: dict) -> str:
             bonded = f"; {done.get('bonded', 0)} of {len(s.delegators)} delegators bonded" if s.delegators else ""
-            return (f"  funded {done.get('apps', 0)} of {len(s.apps)} apps ({done.get('deposits', 0):,} of {len(funds):,}"
-                    f" deposits at their nodes){bonded}")
-        count = Count(self.say, said)
-        at_once(node, starting)
-        with count:
+            return (f"  setup: {done.get('sent', 0):,} of {len(sends):,} transfers and mints sent,"
+                    f" {done.get('mined', 0):,} mined; {done.get('registered', 0)} of {len(starting)} nodes registered"
+                    f" and bonded; funded {done.get('apps', 0)} of {len(s.apps)} apps ({done.get('deposits', 0):,} of"
+                    f" {len(funds):,} deposits at their nodes){bonded}")
+        with Count(self.say, said) as count:
+            send_in_order("deployer", sends, count)
+            at_once(node, starting)
             at_once(lambda x: x[0](x[1]), [(delegator, d) for d in s.delegators] + [(app, a) for a in s.apps])
 
     def change_parameters(self, pw: Path) -> int | None:
