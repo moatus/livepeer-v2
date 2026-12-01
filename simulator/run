@@ -5,6 +5,7 @@
     simulator/run <scenario.toml> --fast
     simulator/run <scenario.toml> --estimate
     simulator/run --reconcile <run folder>
+    simulator/run <scenario.toml> [--fast] --status <file>
 
 A run reads the file (refusing it before anything starts), fetches and
 builds the upstream parts at their pins (upstream.py; the first run takes
@@ -26,6 +27,11 @@ alone: every check of formats/README.md but one, a live run's node amounts in
 FeeSettled against the record's kept, which the live run reads from the chain
 as it ends and the record does not hold; for a live record it says so. The reader refuses
 a record whose round lines' own sums differ from what they are summed from.
+--status <file> is for a program that starts a run and must learn its
+folder from the run itself: as soon as the record folder exists the run
+writes <file>, whole and by rename, as {"run": <the folder's name>,
+"network": null}. A run that ends before it has a folder (a refused file,
+could not run) writes nothing there.
 
 Exit 0 RECONCILED (or, with --estimate, printed), 1 any other outcome or a refused file, 2 could not run.
 LP2_DEMO_PORT_BASE moves the ports, as for the demo. A live run lays out its
@@ -133,7 +139,17 @@ def frame(s: scenario.Scenario, way: str, started: time.struct_time, first_chain
             "outcome": record.outcome(record.INCOMPLETE, None, "the run has not ended")}
 
 
-def fast(path: Path, s: scenario.Scenario) -> int:
+def write_status(status: Path | None, folder: Path) -> None:
+    """--status: the run's folder, written whole by rename, so a reader never
+    sees part of the file."""
+    if status is None:
+        return
+    part = status.with_name(f".{status.name}.{os.getpid()}")
+    part.write_text(json.dumps({"run": folder.name, "network": None}) + "\n")
+    os.replace(part, status)
+
+
+def fast(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
     import fast as world_module
 
     try:
@@ -148,6 +164,7 @@ def fast(path: Path, s: scenario.Scenario) -> int:
                 start["stand_ins"], start["changed_parameters"])
     rec = record.Record(folder, s, path.read_text(), run)
     folder = rec.folder  # another run of the file in the same second has the plain name: this one's has a suffix
+    write_status(status, folder)
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, fast")
     say(f"  the record: {folder}")
@@ -198,7 +215,7 @@ def stopped_in(at: int, rec: record.Record) -> int | None:
     return None if not at else len(rec.rounds) + (at == 1)
 
 
-def live(path: Path, s: scenario.Scenario) -> int:
+def live(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
     import live as world_module
 
     started = time.gmtime()
@@ -214,6 +231,7 @@ def live(path: Path, s: scenario.Scenario) -> int:
         return 1
     rec = record.Record(folder, s, path.read_text(), run)
     folder = rec.folder  # another run of the file in the same second has the plain name: this one's has a suffix
+    write_status(status, folder)
     held = f", {len(s.delegators)} delegator(s)" if s.delegators else ""
     say(f"Simulation {s.name}: {len(s.orchestrators)} node(s), {len(s.apps)} app(s){held}, {s.rounds} rounds, live")
     say(f"  the record: {folder}")
@@ -283,8 +301,15 @@ def main(argv: list[str]) -> int:
         argv, way = [a for a in argv if a != "--estimate"], None
     if "--fast" in argv and way is live:
         argv, way = [a for a in argv if a != "--fast"], fast
+    status = None
+    if "--status" in argv[:-1]:
+        at = argv.index("--status")
+        status, argv = Path(argv[at + 1]).resolve(), argv[:at] + argv[at + 2:]
     if len(argv) != 1 or argv[0].startswith("-"):
-        say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:6]))
+        say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:7]))
+        return 2
+    if status is not None and not status.parent.is_dir():
+        say(f"could not run: --status names a file in {status.parent}, which is not a folder")
         return 2
     path = Path(argv[0]).resolve()
     try:
@@ -304,12 +329,13 @@ def main(argv: list[str]) -> int:
         except upstream.NotReady as error:
             say(f"could not run: {error}")
             return 2
-        os.execve(python, [str(python), str(Path(__file__).resolve()), str(path)], {**env, INSIDE: "1"})
+        os.execve(python, [str(python), str(Path(__file__).resolve()), str(path),
+                           *(["--status", str(status)] if status else [])], {**env, INSIDE: "1"})
 
     def stopped(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stopped)
-    return way(path, s)
+    return way(path, s, status)
 
 
 if __name__ == "__main__":

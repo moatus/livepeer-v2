@@ -26,6 +26,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 FORMATS = HERE / "formats"
 RUNS = ROOT / ".cache" / "simulator" / "runs"  # where run writes a record
+# One example each of describe's output and of run --status's file, kept with
+# the explorer's tests, which read them as this check does.
+EXAMPLES = ROOT / "programs" / "cmd" / "lp2-explorer" / "testdata"
 sys.path.insert(0, str(HERE))
 
 import estimate  # noqa: E402
@@ -1291,6 +1294,86 @@ def check_run_folder(s: scenario.Scenario) -> None:
         expect("each run's folder", [x.folder.name for x in recs],
                [named.name, f"{named.name}-2", f"{named.name}-3"])
         expect("each record kept", [json.loads((x.folder / "run.json").read_text())["seed"] for x in recs], [0, 1, 2])
+
+
+def describe(*paths: Path) -> list[dict]:
+    out = subprocess.run([str(HERE / "describe"), *map(str, paths)], capture_output=True, text=True, timeout=60)
+    if out.returncode != 0 or out.stderr:
+        FAILURES.append(f"describe exited {out.returncode}: {(out.stdout + out.stderr).strip()[-300:]}")
+        return []
+    return [json.loads(line) for line in out.stdout.splitlines()]
+
+
+def check_describe(_: scenario.Scenario) -> None:
+    """describe against its example: the example's two files give the example
+    exactly; each shipped file gives the reader's name and counts and no
+    refusal; each wrong file gives the code it is refused with and no counts."""
+    example = [json.loads(line) for line in (EXAMPLES / "describe.jsonl").read_text().splitlines()]
+    expect("describe on the example's files", describe(HERE / "two-apps.toml", FORMATS / "wrong" / "UNKNOWN_NAME.toml"),
+           example)
+    shipped = sorted(HERE.glob("*.toml"))
+    read = [scenario.read(path) for path in shipped]
+    expect("describe on each shipped file: the reader's counts",
+           [{k: v for k, v in d.items() if k != "says"} for d in describe(*shipped)],
+           [{"file": path.name, "name": s.name, "apps": len(s.apps), "orchestrators": len(s.orchestrators),
+             "delegators": len(s.delegators), "rounds": s.rounds, "refused": None} for path, s in zip(shipped, read)])
+    wrong = sorted((FORMATS / "wrong").glob("*.toml"))
+    counts = ("name", "apps", "orchestrators", "delegators", "rounds")
+    expect("describe on each wrong file: its code, and no counts",
+           [(d["file"], (d["refused"] or {}).get("code"), [d[k] for k in counts]) for d in describe(*wrong)],
+           [(path.name, code(path), [None] * len(counts)) for path in wrong])
+
+
+def check_status(_: scenario.Scenario) -> None:
+    """run --status against its example: a fast run writes the file whole,
+    naming its own record folder and no network; a refused file writes none;
+    a live run, started again inside its own environment, keeps the flag."""
+    example = json.loads((EXAMPLES / "status.json").read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        status, refused = Path(tmp) / "status.json", Path(tmp) / "refused.json"
+        out = subprocess.run([str(HERE / "run"), str(HERE / "two-apps.toml"), "--fast", "--status", str(status)],
+                             capture_output=True, text=True, timeout=60)
+        named = [line.split("the record: ", 1)[1] for line in out.stdout.splitlines() if "the record: " in line]
+        try:
+            got = json.loads(status.read_text())
+        except (OSError, ValueError) as error:
+            FAILURES.append(f"run --fast --status: no status file to read: {error}")
+            got = {}
+        expect("the status file's keys are the example's", sorted(got), sorted(example))
+        expect("the status file names the run's own folder, and no network", (got.get("run"), got.get("network")),
+               (Path(named[0]).name if named else "the folder the console names", example["network"]))
+        expect("the folder it names is kept", (RUNS / str(got.get("run"))).is_dir(), True)
+        expect("nothing is left beside the status file", [p.name for p in Path(tmp).iterdir()], [status.name])
+        for folder in named:
+            shutil.rmtree(folder, ignore_errors=True)
+        out = subprocess.run([str(HERE / "run"), str(FORMATS / "wrong" / "UNKNOWN_NAME.toml"), "--fast", "--status",
+                              str(refused)], capture_output=True, text=True, timeout=60)
+        expect("a refused file writes no status file", (out.returncode, refused.exists()), (1, False))
+
+    import importlib.machinery
+    import importlib.util
+    from unittest import mock
+
+    loader = importlib.machinery.SourceFileLoader("run_command", str(HERE / "run"))
+    run = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(run)
+
+    class Started(Exception):
+        pass
+
+    def execve(_python, args, _env):
+        raise Started(args)
+    with (tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {run.INSIDE: ""}),
+          mock.patch.object(run.os, "execve", execve),
+          mock.patch.object(run.upstream, "prepare", return_value=(sys.executable, {}))):
+        status = Path(tmp).resolve() / "status.json"
+        try:
+            run.main([str(HERE / "two-apps.toml"), "--status", str(status)])
+        except Started as started:
+            expect("a live run started again in its environment keeps --status", started.args[0][-2:],
+                   ["--status", str(status)])
+        else:
+            FAILURES.append("a live run was not started again in its environment")
 
 
 def check_said(_: scenario.Scenario) -> None:
@@ -3535,7 +3618,9 @@ def main() -> int:
                        ("counted.toml reads", check_counted), ("the live port layout", check_ports), ("about how long a live run takes", check_estimate), ("warnings", check_warnings), ("--reconcile again", check_reconcile_again),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
-                       ("the record's own sums", check_sums), ("a run's own folder", check_run_folder), ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),
+                       ("the record's own sums", check_sums), ("a run's own folder", check_run_folder),
+                       ("describe, and its example", check_describe), ("run --status, and its example", check_status),
+                       ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),
                        ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
                        ("the manifest's stand-ins a live run lists", check_manifest_stand_ins), ("a reward delay announced", check_delay_announced), ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims),
                        ("votes.jsonl recomputes", check_votes),

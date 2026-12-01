@@ -1,0 +1,2 @@
+{"file": "two-apps.toml", "name": "two-apps", "says": "Two apps pay one node for one capability at one price, for three rounds.", "apps": 2, "orchestrators": 1, "delegators": 0, "rounds": 3, "refused": null}
+{"file": "UNKNOWN_NAME.toml", "name": null, "says": "A delegator starts on a node the file does not name.", "apps": null, "orchestrators": null, "delegators": null, "rounds": null, "refused": {"code": "UNKNOWN_NAME", "name": "holder", "detail": "no node is named borealis"}}

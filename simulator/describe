@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""What each scenario file is, as the scenario reader reads it, for a program
+that lists scenarios without reading their keys itself.
+
+    simulator/describe <scenario.toml>...
+
+Prints one JSON object a line, one per file, in the order given:
+
+    {"file": "two-apps.toml", "name": "two-apps", "says": "Two apps pay ...",
+     "apps": 2, "orchestrators": 1, "delegators": 0, "rounds": 3, "refused": null}
+
+`file` is the file's name without its folder. `says` is the first sentence
+of the comment the file starts with, on one line: up to the first `.` or `?`
+that a space or the comment's end follows, or the whole comment when it has
+none; null when the file starts with no comment. `name` and the counts are
+the reader's (scenario.py), a counted entry counting each member. A file the
+reader refuses has `name` and the counts null and `refused` as the reader
+raised it: {"code": "UNKNOWN_NAME", "name": <the entry at fault>, "detail": ...}.
+A refused file is a result, not a failure: exit 0 printed, 64 usage.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import scenario  # noqa: E402
+
+SENTENCE = re.compile(r"^(.*?[.?])(?= |$)")
+
+
+def says(text: str) -> str | None:
+    """The first sentence of the comment lines the file starts with."""
+    lines = []
+    for line in text.splitlines():
+        if not line.startswith("#"):
+            break
+        lines.append(line[1:])
+    comment = " ".join(" ".join(lines).split())
+    if not comment:
+        return None
+    first = SENTENCE.match(comment)
+    return first.group(1) if first else comment
+
+
+def describe(path: Path) -> dict:
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        text = ""  # the reader refuses it below, naming why
+    out = {"file": path.name, "name": None, "says": says(text),
+           "apps": None, "orchestrators": None, "delegators": None, "rounds": None, "refused": None}
+    try:
+        s = scenario.read(path)
+    except scenario.ScenarioError as error:
+        out["refused"] = {"code": error.code, "name": error.name, "detail": error.detail}
+        return out
+    out.update(name=s.name, apps=len(s.apps), orchestrators=len(s.orchestrators), delegators=len(s.delegators),
+               rounds=s.rounds)
+    return out
+
+
+def main(argv: list[str]) -> int:
+    if not argv or any(a.startswith("-") for a in argv):
+        print(__doc__.strip().splitlines()[3].strip())
+        return 64
+    for a in argv:
+        print(json.dumps(describe(Path(a))), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
