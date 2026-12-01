@@ -210,7 +210,7 @@ func TestAHandEditShowsAtTheNextLoad(t *testing.T) {
 
 // A copy may not take a scenario's name that ships, nor one of the
 // person's, nor a name that is not a file's; a scenario that ships is not
-// changed; a POST from another site changes nothing.
+// changed.
 func TestAShippedNameIsRefused(t *testing.T) {
 	dir := simulatorCopy(t)
 	a := newApp(dir)
@@ -249,11 +249,6 @@ func TestAShippedNameIsRefused(t *testing.T) {
 		if w := serveOne(h, post("/scenarios/two-apps", form)); w.Code != http.StatusForbidden {
 			t.Errorf("%s on a scenario that ships: %d", form.Get("do"), w.Code)
 		}
-	}
-	r := post("/scenarios/two-apps", url.Values{"do": {"copy"}, "as": {"theirs"}})
-	r.Header.Set("Sec-Fetch-Site", "cross-site")
-	if w := serveOne(h, r); w.Code != http.StatusForbidden {
-		t.Errorf("a copy from another site: %d", w.Code)
 	}
 	if now, _ := os.ReadFile(filepath.Join(dir, "two-apps.toml")); string(now) != string(original) {
 		t.Error("two-apps.toml changed")

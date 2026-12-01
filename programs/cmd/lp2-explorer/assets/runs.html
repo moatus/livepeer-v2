@@ -1,8 +1,9 @@
 {{define "content"}}<div class="title"><h1>Runs</h1><p class="sub">Every run kept in {{.Folder}}, newest first: previews and live runs, started here or on the command line. Removing a run is deleting its folder.</p></div>
-{{/* Above the list: what is done with the runs picked in it. */}}{{block "picked" .}}{{end}}
+{{if .Runs}}<form id="compare" class="actions" method="get" action="/compare"><button type="submit">Compare A with B</button><p class="small dim">Tick one run as A and one as B to see them figure by figure.</p></form>
+{{end}}
 <section><div class="card"><table>
-<tr>{{/* A heading for each run's picks. */}}{{block "pick-head" .}}{{end}}<th>Run</th><th>Scenario</th><th>Way</th><th>Started</th><th>Outcome</th></tr>
-{{range .Runs}}<tr class="link">{{/* Each run's picks, as cells. */}}{{block "pick" .}}{{end}}<td><a href="/runs/{{pathEscape .ID}}">{{.ID}}</a></td><td>{{str .Scenario}}</td><td>{{str .Way}}</td><td>{{str .Started}}</td><td>{{template "state" .}}</td></tr>
+<tr><th>A</th><th>B</th><th>Run</th><th>Scenario</th><th>Way</th><th>Started</th><th>Outcome</th></tr>
+{{range .Runs}}<tr class="link"><td><input type="radio" name="a" value="{{.ID}}" form="compare" aria-label="{{.ID}} as A"></td><td><input type="radio" name="b" value="{{.ID}}" form="compare" aria-label="{{.ID}} as B"></td><td><a href="/runs/{{pathEscape .ID}}">{{.ID}}</a></td><td>{{str .Scenario}}</td><td>{{str .Way}}</td><td>{{str .Started}}</td><td>{{template "state" .}}</td></tr>
 {{else}}<tr><td colspan="7" class="empty">No run yet</td></tr>
 {{end}}</table></div></section>
 {{end}}

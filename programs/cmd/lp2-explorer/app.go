@@ -442,12 +442,9 @@ func (a *app) running() []child {
 func (c child) ID() string       { return c.id }
 func (c child) Scenario() string { return c.scenario }
 
-// startFast starts `run <file> --fast --status <file>` for s, its console
-// lines into a file of the app's own. The child is held until it ends.
-func (a *app) startFast(s scenarioFile) (*child, error) { return a.startRun(s, "--fast") }
-
-// startRun starts `run <file> <way...> --status <file>` for s, as
-// startFast does.
+// startRun starts `run <file> <way...> --status <file>` for s, its
+// console lines into a file of the app's own. The child is held until it
+// ends.
 func (a *app) startRun(s scenarioFile, way ...string) (*child, error) {
 	own := filepath.Join(a.data, "explorer")
 	if err := os.MkdirAll(own, 0o755); err != nil {
@@ -508,7 +505,7 @@ func (a *app) watch(c *child) {
 			ended = true
 		case <-time.After(20 * time.Millisecond):
 		}
-		if id, ok := c.folder(); ok {
+		if id := c.readStatus().Run; id != "" {
 			a.mu.Lock()
 			c.id = id
 			a.mu.Unlock()
@@ -536,17 +533,13 @@ type runStatus struct {
 	Network *network `json:"network"` // a live run's chain, once it is up (deploy.go)
 }
 
-// folder is the run's folder its status file names, once it does.
-func (c *child) folder() (string, bool) {
+// readStatus is c's status file; empty until it can be read whole.
+func (c *child) readStatus() (s runStatus) {
 	raw, err := os.ReadFile(c.status)
-	if err != nil {
-		return "", false
+	if err != nil || json.Unmarshal(raw, &s) != nil {
+		return runStatus{}
 	}
-	var s runStatus
-	if json.Unmarshal(raw, &s) != nil || s.Run == "" {
-		return "", false
-	}
-	return s.Run, true
+	return s
 }
 
 // lastLine is the last line of text that is not blank.
@@ -678,7 +671,7 @@ func (a *app) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	began := a.now()
-	c, err := a.startFast(s)
+	c, err := a.startRun(s, "--fast")
 	if err != nil {
 		a.writeScenario(w, http.StatusInternalServerError, s, "the run could not start: "+err.Error())
 		return

@@ -11,10 +11,8 @@
 //	lp2-explorer --simulator DIR [--listen 127.0.0.1:8080]
 //
 // Given a chain, it starts nothing: it only reads. Given --simulator, the
-// simulator's folder and no chain, it is the app (app.go): it lists the
-// folder's scenarios, previews one as a run of the simulator, deploys one
-// as a live run whose chain it then reads (deploy.go), and keeps every
-// run's page.
+// simulator's folder and no chain, it is the app (app.go), which README.md,
+// "Simulate", describes.
 //
 // It keeps an index of the deployment's events in DIR (programs/index),
 // so a restart reads only the blocks after its last checkpoint. One loop,

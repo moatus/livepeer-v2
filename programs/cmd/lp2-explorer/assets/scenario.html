@@ -10,7 +10,31 @@
 <div><span class="k">Rounds</span><span class="v">{{count .Scenario.Rounds}}</span></div>
 </div></section>
 {{end}}<section class="actions"><form method="post" action="/runs"><input type="hidden" name="scenario" value="{{.Scenario.Key}}"><input type="hidden" name="way" value="fast"><button type="submit">Preview</button></form>
-{{/* Beside Preview: a live run's Deploy, and about how long it takes. */}}{{block "deploy" .}}{{end}}
+<form method="post" action="/runs"><input type="hidden" name="scenario" value="{{.Scenario.Key}}"><input type="hidden" name="way" value="live"><button type="submit">Deploy</button></form>
+<span class="estimate" title="How long a live run of this file takes, as simulator/run --estimate says">{{with .Deploy.Said}}{{.}}{{else}}no estimate{{end}}</span>
+<p class="small dim">Deploy runs the scenario on a local testnet, live: the Network, Rounds, Orchestrators and Apps pages then show its chain, round by round. One live network at a time.</p>
+{{with .Deploy.Live}}{{if $.Deploy.Starting}}<div class="starting"><p><strong>Deploying {{.Scenario}}.</strong> This page loads again until the run has its folder, then shows the run's page. The first live run in a checkout fetches and builds the upstream parts first, which takes a few minutes more.</p>
+{{if $.Deploy.Lines}}<div class="card"><pre class="console">{{range $.Deploy.Lines}}{{.}}
+{{end}}</pre></div>{{end}}</div>
+{{else}}<p class="small">Running now: {{if .ID}}<a href="/runs/{{pathEscape .ID}}">{{.ID}}</a>{{else}}a run of {{.Scenario}}, starting{{end}}.</p>
+{{end}}{{end}}
 <p class="small dim">Preview runs the scenario with no chain, as a loop over the independent calculator, in seconds. Each preview is kept as a run.</p></section>
-{{end}}{{/* Below: the scenario as a form, and its file's text. */}}{{block "form" .}}{{end}}
+{{end}}<section class="scenario-form">
+{{with .Edit.Note}}<div class="card alarm" role="alert"><strong>Not saved.</strong> {{.}}</div>
+{{end}}<form class="copy" method="post" action="/scenarios/{{pathEscape .Scenario.Key}}"><input type="hidden" name="do" value="copy">
+<label>Copy as <input name="as" value="{{.Edit.As}}" required placeholder="a name of your own"></label> <button type="submit">Copy</button></form>
+{{if .Scenario.Yours}}{{$form := .Scenario.Form}}{{with .Edit.Form}}{{$form = .}}{{end}}{{if $form}}<form class="fields" method="post" action="/scenarios/{{pathEscape .Scenario.Key}}"><input type="hidden" name="do" value="save">
+{{range $form}}<fieldset{{if .Refused}} class="refused"{{end}}><legend>{{.Title}}</legend>
+{{with .Refused}}<p class="refusal" role="alert"><strong>{{.Code}}</strong> {{.Name}}: {{.Detail}}</p>
+{{end}}{{range .Fields}}<label><span>{{.Label}}</span><input type="hidden" name="path" value="{{.Place}}"><input type="hidden" name="was" value="{{if .Was}}{{.Was}}{{else}}{{.Text}}{{end}}"><input name="value" value="{{.Text}}"></label>
+{{end}}</fieldset>
+{{end}}<button type="submit">Save</button> <span class="small dim">Only the values you change are written, and only when the simulator reads the file.</span></form>
+{{end}}{{else}}<p class="small dim">A scenario that ships is not changed here: copy it under a name of your own, then change the copy in a form.</p>
+{{end}}<h2>The file</h2><p class="small dim">{{.Scenario.Where}}{{if .Scenario.Yours}}: edit it here or in any editor; the form reads it again at each load{{end}}</p>
+{{if .Scenario.Yours}}<form class="text" method="post" action="/scenarios/{{pathEscape .Scenario.Key}}"><input type="hidden" name="do" value="text">
+<textarea name="text" rows="24" spellcheck="false" aria-label="The file's text">{{if .Edit.Text}}{{.Edit.Text}}{{else}}{{.Scenario.Text}}{{end}}</textarea>
+<button type="submit">Save the text</button></form>
+{{else}}<pre class="file">{{.Scenario.Text}}</pre>
+{{end}}</section>
+
 {{end}}

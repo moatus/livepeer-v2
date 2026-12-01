@@ -116,6 +116,30 @@ simulator/run simulator/stake-follows-fees.toml --fast   # no chain: a loop over
 simulator/run simulator/stake-follows-fees.toml          # a fresh local testnet, in minutes
 ```
 
+`simulator/whole-cast.toml` is the whole cast in one file: apps on every
+route, operators that act, holders of each strategy, validators, an actor
+paying itself fees, a trader and the buyback, a parameter change and a node
+down and back; its header says what it shows.
+
+`--fast` needs only Python. Of the acts on stake it takes transfers,
+claims and withdrawals of parts, and stops the run at any other. A live
+run needs Docker only for a scenario with a gateway app. For the command
+above, the first run without it downloads
+about 30 pinned Python packages from the Python package index (or the
+index or cache pip is set to use) into a virtual environment, fetches
+Builder Core, the gateway SDK, the runner examples and the node from
+GitHub at their pinned commits, and builds the node and its discovery
+service with Go. A scenario with a gateway app also fetches the inference
+gateway and makes its own environment with `uv`. Expect a few minutes for
+that. The rounds come after it: this file's 18 rounds and a drain round,
+at about 50 seconds each, take about 16 minutes. The environment, the fetched sources and the
+built programs are kept under `.cache/` and reused while their pins are
+unchanged; every run still starts a fresh local chain and its helper
+programs, with keys the run makes, and never touches a public chain. Runs
+one after another reuse the same ports; two live runs at the same time
+each need their own checkout and ports, as in `LP2_DEMO_PORT_BASE=24000
+simulator/run <file>` for the second.
+
 Or open them in a browser:
 
 ```sh
@@ -145,30 +169,6 @@ page sends it one SIGTERM (it ends `INCOMPLETE` and closes its chain);
 Ctrl-C at the explorer stops its runs the same way. When the run ends,
 those pages keep its last read until the next Deploy. A deploy needs what
 a live run needs.
-
-`simulator/whole-cast.toml` is the whole cast in one file: apps on every
-route, operators that act, holders of each strategy, validators, an actor
-paying itself fees, a trader and the buyback, a parameter change and a node
-down and back; its header says what it shows.
-
-`--fast` needs only Python. Of the acts on stake it takes transfers,
-claims and withdrawals of parts, and stops the run at any other. A live
-run needs Docker only for a scenario with a gateway app. For the command
-above, the first run without it downloads
-about 30 pinned Python packages from the Python package index (or the
-index or cache pip is set to use) into a virtual environment, fetches
-Builder Core, the gateway SDK, the runner examples and the node from
-GitHub at their pinned commits, and builds the node and its discovery
-service with Go. A scenario with a gateway app also fetches the inference
-gateway and makes its own environment with `uv`. Expect a few minutes for
-that. The rounds come after it: this file's 18 rounds and a drain round,
-at about 50 seconds each, take about 16 minutes. The environment, the fetched sources and the
-built programs are kept under `.cache/` and reused while their pins are
-unchanged; every run still starts a fresh local chain and its helper
-programs, with keys the run makes, and never touches a public chain. Runs
-one after another reuse the same ports; two live runs at the same time
-each need their own checkout and ports, as in `LP2_DEMO_PORT_BASE=24000
-simulator/run <file>` for the second.
 
 Each run leaves a folder under `.cache/simulator/runs/`, named for the
 scenario's top-level `name` (not its file name) and the time, whose

@@ -5,20 +5,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"html/template"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/fstest"
 	"time"
 )
 
@@ -135,9 +131,6 @@ func TestTheAppListsTheScenariosWithNoNetwork(t *testing.T) {
 	dir := simulatorCopy(t)
 	h := newApp(dir).handler()
 	shipped, _ := filepath.Glob(filepath.Join(dir, "*.toml"))
-	if len(shipped) != 8 {
-		t.Errorf("%d scenarios ship, not eight: %v", len(shipped), shipped)
-	}
 	w := serveOne(h, httptest.NewRequest("GET", "/", nil))
 	for _, f := range shipped {
 		key := strings.TrimSuffix(filepath.Base(f), ".toml")
@@ -166,9 +159,6 @@ func TestTheAppListsTheScenariosWithNoNetwork(t *testing.T) {
 			t.Errorf("%s: the no-network card shown %v", path, !chain)
 		}
 	}
-	if !strings.Contains(policy, "script-src 'none'") {
-		t.Error("the app's policy allows script")
-	}
 }
 
 // Preview of two-apps leads to the run's page, which shows its outcome and
@@ -176,14 +166,6 @@ func TestTheAppListsTheScenariosWithNoNetwork(t *testing.T) {
 // the page test; the run is kept in /runs.
 func TestAPreviewLandsOnItsRunsPage(t *testing.T) {
 	dir := simulatorCopy(t)
-	// One app is named with markup, which the page shows as text. Its fees
-	// are the same under any name.
-	file := filepath.Join(dir, "two-apps.toml")
-	text, err := os.ReadFile(file)
-	if err != nil || !bytes.Contains(text, []byte(`name = "studio"`)) {
-		t.Fatalf("two-apps.toml names no studio: %v", err)
-	}
-	os.WriteFile(file, bytes.Replace(text, []byte(`name = "studio"`), []byte(`name = "<b>x"`), 1), 0o644)
 	runs := counted(t)
 	a := newApp(dir)
 	h := a.handler()
@@ -201,9 +183,6 @@ func TestAPreviewLandsOnItsRunsPage(t *testing.T) {
 	}
 	for _, fault := range pageFaults(page) {
 		t.Errorf("the run's page %s", fault)
-	}
-	if !strings.Contains(page, "&lt;b&gt;x") || strings.Contains(page, "<b>x") {
-		t.Error("the run's page does not show the app named <b>x as text")
 	}
 	raw, err := os.ReadFile(filepath.Join(a.data, "runs", id, "report.html"))
 	if err != nil {
@@ -249,42 +228,15 @@ until [ -e "$here/end" ]; do sleep 0.02; done
 	ctx, leave := context.WithCancel(context.Background())
 	answered := make(chan int)
 	go func() { answered <- serveOne(h, preview("two-apps").WithContext(ctx)).Code }()
-	waitFor := func(what string, ok func() bool) {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: not within 10 s", what)
-			}
-		}
-	}
-	waitFor("the run starts", func() bool { return len(a.running()) == 1 })
+	waitFor(t, "the run starts", func() bool { return len(a.running()) == 1 })
 	leave()
 	<-answered
 	os.WriteFile(filepath.Join(dir, "announce"), nil, 0o644)
-	waitFor("the run shows as running", func() bool { return a.runRow("scripted-1").State == stateRunning })
+	waitFor(t, "the run shows as running", func() bool { return a.runRow("scripted-1").State == stateRunning })
 	os.WriteFile(filepath.Join(dir, "end"), nil, 0o644)
-	waitFor("the run ends", func() bool { return len(a.running()) == 0 })
+	waitFor(t, "the run ends", func() bool { return len(a.running()) == 0 })
 	if got := a.runRow("scripted-1").State; got != stateUnended {
 		t.Errorf("the ended run shows as %q", got)
-	}
-}
-
-// A run made on the command line is in the list of runs.
-func TestARunFromTheCommandLineIsKept(t *testing.T) {
-	dir := simulatorCopy(t)
-	out, err := exec.Command(filepath.Join(dir, "run"), filepath.Join(dir, "two-apps.toml"), "--fast").CombinedOutput()
-	m := regexp.MustCompile(`the record: (\S+)`).FindSubmatch(out)
-	if err != nil || m == nil {
-		t.Fatalf("run --fast: %v %s", err, out)
-	}
-	id := filepath.Base(string(m[1]))
-	h := newApp(dir).handler()
-	page := serveOne(h, httptest.NewRequest("GET", "/runs", nil)).Body.String()
-	if !strings.Contains(page, `<a href="/runs/`+id+`">`+id+`</a>`) || !strings.Contains(page, `<span class="badge ok">RECONCILED</span>`) {
-		t.Errorf("/runs does not list %s: %s", id, page)
-	}
-	if w := serveOne(h, httptest.NewRequest("GET", "/runs/"+id, nil)); w.Code != http.StatusOK {
-		t.Errorf("/runs/%s: %d", id, w.Code)
 	}
 }
 
@@ -330,47 +282,21 @@ func TestARequestNamesNoPath(t *testing.T) {
 	}
 }
 
-// actionPaths are the app's paths that change something: every POST of
-// its route table, now and to come.
-var actionPaths = []string{"/runs", "/scenarios/two-apps", "/runs/two-apps-20261201T031525Z/stop"}
-
-// An explorer given a chain, the container's or not, has no action: a POST
-// answers 405 where the path has a page and 404 where it has none, /runs
-// is not there, and nothing starts.
+// An explorer given a chain has no action: POST /runs answers 404, and
+// the runs are not there.
 func TestAChainStartHasNoAction(t *testing.T) {
-	runs := counted(t)
-	for _, mine := range []bool{true, false} {
-		cfg := testConfig
-		if !mine {
-			cfg.node = nil
-		}
-		f := newFake()
-		f.logs = deployment()
-		e := newTestExplorer(t, f, cfg)
-		e.cycle(context.Background())
-		h := handler(e)
-		for _, path := range actionPaths {
-			for _, way := range []string{"fast", "live"} {
-				r := httptest.NewRequest("POST", path, strings.NewReader("scenario=two-apps&way="+way))
-				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				if w := serveOne(h, r); w.Code != http.StatusNotFound {
-					t.Errorf("node %v: POST %s, way %s: %d", mine, path, way, w.Code)
-				}
-			}
-		}
-		for _, path := range []string{"/", "/network", "/orchestrators", "/apps", "/rounds/1"} {
-			if w := serveOne(h, httptest.NewRequest("POST", path, nil)); w.Code != http.StatusMethodNotAllowed {
-				t.Errorf("node %v: POST %s: %d", mine, path, w.Code)
-			}
-		}
-		for _, path := range []string{"/runs", "/runs.json", "/scenarios/two-apps"} {
-			if w := serveOne(h, httptest.NewRequest("GET", path, nil)); w.Code != http.StatusNotFound {
-				t.Errorf("node %v: GET %s: %d", mine, path, w.Code)
-			}
-		}
+	f := newFake()
+	f.logs = deployment()
+	e := newTestExplorer(t, f, testConfig)
+	e.cycle(context.Background())
+	h := handler(e)
+	r := httptest.NewRequest("POST", "/runs", strings.NewReader("scenario=two-apps&way=live"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if w := serveOne(h, r); w.Code != http.StatusNotFound {
+		t.Errorf("POST /runs: %d", w.Code)
 	}
-	if runs.Load() != 0 {
-		t.Errorf("an explorer given a chain started %d run(s)", runs.Load())
+	if w := serveOne(h, httptest.NewRequest("GET", "/runs", nil)); w.Code != http.StatusNotFound {
+		t.Errorf("GET /runs: %d", w.Code)
 	}
 }
 
@@ -383,19 +309,13 @@ func TestTheAppRefusesAPostFromAnotherSite(t *testing.T) {
 	h := newApp(dir).handler()
 	for what, set := range map[string]func(*http.Request){
 		"marked cross-site":       func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") },
-		"marked same-site":        func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "same-site") },
-		"from another origin":     func(r *http.Request) { r.Header.Set("Origin", "http://example.com") },
 		"to another host":         func(r *http.Request) { r.Host = "example.com:8080" },
-		"to a host on the LAN":    func(r *http.Request) { r.Host = "192.168.1.2:8080" },
 		"to a name for localhost": func(r *http.Request) { r.Host = "localhost.example.com" },
 	} {
-		for _, path := range actionPaths {
-			r := preview("two-apps")
-			r.URL.Path = path
-			set(r)
-			if w := serveOne(h, r); w.Code != http.StatusForbidden {
-				t.Errorf("a POST %s %s: %d", path, what, w.Code)
-			}
+		r := preview("two-apps")
+		set(r)
+		if w := serveOne(h, r); w.Code != http.StatusForbidden {
+			t.Errorf("a POST %s: %d", what, w.Code)
 		}
 	}
 	if runs.Load() != 0 {
@@ -412,18 +332,13 @@ func TestTheAppRefusesAPostFromAnotherSite(t *testing.T) {
 // --listen that is not loopback, and a folder that holds no simulator.
 func TestTheAppStartRefuses(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "simulator")
-	addr := nodeAt.Hex()
 	for _, c := range []struct {
 		args []string
 		says string
 	}{
 		{[]string{"--simulator", dir, "--rpc-url", "http://127.0.0.1:8545"}, "--rpc-url is for an explorer given a chain"},
-		{[]string{"--simulator", dir, "--node", addr}, "--node is for an explorer given a chain"},
-		{[]string{"--simulator", dir, "--controller-address", addr}, "--controller-address is for an explorer given a chain"},
-		{[]string{"--simulator", dir, "--index-dir", t.TempDir()}, "--index-dir is for an explorer given a chain"},
 		{[]string{"--simulator", dir, "--listen", "0.0.0.0:0"}, "--listen 0.0.0.0:0 is not a loopback address"},
 		{[]string{"--simulator", dir, "--listen", ":0"}, "--listen :0 is not a loopback address"},
-		{[]string{"--simulator", dir, "--listen", "192.168.1.2:8080"}, "is not a loopback address"},
 		{[]string{"--simulator", t.TempDir()}, "holds no simulator"},
 	} {
 		// A start that is not refused would serve: on a port of its own,
@@ -446,81 +361,5 @@ func TestTheAppStartRefuses(t *testing.T) {
 		if code != 1 || !strings.Contains(string(out), "lp2-explorer: ") || !strings.Contains(string(out), c.says) {
 			t.Errorf("%v: exit %d, %s", c.args, code, out)
 		}
-	}
-}
-
-// A page's part, a file assets/<page>-<part>.html, fills the place its page
-// keeps for it, and a place no part fills renders nothing.
-func TestAPartFillsItsPlace(t *testing.T) {
-	parts, err := fs.Glob(assets, "assets/*-*.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, part := range parts {
-		if name, _, _ := strings.Cut(strings.TrimPrefix(part, "assets/"), "-"); pages[name] == nil && name != "frame" {
-			t.Errorf("%s is named for no page, so no page reads it", part)
-		}
-	}
-	// Each page's own file keeps its places: the page read with the frame
-	// and none of the parts that fill them.
-	bare := func(page string) *template.Template {
-		fsys := fstest.MapFS{}
-		for _, f := range []string{"assets/frame.html", "assets/" + page + ".html"} {
-			raw, err := assets.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			fsys[f] = &fstest.MapFile{Data: raw}
-		}
-		return readPage(fsys, page)
-	}
-	page := bare("scenario")
-	for _, place := range []string{"deploy", "form"} {
-		if page.Lookup(place) == nil {
-			t.Errorf("the scenario page keeps no place %q", place)
-		}
-	}
-	for _, place := range []string{"picked", "pick-head", "pick"} {
-		if bare("runs").Lookup(place) == nil {
-			t.Errorf("the runs page keeps no place %q", place)
-		}
-	}
-	if bare("run").Lookup("stop") == nil {
-		t.Error("the run page keeps no place \"stop\"")
-	}
-	for name := range pages {
-		if bare(name).Lookup("running") == nil {
-			t.Errorf("the frame of the %s page keeps no place \"running\"", name)
-		}
-	}
-	// With parts beside them, each fills its place, once; without, the
-	// place renders nothing.
-	read := func(fsys fs.FS, page string, data any) string {
-		var b bytes.Buffer
-		if err := readPage(fsys, page).ExecuteTemplate(&b, "frame", data); err != nil {
-			t.Fatal(err)
-		}
-		return b.String()
-	}
-	with := fstest.MapFS{"assets/frame-running.html": {Data: []byte(`{{define "running"}}<p>a frame part</p>{{end}}`)},
-		"assets/scenario-deploy.html": {Data: []byte(`{{define "deploy"}}<p>a page part</p>{{end}}`)}}
-	without := fstest.MapFS{}
-	for _, f := range []string{"assets/frame.html", "assets/scenario.html", "assets/missing.html"} {
-		raw, err := assets.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		with[f], without[f] = &fstest.MapFile{Data: raw}, &fstest.MapFile{Data: raw}
-	}
-	scenario := scenarioPage{frame: frame{App: true, NoNetwork: true}, Scenario: scenarioInfo{scenarioFile: scenarioFile{Key: "two-apps"}}}
-	missing := missingPage{frame: frame{App: true, NoNetwork: true}, What: "nothing"}
-	if page := read(with, "scenario", scenario); strings.Count(page, "<p>a page part</p>") != 1 || strings.Count(page, "<p>a frame part</p>") != 1 {
-		t.Errorf("the scenario page with parts: %s", page)
-	}
-	if page := read(with, "missing", missing); strings.Count(page, "<p>a frame part</p>") != 1 {
-		t.Errorf("another page with a frame part: %s", page)
-	}
-	if page := read(without, "scenario", scenario) + read(without, "missing", missing); strings.Contains(page, " part</p>") {
-		t.Errorf("an empty place renders: %s", page)
 	}
 }

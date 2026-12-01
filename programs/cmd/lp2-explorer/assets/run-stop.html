@@ -1,1 +1,0 @@
-{{define "stop"}}{{if eq .Run.State "running"}}<form class="stop" method="post" action="/runs/{{pathEscape .Run.ID}}/stop"><button type="submit">Stop</button> <span class="small dim">Stop sends the run one SIGTERM: it ends INCOMPLETE, closes its chain and keeps its record.</span></form>{{end}}{{end}}

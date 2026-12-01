@@ -5,17 +5,7 @@
 
 Builds lp2-explorer as a live run does and starts it with --simulator on
 this folder, serving http://127.0.0.1:8080/ unless --listen names another
-loopback address. Open that page: it lists the scenarios, and Preview runs
-one the fast way (simulator/run --fast) and shows its page, its report in
-the explorer's frame. Every run kept under .cache/simulator/runs/, from
-here or the command line, is in its Runs list.
-
-A scenario's page also says about how long a live run of it takes, and
-Deploy starts one (simulator/run --status ... --explorer). This same
-explorer reads that run's chain, so its Network, Rounds, Orchestrators and
-Apps pages fill in. One live run at a time. Stop, on the running run's
-page, sends it one SIGTERM. Ctrl-C closes the app and stops its runs, one
-SIGTERM each.
+loopback address. README.md, "Simulate", says what the app does.
 
 It needs Go, and the Python a fast run needs. A Deploy also needs what a
 live run needs, which README.md says. Any other argument is passed to

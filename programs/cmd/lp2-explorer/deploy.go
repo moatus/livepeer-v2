@@ -39,7 +39,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -111,7 +110,6 @@ type taken struct {
 	h      http.Handler
 	cancel context.CancelFunc
 	done   chan struct{} // closed when its loop has ended
-	once   sync.Once
 	// Under the app's lock:
 	read  bool // it has read the chain: the chain pages are its, and while the run goes, runs.json says reading
 	over  bool // the run has ended: nothing is reading
@@ -124,10 +122,10 @@ func (t *taken) halt() {
 	<-t.done
 }
 
-// close stops the reader and closes its index, once.
+// close stops the reader and closes its index.
 func (t *taken) close() {
 	t.halt()
-	t.once.Do(t.ix.Close)
+	t.ix.Close()
 }
 
 // indexDir is the index of the live run's chain, emptied at each deploy.
@@ -192,7 +190,7 @@ func (a *app) follow(c *child) {
 		a.mu.Unlock()
 		switch {
 		case t == nil && !tried:
-			n := c.network()
+			n := c.readStatus().Network
 			if n == nil {
 				continue
 			}
@@ -217,19 +215,6 @@ func (a *app) follow(c *child) {
 			a.mu.Unlock()
 		}
 	}
-}
-
-// network is the network c's status file gives, once it does.
-func (c *child) network() *network {
-	raw, err := os.ReadFile(c.status)
-	if err != nil {
-		return nil
-	}
-	var s runStatus
-	if json.Unmarshal(raw, &s) != nil {
-		return nil
-	}
-	return s.Network
 }
 
 // takeUp is a new reader of the chain n, reading it.

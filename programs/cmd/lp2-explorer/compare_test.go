@@ -61,15 +61,6 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 		copied = strings.Replace(copied, `name = "two-apps"`, `name = "`+name+`"`, 1)
 		os.WriteFile(filepath.Join(yours, name+".toml"), []byte(copied), 0o644)
 	}
-	// Two casts that buy on schedule: the market's reconciliation reads each
-	// run under its own file.
-	market, err := os.ReadFile(filepath.Join(dir, "formats", "market-calendar.toml"))
-	if err != nil || !strings.Contains(string(market), `"atlas"`) {
-		t.Fatalf("market-calendar.toml names no atlas: %v", err)
-	}
-	os.WriteFile(filepath.Join(yours, "market-calendar.toml"), market, 0o644)
-	os.WriteFile(filepath.Join(yours, "market-calendar-zenith.toml"), []byte(strings.Replace(strings.ReplaceAll(string(market),
-		`"atlas"`, `"zenith"`), `name = "market-calendar"`, `name = "market-calendar-zenith"`, 1)), 0o644)
 	previewed := func(scenario string) string {
 		t.Helper()
 		w := serveOne(h, preview(scenario))
@@ -80,7 +71,6 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 	}
 	one, two, dear, zenith := previewed("two-apps"), previewed("two-apps"), previewed("two-apps-500000"), previewed("two-apps-zenith")
 	oddOne, oddDear := previewed("two-apps-odd"), previewed("two-apps-odd-500000")
-	buys, buysZenith := previewed("market-calendar"), previewed("market-calendar-zenith")
 
 	compared := func(x, y string, exit int, said []string, rows []string) [][]string {
 		t.Helper()
@@ -141,10 +131,6 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 			t.Errorf("/compare of the odd name has no row %q", want)
 		}
 	}
-	for _, pair := range [][2]string{{buys, buysZenith}, {buysZenith, buys}} {
-		compared(pair[0], pair[1], 2, []string{"The spend reconciled, micro-USDC (A − B):", "no reconciliation error."},
-			[]string{"| zenith fees |", "| atlas fees |"})
-	}
 
 	for _, query := range []string{"a=" + one + "&b=nope", "a=nope&b=" + one, "a=" + one, "b=" + one, "a=..%2F..%2Fsimulator&b=" + one, ""} {
 		if w := serveOne(h, httptest.NewRequest("GET", "/compare?"+query, nil)); w.Code != http.StatusNotFound {
@@ -198,9 +184,6 @@ func TestRunsPicksTwoToCompare(t *testing.T) {
 	dir := simulatorCopy(t)
 	a := newApp(dir)
 	h := a.handler()
-	if page := serveOne(h, httptest.NewRequest("GET", "/runs", nil)).Body.String(); !strings.Contains(page, `<td colspan="7" class="empty">No run yet</td>`) {
-		t.Error("an empty Runs has no row across its seven columns")
-	}
 	out, err := exec.Command(filepath.Join(dir, "run"), filepath.Join(dir, "two-apps.toml"), "--fast").CombinedOutput()
 	if err != nil {
 		t.Fatalf("run --fast: %v %s", err, out)

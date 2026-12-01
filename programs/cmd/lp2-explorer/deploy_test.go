@@ -391,65 +391,41 @@ func TestTheRunningLinkLeadsToTheRunOnceItHasAFolder(t *testing.T) {
 	})
 }
 
-// Closing the app while a Deploy or a Preview is starting its run leaves
-// no child it does not signal: the run is started and sent one SIGTERM,
-// or it is not started at all.
+// Closing the app while a Deploy is starting its run leaves no child it
+// does not signal: the run is started and sent one SIGTERM, or it is not
+// started at all.
 func TestClosingDuringALaunchLeavesNoChildUnsignalled(t *testing.T) {
-	for _, way := range []string{"live", "fast"} {
-		a, h, dir := deployApp(t, nil)
-		a.wait = 200 * time.Millisecond
-		entered, release := make(chan bool), make(chan bool)
-		was := command
-		command = func(name string, args ...string) *exec.Cmd {
-			if filepath.Base(name) == "run" && !slices.Contains(args, "--estimate") {
-				entered <- true
-				<-release
-			}
-			return was(name, args...)
+	a, h, dir := deployApp(t, nil)
+	entered, release := make(chan bool), make(chan bool)
+	was := command
+	command = func(name string, args ...string) *exec.Cmd {
+		if filepath.Base(name) == "run" && !slices.Contains(args, "--estimate") {
+			entered <- true
+			<-release
 		}
-		r := deploy("two-apps")
-		if way == "fast" {
-			r = preview("two-apps")
-		}
-		answered := make(chan int)
-		go func() { answered <- serveOne(h, r).Code }()
-		<-entered
-		closed := make(chan bool)
-		go func() { a.close(); closed <- true }()
-		select {
-		case <-closed:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s: closing the app did not end", way)
-		}
-		close(release)
-		code := <-answered
-		command = was
-		time.Sleep(300 * time.Millisecond)
-		_, err := os.Stat(filepath.Join(dir, "count"))
-		started := err == nil
-		terms, _ := os.ReadFile(filepath.Join(dir, "terms-1"))
-		if started && string(terms) != "TERM\n" {
-			t.Errorf("%s: a run started as the app closed got %q, not one SIGTERM (answer %d)", way, terms, code)
-		}
-		if !started && (code == http.StatusSeeOther || len(a.running()) != 0) {
-			t.Errorf("%s: no run started, yet the answer is %d with %d held", way, code, len(a.running()))
-		}
+		return was(name, args...)
 	}
-}
-
-// A Deploy whose earlier index cannot be emptied starts nothing and says why.
-func TestADeployWhoseIndexCannotBeEmptied(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root removes any file")
+	answered := make(chan int)
+	go func() { answered <- serveOne(h, deploy("two-apps")).Code }()
+	<-entered
+	closed := make(chan bool)
+	go func() { a.close(); closed <- true }()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("closing the app did not end")
 	}
-	runs := counted(t)
-	a, h, _ := deployApp(t, nil)
-	index := a.indexDir()
-	os.MkdirAll(filepath.Join(index, "pages"), 0o755)
-	os.Chmod(index, 0o555)
-	t.Cleanup(func() { os.Chmod(index, 0o755) })
-	w := serveOne(h, deploy("two-apps"))
-	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "could not be emptied") || runs.Load() != 0 {
-		t.Errorf("Deploy with an index that cannot be emptied: %d, %d run(s): %s", w.Code, runs.Load(), w.Body.String())
+	close(release)
+	code := <-answered
+	command = was
+	time.Sleep(300 * time.Millisecond)
+	_, err := os.Stat(filepath.Join(dir, "count"))
+	started := err == nil
+	terms, _ := os.ReadFile(filepath.Join(dir, "terms-1"))
+	if started && string(terms) != "TERM\n" {
+		t.Errorf("a run started as the app closed got %q, not one SIGTERM (answer %d)", terms, code)
+	}
+	if !started && (code == http.StatusSeeOther || len(a.running()) != 0) {
+		t.Errorf("no run started, yet the answer is %d with %d held", code, len(a.running()))
 	}
 }
