@@ -47,9 +47,11 @@ import world  # noqa: E402
 from world import RoundRead  # noqa: E402
 
 FAILURES: list[str] = []
-# The record folders the check's own `run --fast` named, removed when it ends: RUNS is the list of every run kept
-# that the app shows, and a run a person made there is never touched.
+# The record folders of the check's own `run --fast`, each named by the run's own --status file, removed when the
+# check's steps have run: RUNS is the list of every run kept that the app shows.
 MADE: list[Path] = []
+RUN = HERE / "run"
+FAST_DEADLINE = 60  # seconds; a fast run takes a second
 
 
 def expect(what: str, got, want) -> None:
@@ -1185,17 +1187,72 @@ def run_fast(path: Path) -> subprocess.CompletedProcess | None:
 
 @functools.cache
 def fast_once(path: Path, _text: str) -> subprocess.CompletedProcess | None:
-    run = subprocess.Popen([str(HERE / "run"), str(path), "--fast"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           text=True)
-    try:
-        stdout, stderr = run.communicate(timeout=60)
-    except subprocess.TimeoutExpired:
-        run.terminate()
-        run.communicate()
-        FAILURES.append(f"run {path.name} --fast was still running after a minute")
-        return None
-    MADE.extend(Path(line.split("the record: ", 1)[1]) for line in stdout.splitlines() if "the record: " in line)
+    with tempfile.TemporaryDirectory() as tmp:
+        status = Path(tmp) / "status.json"
+        run = subprocess.Popen([str(RUN), str(path), "--fast", "--status", str(status)], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+        try:
+            stdout, stderr = run.communicate(timeout=FAST_DEADLINE)
+        except subprocess.TimeoutExpired:
+            run.terminate()
+            run.communicate()
+            FAILURES.append(f"run {path.name} --fast was still running after {FAST_DEADLINE} s")
+            return None
+        finally:
+            made(status)
     return subprocess.CompletedProcess(run.args, run.returncode, stdout, stderr)
+
+
+def made(status: Path) -> None:
+    """Notes for removal the folder a run's --status file names, if it names
+    one entry of RUNS by a plain name."""
+    try:
+        name = json.loads(status.read_text())["run"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if isinstance(name, str) and name not in ("", ".", "..") and Path(name).name == name and "\0" not in name:
+        MADE.append(RUNS / name)
+
+
+# A stand-in for simulator/run: it makes the folder NAME under RUNS, says another folder is its record on the line a
+# person reads, names NAME in its --status file, and then ends, or at "hangs" waits until it is stopped.
+STAND_IN = """#!/bin/sh
+for arg; do [ "$prev" = "--status" ] && status=$arg; prev=$arg; done
+mkdir -p "RUNS/NAME"
+echo "  the record: DECOY"
+printf '{"run":"%s","network":null}' 'NAME' > "$status.part" && mv "$status.part" "$status"
+[ MOMENT = hangs ] && exec sleep 30
+exit 0
+"""
+
+
+def check_own_runs(_: scenario.Scenario) -> None:
+    """The check notes for removal the run folder a run of its own names in
+    its --status file, whether the run ended or was stopped at its deadline,
+    and nothing its console says: a line of the console naming another
+    folder, or a status file naming one outside RUNS, is never removed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        decoy = Path(tmp) / "decoy"
+        decoy.mkdir()
+        for moment, name, want in (("ends", f"check-own-{os.getpid()}-a", True),
+                                   ("hangs", f"check-own-{os.getpid()}-b", True),
+                                   ("ends", f"../check-own-{os.getpid()}-c", False)):
+            stand_in = Path(tmp) / "run"
+            stand_in.write_text(STAND_IN.replace("RUNS", str(RUNS)).replace("NAME", name).replace("DECOY", str(decoy))
+                                .replace("MOMENT", moment))
+            stand_in.chmod(0o755)
+            before, failures = len(MADE), len(FAILURES)
+            try:
+                with mock.patch.dict(globals(), {"RUN": stand_in, "FAST_DEADLINE": 1}):
+                    fast_once.__wrapped__(HERE / "two-apps.toml", "")
+                noted = MADE[before:]
+            finally:
+                del MADE[before:]
+                shutil.rmtree(RUNS / name, ignore_errors=True)  # the stand-in's, made by this check
+            stopped = FAILURES[failures:]
+            del FAILURES[failures:]
+            expect(f"a run of the check's own that {moment}, naming {name}: what is noted for removal, and a deadline"
+                   " said", (noted, len(stopped)), ([RUNS / name] if want else [], int(moment == "hangs")))
 
 
 def cli_fast(path: Path) -> Path | None:
@@ -4295,6 +4352,7 @@ def steps(s: scenario.Scenario) -> int:
                        ("the record's own sums", check_sums), ("a run's own folder", check_run_folder),
                        ("describe, and its example", check_describe), ("a scenario's form changes what is set alone", check_scenario_text),
                        ("run --status, and its example", check_status),
+                       ("the check's own runs, by their status files", check_own_runs),
                        ("a live run given an explorer", check_given_explorer),
                        ("setup says how far its funding has got", check_funding_said),
                        ("setup before its funding says a line at least every interval", check_setup_said),
