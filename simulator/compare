@@ -131,14 +131,21 @@ def in_words(act: str, inputs: tuple) -> str:
     return ", ".join(said) or "—"
 
 
+def cell(text: object) -> str:
+    """Text as one cell of a printed table: a backslash, a bar and a line
+    break escaped (\\\\, \\|, \\n, \\r), so a name cannot end its cell or its row."""
+    return (str(text).replace("\\", "\\\\").replace("|", "\\|")
+            .replace("\n", "\\n").replace("\r", "\\r"))
+
+
 def differing(p1: list[tuple], p2: list[tuple]) -> list[str]:
     """The first ten projection lines that differ, as a table: the line's
     number, its round, who and act (once where both runs have the same,
     else A's / B's), and each run's inputs in words."""
     out = ["| Act line | Round | Who | Act | A | B |", "|---:|---:|---|---|---|---|"]
     for i, x, y in [(i, x, y) for i, (x, y) in enumerate(zip(p1, p2)) if x != y][:10]:
-        same = [f"{u}" if u == v else f"{u} / {v}" for u, v in zip(x[:3], y[:3])]
-        out.append(f"| {i + 1} | {' | '.join(same)} | {in_words(x[2], x[3])} | {in_words(y[2], y[3])} |")
+        same = [cell(u if u == v else f"{u} / {v}") for u, v in zip(x[:3], y[:3])]
+        out.append(f"| {i + 1} | {' | '.join(same)} | {cell(in_words(x[2], x[3]))} | {cell(in_words(y[2], y[3]))} |")
     return out if len(out) > 2 else []
 
 
@@ -191,7 +198,7 @@ def fault_lines(run1: dict, run2: dict) -> list[str]:
                 cells += [(f"{state}, tickets", *n), (f"{state}, micro-USDC", *v)]
         for label, x, y in cells:
             diff = f"{x - y:,}" if isinstance(x, int) and isinstance(y, int) else "—"
-            out.append(f"| {name} | {label} | {'—' if x is None else f'{x:,}'} | {'—' if y is None else f'{y:,}'} | {diff} |")
+            out.append(f"| {cell(name)} | {label} | {'—' if x is None else f'{x:,}'} | {'—' if y is None else f'{y:,}'} | {diff} |")
     return out
 
 
@@ -354,7 +361,7 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
         worst = max(rows, key=lambda row: abs(row[1] - row[2]))
         both = sum(x - y for _, x, y in rows[:common])
         label = f"{k} (sum over rounds)" if k in stake_like else k
-        out.append(f"| {label} | {total_a:,} | {total_b:,} | {total_a - total_b:,} | {both:,} | {worst[1] - worst[2]:,} |"
+        out.append(f"| {cell(label)} | {total_a:,} | {total_b:,} | {total_a - total_b:,} | {both:,} | {worst[1] - worst[2]:,} |"
                    f" {worst[0] if worst[1] != worst[2] else '—'} |")
     out += ["", "Fees to date and carried, by round (A − B):", "",
             "| Round | Fees to date | Carried | Fees to date + carried |", "|---:|---:|---:|---:|"]
@@ -375,7 +382,7 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
                       if n in line["orchestrators"]]
             shares = [x for x in shares if x is not None]
             cells += [f"{sum(shares) // len(shares):,}", f"{min(shares):,}", f"{max(shares):,}"] if shares else ["—"] * 3
-        out.append(f"| {n} | {' | '.join(cells)} |")
+        out.append(f"| {cell(n)} | {' | '.join(cells)} |")
     out += ["", "Acts by kind and outcome: in all, and the most in one round:", "",
             "| Act | A | A most | B | B most |", "|---|---:|---:|---:|---:|"]
     kinds = list(dict.fromkeys(f"{x['act']} {x['outcome']}" for acts in (acts1, acts2) for x in acts))
@@ -387,7 +394,7 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
                 if f"{x['act']} {x['outcome']}" == k:
                     by[x["round"]] = by.get(x["round"], 0) + 1
             cells += [f"{sum(by.values()):,}", f"{max(by.values(), default=0):,}"]
-        out.append(f"| {k} | {' | '.join(cells)} |")
+        out.append(f"| {cell(k)} | {' | '.join(cells)} |")
     if s1.faults:
         out += fault_lines(run1, run2)
     if s1.on_schedule and run1.get("buyback") and run2.get("buyback"):

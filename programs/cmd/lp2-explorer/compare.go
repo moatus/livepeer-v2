@@ -87,8 +87,8 @@ func (a *app) comparePage(w http.ResponseWriter, r *http.Request) {
 // compareParts is compare's output in its parts, at its blank lines: a
 // run of lines that start with "|" is a table, its first line the head
 // and its second the separator, and a line alone just before a table is
-// its heading. A table whose rows do not split into its head's cells (a
-// name holding "|") is kept as its lines.
+// its heading. A row's cells are split as tableCells says; a table whose
+// rows do not split into its head's cells is kept as its lines.
 func compareParts(out string) []comparePart {
 	var parts []comparePart
 	lines := strings.Split(out, "\n")
@@ -120,19 +120,49 @@ func compareParts(out string) []comparePart {
 	return kept
 }
 
-func tablePart(lines []string) comparePart {
-	cells := func(line string) []string {
-		out := strings.Split(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(line), "|"), "|"), "|")
-		for i := range out {
-			out[i] = strings.TrimSpace(out[i])
+// tableCells is a printed table row's cells, each trimmed: split at each
+// "|" no backslash escapes, the leading and trailing bars making none, and
+// compare's escapes undone (\\ a backslash, \| a bar, \n and \r a line
+// break), so a name holding any of them stays one cell.
+func tableCells(line string) []string {
+	line = strings.TrimPrefix(strings.TrimSpace(line), "|")
+	var out []string
+	var cell strings.Builder
+	open := false // a cell has begun since the last bar
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case c == '\\' && i+1 < len(line):
+			i++
+			switch line[i] {
+			case 'n':
+				cell.WriteByte('\n')
+			case 'r':
+				cell.WriteByte('\r')
+			default:
+				cell.WriteByte(line[i])
+			}
+			open = true
+		case c == '|':
+			out = append(out, strings.TrimSpace(cell.String()))
+			cell.Reset()
+			open = false
+		default:
+			cell.WriteByte(c)
+			open = open || c != ' '
 		}
-		return out
 	}
+	if open {
+		out = append(out, strings.TrimSpace(cell.String()))
+	}
+	return out
+}
+
+func tablePart(lines []string) comparePart {
 	if len(lines) < 2 {
 		return comparePart{Lines: lines}
 	}
-	t := &compareTable{Head: cells(lines[0])}
-	sep := cells(lines[1])
+	t := &compareTable{Head: tableCells(lines[0])}
+	sep := tableCells(lines[1])
 	if len(sep) != len(t.Head) {
 		return comparePart{Lines: lines}
 	}
@@ -140,7 +170,7 @@ func tablePart(lines []string) comparePart {
 		t.Right = append(t.Right, strings.HasSuffix(s, ":"))
 	}
 	for _, line := range lines[2:] {
-		row := cells(line)
+		row := tableCells(line)
 		if len(row) != len(t.Head) {
 			return comparePart{Lines: lines}
 		}

@@ -13,16 +13,15 @@ import (
 	"testing"
 )
 
-// pageRows is every row of a page's tables, each as compare prints a row:
-// "| cell | cell |".
-func pageRows(page string) []string {
-	var out []string
+// pageRows is every row of a page's tables, as its cells' text.
+func pageRows(page string) [][]string {
+	var out [][]string
 	for _, row := range regexp.MustCompile(`(?s)<tr[^>]*>(.*?)</tr>`).FindAllStringSubmatch(page, -1) {
 		var cells []string
 		for _, c := range regexp.MustCompile(`(?s)<t[dh][^>]*>(.*?)</t[dh]>`).FindAllStringSubmatch(row[1], -1) {
-			cells = append(cells, html.UnescapeString(regexp.MustCompile(`<[^>]+>`).ReplaceAllString(c[1], "")))
+			cells = append(cells, strings.TrimSpace(html.UnescapeString(regexp.MustCompile(`<[^>]+>`).ReplaceAllString(c[1], ""))))
 		}
-		out = append(out, "| "+strings.Join(cells, " | ")+" |")
+		out = append(out, cells)
 	}
 	return out
 }
@@ -32,7 +31,9 @@ func pageRows(page string) []string {
 // two-apps; two-apps against a copy at a caption price of 500,000, whose
 // acts differ (the command's exit 2, a result) and are shown in words; and against a copy whose
 // node is named zenith, a node each run lacks shown against 0 and its
-// stake share as —. An id that is no kept run is 404.
+// stake share as —; and two copies whose app is named with a bar, a
+// backslash and a line break, that name one cell of each table. An id that
+// is no kept run is 404.
 func TestCompareShowsTheCommandsFigures(t *testing.T) {
 	dir := simulatorCopy(t)
 	a := newApp(dir)
@@ -43,15 +44,21 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 	}
 	yours := filepath.Join(a.data, "scenarios")
 	os.MkdirAll(yours, 0o755)
-	for name, from := range map[string][2]string{
-		"two-apps-500000": {"price_micro_usdc = 250000", "price_micro_usdc = 500000"},
-		"two-apps-zenith": {`name = "atlas"`, `name = "zenith"`},
+	odd := `name = "stu|d\\i\no"` // stu|d\i, a line break, o: a name the reader accepts
+	for name, from := range map[string][]string{
+		"two-apps-500000":     {"price_micro_usdc = 250000", "price_micro_usdc = 500000"},
+		"two-apps-zenith":     {`name = "atlas"`, `name = "zenith"`},
+		"two-apps-odd":        {`name = "studio"`, odd},
+		"two-apps-odd-500000": {`name = "studio"`, odd, "price_micro_usdc = 250000", "price_micro_usdc = 500000"},
 	} {
-		copied := strings.Replace(string(text), from[0], from[1], 1)
-		copied = strings.Replace(copied, `name = "two-apps"`, `name = "`+name+`"`, 1)
-		if copied == string(text) {
-			t.Fatalf("two-apps.toml has no %s", from[0])
+		copied := string(text)
+		for i := 0; i < len(from); i += 2 {
+			if !strings.Contains(copied, from[i]) {
+				t.Fatalf("two-apps.toml has no %s", from[i])
+			}
+			copied = strings.Replace(copied, from[i], from[i+1], 1)
 		}
+		copied = strings.Replace(copied, `name = "two-apps"`, `name = "`+name+`"`, 1)
 		os.WriteFile(filepath.Join(yours, name+".toml"), []byte(copied), 0o644)
 	}
 	// Two casts that buy on schedule: the market's reconciliation reads each
@@ -72,15 +79,16 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 		return strings.TrimPrefix(w.Header().Get("Location"), "/runs/")
 	}
 	one, two, dear, zenith := previewed("two-apps"), previewed("two-apps"), previewed("two-apps-500000"), previewed("two-apps-zenith")
+	oddOne, oddDear := previewed("two-apps-odd"), previewed("two-apps-odd-500000")
 	buys, buysZenith := previewed("market-calendar"), previewed("market-calendar-zenith")
 
-	compared := func(x, y string, exit int, said []string, rows []string) {
+	compared := func(x, y string, exit int, said []string, rows []string) [][]string {
 		t.Helper()
 		w := serveOne(h, httptest.NewRequest("GET", "/compare?a="+x+"&b="+y, nil))
 		page := w.Body.String()
 		if w.Code != http.StatusOK {
 			t.Errorf("/compare %s %s: %d %s", x, y, w.Code, html.UnescapeString(regexp.MustCompile(`No comparison:</strong>[^<]*`).FindString(page)))
-			return
+			return nil
 		}
 		for _, fault := range pageFaults(page) {
 			t.Errorf("/compare %s %s %s", x, y, fault)
@@ -95,7 +103,7 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 		for _, line := range strings.Split(string(out), "\n") {
 			if strings.HasPrefix(line, "| ") {
 				printed++
-				if !containsRow(got, line) {
+				if !containsRow(got, tableCells(line)) {
 					t.Errorf("/compare %s %s does not show compare's row %s", x, y, line)
 				}
 			}
@@ -104,7 +112,7 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 			t.Errorf("compare %s %s printed no table", x, y)
 		}
 		for _, row := range rows {
-			if !containsRow(got, row) {
+			if !containsRow(got, tableCells(row)) {
 				t.Errorf("/compare %s %s has no row %s", x, y, row)
 			}
 		}
@@ -113,6 +121,7 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 				t.Errorf("/compare %s %s does not say %q", x, y, s)
 			}
 		}
+		return got
 	}
 	compared(one, two, 0, []string{"scenario: one file", "acts: the same"},
 		[]string{"| atlas fees | 3,250,000 | 3,250,000 | 0 |"})
@@ -123,6 +132,15 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 	compared(one, zenith, 2, []string{"scenario: the files differ (two-apps and two-apps-zenith)"},
 		[]string{"| atlas fees | 3,250,000 | 0 |", "| zenith fees | 0 | 3,250,000 |",
 			"| atlas | 1,000,000 | 1,000,000 | 1,000,000 | — | — | — |", "| zenith | — | — | — | 1,000,000 | 1,000,000 | 1,000,000 |"})
+	got := compared(oddOne, oddDear, 2, nil, nil)
+	for _, want := range [][]string{
+		{"1", "1", "stu|d\\i\no", "job", "caption on atlas, 250,000 micro-USDC booked", "caption on atlas, 500,000 micro-USDC booked"},
+		{"stu|d\\i\no booked", "1,500,000", "3,000,000", "-1,500,000"},
+	} {
+		if !containsRow(got, want) {
+			t.Errorf("/compare of the odd name has no row %q", want)
+		}
+	}
 	for _, pair := range [][2]string{{buys, buysZenith}, {buysZenith, buys}} {
 		compared(pair[0], pair[1], 2, []string{"The spend reconciled, micro-USDC (A − B):", "no reconciliation error."},
 			[]string{"| zenith fees |", "| atlas fees |"})
@@ -164,18 +182,10 @@ func TestCompareSaysWhyTheCommandFailed(t *testing.T) {
 	}
 }
 
-// containsRow says whether rows holds one whose first cells are row's.
-func containsRow(rows []string, row string) bool {
-	cells := func(r string) []string {
-		out := strings.Split(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(r), "|"), "|"), "|")
-		for i := range out {
-			out[i] = strings.TrimSpace(out[i])
-		}
-		return out
-	}
-	want := cells(row)
-	for _, r := range rows {
-		if got := cells(r); len(got) >= len(want) && slices.Equal(got[:len(want)], want) {
+// containsRow says whether rows holds one whose first cells are want.
+func containsRow(rows [][]string, want []string) bool {
+	for _, got := range rows {
+		if len(got) >= len(want) && slices.Equal(got[:len(want)], want) {
 			return true
 		}
 	}
