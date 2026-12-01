@@ -1403,19 +1403,24 @@ def check_status(_: scenario.Scenario) -> None:
                seen, [(True, {"run": folder, "network": None}, False, False)])
         if folder:
             shutil.rmtree(RUNS / folder, ignore_errors=True)
-    # A status file that cannot be written once the run has its folder: could not run, and nothing left.
-    with tempfile.TemporaryDirectory() as tmp:
-        status, runs, said = Path(tmp) / "status.json", sorted(RUNS.glob("two-apps-*")), io.StringIO()
+    # A status file that cannot be written once the run has its folder, its rename refused or a folder standing
+    # where its temporary file goes: could not run, and no run or file of the run's left.
+    for cause in ("rename", "folder"):
+        with tempfile.TemporaryDirectory() as tmp:
+            status, runs, said = Path(tmp) / "status.json", sorted(RUNS.glob("two-apps-*")), io.StringIO()
+            if cause == "folder":
+                (Path(tmp) / f".{status.name}.{os.getpid()}").mkdir()
 
-        def refuse(src, dst, *args, **kwargs):
-            if Path(dst) == status:
-                raise PermissionError(13, "Permission denied", str(dst))
-            return real_replace(src, dst, *args, **kwargs)
-        with mock.patch.object(run.os, "replace", refuse), contextlib.redirect_stdout(said):
-            code = run.fast(HERE / "two-apps.toml", scenario.read(HERE / "two-apps.toml"), status)
-        expect("a status file that cannot be written: could not run, said once, and no run or file left",
-               (code, said.getvalue().startswith("could not run: "), len(said.getvalue().splitlines()),
-                list(Path(tmp).iterdir()), sorted(RUNS.glob("two-apps-*"))), (2, True, 1, [], runs))
+            def refuse(src, dst, *args, **kwargs):
+                if Path(dst) == status and cause == "rename":
+                    raise PermissionError(13, "Permission denied", str(dst))
+                return real_replace(src, dst, *args, **kwargs)
+            with mock.patch.object(run.os, "replace", refuse), contextlib.redirect_stdout(said):
+                code = run.fast(HERE / "two-apps.toml", scenario.read(HERE / "two-apps.toml"), status)
+            expect(f"a status file that cannot be written ({cause}): could not run, said once, no run or file left",
+                   (code, said.getvalue().startswith("could not run: "), len(said.getvalue().splitlines()),
+                    sorted(p.name for p in Path(tmp).iterdir()), sorted(RUNS.glob("two-apps-*"))),
+                   (2, True, 1, [f".{status.name}.{os.getpid()}"] if cause == "folder" else [], runs))
 
     class Started(Exception):
         pass

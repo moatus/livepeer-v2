@@ -45,6 +45,7 @@ file cannot set it, and run.json lists it among the stand-ins.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -152,8 +153,9 @@ def write_status(status: Path | None, folder: Path) -> bool:
         part.write_text(json.dumps({"run": folder.name, "network": None}) + "\n")
         os.replace(part, status)
     except OSError as error:
-        part.unlink(missing_ok=True)
         shutil.rmtree(folder, ignore_errors=True)
+        with contextlib.suppress(OSError):  # what stands at the temporary path may not be ours to remove
+            part.unlink(missing_ok=True)
         say(f"could not run: the --status file could not be written: {error}")
         return False
     return True
