@@ -9,7 +9,11 @@
 </head>
 <body>
 <aside class="sidebar">
-<a class="brand" href="/">lp2 <span class="xb">Explorer</span></a>
+<a class="brand" href="/" aria-label="Livepeer V2 Explorer">
+<!-- https://github.com/livepeer/explorer/blob/HEAD/public/img/logos/logo-circle-green.svg -->
+<img class="brand-mark" src="/livepeer-mark.svg" width="28" height="28" alt="">
+<span class="brand-version">V2</span><span class="xb">Explorer</span>
+</a>
 <nav aria-label="Pages">
 <ul class="nav">
 {{if .App}}<li><a href="/"{{if eq .Nav "simulations"}} aria-current="page"{{end}}>Simulations</a></li>

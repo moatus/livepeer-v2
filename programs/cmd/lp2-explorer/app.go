@@ -168,6 +168,7 @@ func loopbackHost(host string) bool {
 func (a *app) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /style.css", serveStylesheet)
+	mux.HandleFunc("GET /livepeer-mark.svg", serveLivepeerMark)
 	mux.HandleFunc("GET /{$}", a.simulationsPage)
 	mux.HandleFunc("GET /scenarios/{name}", a.scenarioPage)
 	mux.HandleFunc("POST /scenarios/{name}", a.changeScenario)

@@ -40,6 +40,10 @@ var stylesheet = func() []byte {
 	return b
 }()
 
+func serveLivepeerMark(w http.ResponseWriter, r *http.Request) {
+	http.ServeFileFS(w, r, assets, "assets/livepeer-mark.svg")
+}
+
 var stylesheetTag = fmt.Sprintf(`"%x"`, sha256.Sum256(stylesheet))
 
 // What a figure not read shows: before the first snapshot, while the index

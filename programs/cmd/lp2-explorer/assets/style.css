@@ -114,12 +114,14 @@ h1, h2, h3, p { margin: 0; }
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   height: 56px;
   padding: 0 4px;
   font-weight: 700;
   letter-spacing: 0.04em;
 }
+.brand-mark { flex: none; }
+.brand-version { font-size: 16px; }
 .xb {
   display: inline-flex;
   align-items: center;

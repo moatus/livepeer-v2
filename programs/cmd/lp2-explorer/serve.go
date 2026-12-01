@@ -678,6 +678,7 @@ func handler(e *explorer) http.Handler {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": what})
 	}
 	mux.HandleFunc("GET /style.css", serveStylesheet)
+	mux.HandleFunc("GET /livepeer-mark.svg", serveLivepeerMark)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		if e.cfg.node != nil {
 			e.nodePage(w, *e.cfg.node, true)
