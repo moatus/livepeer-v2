@@ -3923,7 +3923,9 @@ def check_fault_compare(_: scenario.Scenario) -> None:
     """compare on a live-shaped record against the fast run of the fault
     example: the cohort's rows printed with their difference, exit 0; with
     the fault's back round changed, the exact projections differ, exit 2.
-    The report page gives the cohort by state."""
+    The report page gives the cohort by state. An orchestrator's fault
+    against a keeper's in its place, in both orders: each under its own
+    name, — in the run that lacks it."""
     folder = cli_fast(FORMATS / "market-calendar-faults.toml")
     if folder is None:
         return
@@ -3950,6 +3952,16 @@ def check_fault_compare(_: scenario.Scenario) -> None:
                      " 0 lost (0.00 USDC), 0 unresolved (0.00 USDC)."):
             expect(f"the page says: {said[:60]}...", html.unescape(said) in html.unescape(text), True)
         expect("the share chart shades atlas's down rounds", page.count("<title>atlas down</title>") >= 3, True)
+    keeper = FAULTED.replace('service = "orchestrator"\nnode = "atlas"\nfrom_round = 3\nback_round = 4',
+                             'service = "keeper"\nfrom_round = 3\nlate_blocks = 100')
+    with tempfile.TemporaryDirectory() as tmp:
+        down, stopped = fault_run(FAULTED, Path(tmp))[1], fault_run(keeper, Path(tmp))[1]
+        for a, b, atlas in ((down, stopped, "| 0 | — |"), (stopped, down, "| — | 0 |")):
+            out = subprocess.run([str(HERE / "compare"), str(a), str(b)], capture_output=True, text=True)
+            rows = [f"| atlas down, round 3 | candidates at the stop {atlas} — |",
+                    "| keeper stopped, round 3 | late blocks | — | — | — |"]
+            expect(f"compare of an orchestrator's fault and a keeper's, {a.name} first",
+                   (out.returncode, out.stderr, [row in out.stdout.splitlines() for row in rows]), (2, "", [True, True]))
 
 
 def check_compare_paid(_: scenario.Scenario) -> None:

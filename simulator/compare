@@ -178,25 +178,37 @@ def lost_share(s: scenario.Scenario, run: dict) -> int:
     return out
 
 
+def fault_figures(f: dict) -> tuple[str, list[tuple[str, int | None]]]:
+    """A fault's name and its figures: blocks, a keeper round's length, an
+    orchestrator's cohort by state."""
+    span = (f"round {f['from_round']}" if f.get("back_round") == f["from_round"] + 1 else
+            f"rounds {f['from_round']} to {(f.get('back_round') or 0) - 1}")
+    name = (f"{f['node']} down, {span}" if f["service"] == "orchestrator"
+            else f"keeper stopped, round {f['from_round']}")
+    rows = ([("stopped at block", "stopped_block"), ("started at block", "started_block")]
+            + ([("candidates at the stop", "candidates")] if f["service"] == "orchestrator" else
+               [("round length, blocks", "length_blocks"), ("late blocks", "late_blocks")]))
+    cells = [(label, f.get(k)) for label, k in rows]
+    if f["service"] == "orchestrator":
+        for state in record.STATES:
+            cells += [(f"{state}, tickets", sum(1 for x in f["cohort"] if x["state"] == state)),
+                      (f"{state}, micro-USDC", sum(f["by_state"].get(state, {}).values()))]
+    return name, cells
+
+
 def fault_lines(run1: dict, run2: dict) -> list[str]:
-    """Each fault in both runs: blocks, the cohort by state, a keeper round's length."""
+    """Each fault in both runs, in the file's order, under A's name. Where the
+    two runs' faults in one place are of different services, each is shown
+    under its own name, — in the run that lacks it."""
     out = ["", "Faults (A, B; live only, never a failure):", "",
            "| Fault | Figure | A | B | A − B |", "|---|---|---:|---:|---:|"]
     for f1, f2 in zip(run1.get("faults") or [], run2.get("faults") or []):
-        span = (f"round {f1['from_round']}" if f1.get("back_round") == f1["from_round"] + 1 else
-                f"rounds {f1['from_round']} to {(f1.get('back_round') or 0) - 1}")
-        name = (f"{f1['node']} down, {span}" if f1["service"] == "orchestrator"
-                else f"keeper stopped, round {f1['from_round']}")
-        rows = ([("stopped at block", "stopped_block"), ("started at block", "started_block")]
-                + ([("candidates at the stop", "candidates")] if f1["service"] == "orchestrator" else
-                   [("round length, blocks", "length_blocks"), ("late blocks", "late_blocks")]))
-        cells = [(label, f1.get(k), f2.get(k)) for label, k in rows]
-        if f1["service"] == "orchestrator":
-            for state in record.STATES:
-                n = [sum(1 for x in f["cohort"] if x["state"] == state) for f in (f1, f2)]
-                v = [sum(f["by_state"].get(state, {}).values()) for f in (f1, f2)]
-                cells += [(f"{state}, tickets", *n), (f"{state}, micro-USDC", *v)]
-        for label, x, y in cells:
+        (name1, cells1), (name2, cells2) = fault_figures(f1), fault_figures(f2)
+        if f1["service"] == f2["service"]:
+            rows = [(name1, label, x, y) for (label, x), (_, y) in zip(cells1, cells2)]
+        else:
+            rows = [(name1, label, x, None) for label, x in cells1] + [(name2, label, None, y) for label, y in cells2]
+        for name, label, x, y in rows:
             diff = f"{x - y:,}" if isinstance(x, int) and isinstance(y, int) else "—"
             out.append(f"| {cell(name)} | {label} | {'—' if x is None else f'{x:,}'} | {'—' if y is None else f'{y:,}'} | {diff} |")
     return out
