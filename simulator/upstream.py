@@ -83,20 +83,29 @@ def directory() -> Path:
     return binary
 
 
+def venv() -> Path:
+    return CACHE / f"venv-{hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()[:12]}"
+
+
+def made() -> bool:
+    """This checkout has made the run's Python environment, so a live run's
+    fetching and building is done or nearly."""
+    return (venv() / ".installed").is_file()
+
+
 def environment() -> tuple[Path, dict]:
     """The run's Python, and the environment it runs with: a venv holding
     exactly requirements.txt, and Builder Core and the SDK on PYTHONPATH."""
-    digest = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()[:12]
-    venv = CACHE / f"venv-{digest}"
-    python = venv / "bin" / "python"
-    if not (venv / ".installed").is_file():
-        shutil.rmtree(venv, ignore_errors=True)
+    env_dir = venv()
+    python = env_dir / "bin" / "python"
+    if not made():
+        shutil.rmtree(env_dir, ignore_errors=True)
         print("  making the Python environment from simulator/requirements.txt: once, about 30 pinned packages"
               " downloaded from the Python package index", flush=True)
-        sh(["python3", "-m", "venv", str(venv)])
+        sh(["python3", "-m", "venv", str(env_dir)])
         sh([str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check", "--require-hashes",
             "--only-binary", ":all:", "--no-deps", "-r", str(REQUIREMENTS)])
-        (venv / ".installed").write_text(digest + "\n")
+        (env_dir / ".installed").write_text(env_dir.name.removeprefix("venv-") + "\n")
     paths = [source("builder_core") / "src", source("gateway_sdk") / "src", HERE]
     return python, {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths)), "PYTHONNOUSERSITE": "1"}
 

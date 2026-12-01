@@ -28,6 +28,7 @@ FORMATS = HERE / "formats"
 RUNS = ROOT / ".cache" / "simulator" / "runs"  # where run writes a record
 sys.path.insert(0, str(HERE))
 
+import estimate  # noqa: E402
 import fast  # noqa: E402
 import figures  # noqa: E402
 import play  # noqa: E402
@@ -212,6 +213,22 @@ def check_counted(_: scenario.Scenario) -> None:
     expect("a price that advertises the maximum is read",
            scenario.parse(priced(ceiling + 1)).orchestrators[1].offers[1].advertised_micro_usdc, ceiling)
     refused(("a price that advertises one over the maximum", priced(ceiling + 2)), code=scenario.VALUE_OUT_OF_RANGE)
+
+
+def check_estimate(_: scenario.Scenario) -> None:
+    """The band a live run is said to take holds the measured wall-clock time
+    of kept live runs of these files, the node already built, and
+    --estimate prints the same figure."""
+    for name, measured in (("formats/gateway-app.toml", (5.5,)), ("formats/counted.toml", (4.95,)),
+                           ("demand-moves.toml", (14.8, 14.95)), ("whole-cast.toml", (16.7, 16.8, 17.3)),
+                           ("stake-follows-fees.toml", (19.1,)), ("hundred-apps.toml", (20.2, 20.9, 21.15))):
+        e = estimate.live(scenario.read(HERE / name))
+        expect(f"{name}'s measured minutes against {e.said!r}", [m for m in measured if not estimate.holds(e, m)], [])
+    printed = subprocess.run([sys.executable, str(HERE / "run"), str(HERE / "whole-cast.toml"), "--estimate"],
+                             capture_output=True, text=True)
+    expect("--estimate's exit", printed.returncode, 0)
+    if printed.returncode == 0:
+        expect("--estimate's words", json.loads(printed.stdout)["said"], "about 15 to 20 minutes")
 
 
 def check_ports(_: scenario.Scenario) -> None:
@@ -3515,7 +3532,7 @@ def main() -> int:
                        ("a gateway app's calls joined to what they paid", check_gateway_join),
                        ("the launcher holds a job", check_hold),
                        ("faces", check_faces), ("unreadable values", check_unreadable),
-                       ("counted.toml reads", check_counted), ("the live port layout", check_ports), ("warnings", check_warnings), ("--reconcile again", check_reconcile_again),
+                       ("counted.toml reads", check_counted), ("the live port layout", check_ports), ("about how long a live run takes", check_estimate), ("warnings", check_warnings), ("--reconcile again", check_reconcile_again),
                        ("draws", check_draws), ("round-2.jsonl recomputes", check_record),
                        ("the record's examples read", check_formats), ("reconciliation", check_reconcile),
                        ("the record's own sums", check_sums), ("a run's own folder", check_run_folder), ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),

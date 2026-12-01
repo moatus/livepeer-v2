@@ -3,6 +3,7 @@
 
     simulator/run <scenario.toml>
     simulator/run <scenario.toml> --fast
+    simulator/run <scenario.toml> --estimate
     simulator/run --reconcile <run folder>
 
 A run reads the file (refusing it before anything starts), fetches and
@@ -17,13 +18,16 @@ report.html beside it, the page of what the run showed (report.py;
 simulator/report makes it again from a kept folder).
 --fast runs the same file and the same decisions with no chain, as a loop
 over the calculator (fast.py), in seconds, and leaves the same record.
+A live run says first, before it fetches or builds anything, about how long it will take, in five-minute bands
+(estimate.py); --estimate prints that figure as one JSON object and starts
+nothing.
 --reconcile reads a kept folder and gives its outcome again from the record
 alone: every check of formats/README.md but one, a live run's node amounts in
 FeeSettled against the record's kept, which the live run reads from the chain
 as it ends and the record does not hold; for a live record it says so. The reader refuses
 a record whose round lines' own sums differ from what they are summed from.
 
-Exit 0 RECONCILED, 1 any other outcome or a refused file, 2 could not run.
+Exit 0 RECONCILED (or, with --estimate, printed), 1 any other outcome or a refused file, 2 could not run.
 LP2_DEMO_PORT_BASE moves the ports, as for the demo. A live run lays out its
 own ports from the file above them (live.layout), and is refused INCOMPLETE
 before anything starts when its last port would reach 32768. A test fault,
@@ -34,6 +38,7 @@ file cannot set it, and run.json lists it among the stand-ins.
 """
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -44,6 +49,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import estimate  # noqa: E402
 import play  # noqa: E402
 import record  # noqa: E402
 import scenario  # noqa: E402
@@ -273,10 +279,12 @@ def main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[0] == "--reconcile":
         return reconcile_again(argv[1])
     way = live
-    if "--fast" in argv:
+    if "--estimate" in argv:
+        argv, way = [a for a in argv if a != "--estimate"], None
+    if "--fast" in argv and way is live:
         argv, way = [a for a in argv if a != "--fast"], fast
     if len(argv) != 1 or argv[0].startswith("-"):
-        say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:5]))
+        say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:6]))
         return 2
     path = Path(argv[0]).resolve()
     try:
@@ -284,7 +292,13 @@ def main(argv: list[str]) -> int:
     except scenario.ScenarioError as error:
         say(f"refused: {error}")
         return 1
+    if way is None:
+        say(json.dumps(estimate.live(s).as_json(s.name)))
+        return 0
     if way is live and os.environ.get(INSIDE) != "1":
+        first = "" if upstream.made() else ("; not counted: this checkout's first live run fetches and builds the"
+                                            " upstream parts and the node first, a few minutes more")
+        say(f"Live run of {s.name}, about how long: {estimate.live(s).line()}{first}")
         try:
             python, env = upstream.prepare()
         except upstream.NotReady as error:
