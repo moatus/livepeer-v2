@@ -2,7 +2,8 @@
 """Static analysis of the contracts with slither, at the version
 tools/versions pins. Every finding is either fixed or listed, with the
 reason it is accepted, in slither.accepted; a finding not listed fails the
-check, and so does a listed one slither no longer reports.
+check, and so does a listed one slither no longer reports, unless its entry
+says slither reports it on some runs only.
 
 The workflow .github/workflows/slither.yml runs it when the contracts
 change, and ./dev qualify runs it through contracts/qualify. Exit 0 passed;
@@ -20,6 +21,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ACCEPTED = HERE / "slither.accepted"
+# An entry's key after this is a finding slither reports on some runs and
+# not others, from the same sources: it may be found once or not at all.
+SOME_RUNS = "some runs: "
 
 
 def pinned() -> str:
@@ -39,9 +43,10 @@ def key(finding: dict) -> str:
     return f"{finding['check']}: " + " | ".join(line for line in lines if line)
 
 
-def parse_accepted(text: str) -> list[tuple[str, str]]:
-    """slither.accepted: a finding's key, then its reason, indented. A
-    finding slither reports twice is listed twice."""
+def parse_accepted(text: str) -> list[tuple[str, str, bool]]:
+    """slither.accepted: a finding's key, then its reason, indented; each as
+    (key, reason, whether slither reports it on some runs only). A finding
+    slither reports twice is listed twice."""
     out = []
     for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
@@ -49,23 +54,25 @@ def parse_accepted(text: str) -> list[tuple[str, str]]:
         if line[0].isspace():
             if not out or out[-1][1]:
                 raise SystemExit(f"slither.accepted:{n}: one reason line follows each finding")
-            out[-1] = (out[-1][0], line.strip())
+            out[-1] = (out[-1][0], line.strip(), out[-1][2])
         else:
-            out.append((line.strip(), ""))
-    missing = [k for k, reason in out if not reason]
+            some = line.startswith(SOME_RUNS)
+            out.append((line[len(SOME_RUNS):].strip() if some else line.strip(), "", some))
+    missing = [k for k, reason, _ in out if not reason]
     if missing:
         raise SystemExit(f"slither.accepted: no reason given for {missing[0]}")
     return out
 
 
-def compare(findings: list[dict], accepted: list[tuple[str, str]]):
+def compare(findings: list[dict], accepted: list[tuple[str, str, bool]]):
     """The keys found more often than they are listed (new), and those
     listed more often than they are found (stale), each as (key, found,
-    listed)."""
+    listed). An entry for some runs only is never stale."""
     found = Counter(key(f) for f in findings)
-    listed = Counter(k for k, _ in accepted)
+    listed = Counter(k for k, _, _ in accepted)
+    always = Counter(k for k, _, some in accepted if not some)
     new = [(k, found[k], listed[k]) for k in sorted(found) if found[k] > listed[k]]
-    stale = [(k, found[k], listed[k]) for k in sorted(listed) if listed[k] > found[k]]
+    stale = [(k, found[k], listed[k]) for k in sorted(listed) if always[k] > found[k]]
     return new, stale
 
 

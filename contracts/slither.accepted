@@ -10,6 +10,10 @@
 # call or event, and the calling path where slither gives one. Then one
 # indented line gives the reason. A finding slither reports twice under the
 # same key is listed twice, or the second one fails the check.
+#
+# "some runs: " before a key marks a finding slither reports on some runs
+# and not on others from the same sources; the check passes with it found
+# once or not at all. Its reason says how often it was seen and why.
 
 assembly: Broker._partIn(uint256,uint256) uses assembly | - INLINE ASM
     Selects the first or second holders' part of a fee share's word by arithmetic, xor(next, mul(xor(before, next), lt(round, from))), so a redemption costs the same gas whichever part is in force (R-24); Solidity's lt yields a bool it will not multiply; memory-safe, it reads and writes only its stack values.
@@ -97,6 +101,8 @@ missing-zero-check: Parameters.constructor(address,IRoundClock,address,address,a
     address(0) where the deployment has no Scores (payments, the buyback-only tests); Claims' node claim calls scoreOf on it, which reverts on an address with no code, so no node reward is paid without a score.
 missing-zero-check: Parameters.constructor(address,IRoundClock,address,address,address).executor_ lacks a zero-check on : | - executor = executor_
     address(0) is group 10's value in a deployment with no Buyback (the payments and rewards demos, R-25): the Broker's drawNetwork then refuses every caller, checking for address(0) itself, so the network share stays held, and every pool announce is refused because address(0) cannot answer. There is no setter: only an announcement of an address with code changes it.
+some runs: missing-zero-check: Registry.setServiceURI(address,string).after_ lacks a zero-check on : | - firstInPool = after_
+    after_ is address(0) exactly when the node cleared is last in the listing, and firstInPool = after_ runs only when it is also first, so the listing is left empty, which getFirstTranscoderInPool gives as address(0). slither 0.11.6 reported this on 6 of 100 runs of this check: its SSA form of setServiceURI is built in an order that varies between processes, and only some orders carry the function's own write nextInPool[last] = node into the later read of nextInPool[node].
 missing-zero-check: TestPool.constructor(address,address).t1 lacks a zero-check on : | - token1 = t1
     token1 is the larger of the two sorted addresses, and token0, the smaller, is refused when it is address(0) the line before, so token1 is never address(0).
 missing-zero-check: Proxy.constructor(address,address,bytes).admin_ lacks a zero-check on : | - admin = admin_

@@ -341,6 +341,20 @@ class Slither(unittest.TestCase):
         new, stale = self.s.compare([], self.accepted(self.s.key(a)))
         self.assertEqual((new, stale), ([], [(self.s.key(a), 0, 1)]))
 
+    def test_an_entry_for_some_runs_passes_found_once_or_not_at_all(self):
+        a = finding("missing-zero-check", "C.f(address).x lacks a zero-check on :", "- y = x")
+        accepted = self.accepted("some runs: " + self.s.key(a))
+        self.assertEqual(accepted[0][0], self.s.key(a))
+        self.assertEqual(self.s.compare([a], accepted), ([], []))
+        self.assertEqual(self.s.compare([], accepted), ([], []))
+        self.assertEqual(self.s.compare([a, a], accepted), ([(self.s.key(a), 2, 1)], []))
+
+    def test_an_entry_for_some_runs_leaves_the_same_key_listed_always_exact(self):
+        a = finding("missing-zero-check", "C.f(address).x lacks a zero-check on :", "- y = x")
+        accepted = self.accepted(self.s.key(a), "some runs: " + self.s.key(a))
+        self.assertEqual(self.s.compare([], accepted), ([], [(self.s.key(a), 0, 2)]))
+        self.assertEqual(self.s.compare([a], accepted), ([], []))
+
     def test_a_finding_without_a_reason_is_refused(self):
         with self.assertRaises(SystemExit):
             self.s.parse_accepted("calls-loop: C.f() has external calls inside a loop: x\n")
