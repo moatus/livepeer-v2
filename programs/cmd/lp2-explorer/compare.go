@@ -5,7 +5,8 @@ package main
 // the two runs' folders and lays out what it prints, each table of its
 // output as a table of the page, each other line as it is: every figure
 // on the page is one the command printed, and the app computes none.
-// Exit 2, the two runs' acts differing, is a result like exit 0.
+// Exit 2, the two runs' acts differing, is a result like exit 0; any other
+// end shows the command's own last line.
 
 import (
 	"bytes"
@@ -53,16 +54,33 @@ func (a *app) comparePage(w http.ResponseWriter, r *http.Request) {
 	cmd := command(filepath.Join(a.dir, "compare"), filepath.Join(a.data, "runs", rows[0].ID), filepath.Join(a.data, "runs", rows[1].ID))
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
+	status := http.StatusOK
 	var exit *exec.ExitError
 	switch {
 	case err == nil, errors.As(err, &exit) && exit.ExitCode() == 2:
 		p.Parts = compareParts(stdout.String())
-	case errors.As(err, &exit) && exit.ExitCode() == 1:
-		p.Failed = lastLine(stdout.String())
+	case exit != nil:
+		// The command's own last line: a record it refuses (exit 1) is a
+		// sentence on stdout, anything else ends on stderr.
+		said := []string{lastLine(stdout.String()), lastLine(stderr.String())}
+		if exit.ExitCode() != 1 {
+			said[0], said[1] = said[1], said[0]
+		}
+		line := said[0]
+		if line == "" {
+			line = said[1]
+		}
+		if line == "" {
+			line = "it printed nothing"
+		}
+		p.Failed, status = fmt.Sprintf("simulator/compare ended with exit %d: %s", exit.ExitCode(), line), http.StatusInternalServerError
+		if exit.ExitCode() == 1 {
+			status = http.StatusUnprocessableEntity
+		}
 	default:
-		p.Failed = fmt.Sprintf("simulator/compare did not answer: %v %s", err, lastLine(stderr.String()))
+		p.Failed, status = "simulator/compare could not start: "+err.Error(), http.StatusInternalServerError
 	}
-	writePage(w, http.StatusOK, "compare", p)
+	writePage(w, status, "compare", p)
 }
 
 // compareParts is compare's output in its parts, at its blank lines: a

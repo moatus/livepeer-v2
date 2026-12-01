@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -53,6 +54,15 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 		}
 		os.WriteFile(filepath.Join(yours, name+".toml"), []byte(copied), 0o644)
 	}
+	// Two casts that buy on schedule: the market's reconciliation reads each
+	// run under its own file.
+	market, err := os.ReadFile(filepath.Join(dir, "formats", "market-calendar.toml"))
+	if err != nil || !strings.Contains(string(market), `"atlas"`) {
+		t.Fatalf("market-calendar.toml names no atlas: %v", err)
+	}
+	os.WriteFile(filepath.Join(yours, "market-calendar.toml"), market, 0o644)
+	os.WriteFile(filepath.Join(yours, "market-calendar-zenith.toml"), []byte(strings.Replace(strings.ReplaceAll(string(market),
+		`"atlas"`, `"zenith"`), `name = "market-calendar"`, `name = "market-calendar-zenith"`, 1)), 0o644)
 	previewed := func(scenario string) string {
 		t.Helper()
 		w := serveOne(h, preview(scenario))
@@ -62,23 +72,36 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 		return strings.TrimPrefix(w.Header().Get("Location"), "/runs/")
 	}
 	one, two, dear, zenith := previewed("two-apps"), previewed("two-apps"), previewed("two-apps-500000"), previewed("two-apps-zenith")
+	buys, buysZenith := previewed("market-calendar"), previewed("market-calendar-zenith")
 
-	compared := func(x, y string, said []string, rows []string) {
+	compared := func(x, y string, exit int, said []string, rows []string) {
 		t.Helper()
 		w := serveOne(h, httptest.NewRequest("GET", "/compare?a="+x+"&b="+y, nil))
 		page := w.Body.String()
 		if w.Code != http.StatusOK {
-			t.Fatalf("/compare %s %s: %d %s", x, y, w.Code, page)
+			t.Errorf("/compare %s %s: %d %s", x, y, w.Code, html.UnescapeString(regexp.MustCompile(`No comparison:</strong>[^<]*`).FindString(page)))
+			return
 		}
 		for _, fault := range pageFaults(page) {
 			t.Errorf("/compare %s %s %s", x, y, fault)
 		}
 		got := pageRows(page)
-		out, _ := exec.Command(filepath.Join(dir, "compare"), filepath.Join(a.data, "runs", x), filepath.Join(a.data, "runs", y)).Output()
+		cmd := exec.Command(filepath.Join(dir, "compare"), filepath.Join(a.data, "runs", x), filepath.Join(a.data, "runs", y))
+		out, _ := cmd.Output()
+		if cmd.ProcessState.ExitCode() != exit {
+			t.Errorf("compare %s %s exits %d, not %d: %s", x, y, cmd.ProcessState.ExitCode(), exit, out)
+		}
+		printed := 0
 		for _, line := range strings.Split(string(out), "\n") {
-			if strings.HasPrefix(line, "| ") && !containsRow(got, line) {
-				t.Errorf("/compare %s %s does not show compare's row %s", x, y, line)
+			if strings.HasPrefix(line, "| ") {
+				printed++
+				if !containsRow(got, line) {
+					t.Errorf("/compare %s %s does not show compare's row %s", x, y, line)
+				}
 			}
+		}
+		if printed == 0 {
+			t.Errorf("compare %s %s printed no table", x, y)
 		}
 		for _, row := range rows {
 			if !containsRow(got, row) {
@@ -91,13 +114,17 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 			}
 		}
 	}
-	compared(one, two, []string{"scenario: one file", "acts: the same"},
+	compared(one, two, 0, []string{"scenario: one file", "acts: the same"},
 		[]string{"| atlas fees | 3,250,000 | 3,250,000 | 0 |"})
-	compared(one, dear, []string{"scenario: the files differ (two-apps and two-apps-500000)", "acts: they differ"},
+	compared(one, dear, 2, []string{"scenario: the files differ (two-apps and two-apps-500000)", "acts: they differ"},
 		[]string{"| atlas fees | 3,250,000 | 6,500,000 | -3,250,000 |"})
-	compared(one, zenith, []string{"scenario: the files differ (two-apps and two-apps-zenith)"},
+	compared(one, zenith, 2, []string{"scenario: the files differ (two-apps and two-apps-zenith)"},
 		[]string{"| atlas fees | 3,250,000 | 0 |", "| zenith fees | 0 | 3,250,000 |",
 			"| atlas | 1,000,000 | 1,000,000 | 1,000,000 | — | — | — |", "| zenith | — | — | — | 1,000,000 | 1,000,000 | 1,000,000 |"})
+	for _, pair := range [][2]string{{buys, buysZenith}, {buysZenith, buys}} {
+		compared(pair[0], pair[1], 2, []string{"The spend reconciled, micro-USDC (A − B):", "no reconciliation error."},
+			[]string{"| zenith fees |", "| atlas fees |"})
+	}
 
 	for _, query := range []string{"a=" + one + "&b=nope", "a=nope&b=" + one, "a=" + one, "b=" + one, "a=..%2F..%2Fsimulator&b=" + one, ""} {
 		if w := serveOne(h, httptest.NewRequest("GET", "/compare?"+query, nil)); w.Code != http.StatusNotFound {
@@ -106,18 +133,55 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 	}
 }
 
-// containsRow says whether rows holds one that starts as row does.
+// When simulator/compare ends otherwise than 0 or 2, the page says so with
+// the command's own last line: a refusal's sentence on stdout (exit 1), or
+// the last line of what it wrote on stderr.
+func TestCompareSaysWhyTheCommandFailed(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "simulator")
+	a := newApp(dir)
+	for _, id := range []string{"one", "two"} {
+		os.MkdirAll(filepath.Join(a.data, "runs", id), 0o755)
+	}
+	h := a.handler()
+	for _, c := range []struct {
+		script, says string
+		code         int
+	}{
+		{"echo 'refused a record: one/run.json: no outcome'; exit 1", "simulator/compare ended with exit 1: refused a record: one/run.json: no outcome", http.StatusUnprocessableEntity},
+		{"printf 'Traceback (most recent call last):\\n  File compare\\nKeyError: zenith\\n' >&2; exit 1", "simulator/compare ended with exit 1: KeyError: zenith", http.StatusUnprocessableEntity},
+		{"echo 'A: half a table'; echo 'Killed' >&2; exit 137", "simulator/compare ended with exit 137: Killed", http.StatusInternalServerError},
+		{"exit 3", "simulator/compare ended with exit 3: it printed nothing", http.StatusInternalServerError},
+	} {
+		was := command
+		command = func(name string, args ...string) *exec.Cmd { return exec.Command("sh", "-c", c.script) }
+		w := serveOne(h, httptest.NewRequest("GET", "/compare?a=one&b=two", nil))
+		command = was
+		if page := html.UnescapeString(w.Body.String()); w.Code != c.code || !strings.Contains(page, "<strong>No comparison:</strong> "+c.says) {
+			t.Errorf("%s: %d, the page does not say %q", c.script, w.Code, c.says)
+		}
+	}
+}
+
+// containsRow says whether rows holds one whose first cells are row's.
 func containsRow(rows []string, row string) bool {
+	cells := func(r string) []string {
+		out := strings.Split(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(r), "|"), "|"), "|")
+		for i := range out {
+			out[i] = strings.TrimSpace(out[i])
+		}
+		return out
+	}
+	want := cells(row)
 	for _, r := range rows {
-		if strings.HasPrefix(r, strings.TrimSuffix(row, " |")+" |") {
+		if got := cells(r); len(got) >= len(want) && slices.Equal(got[:len(want)], want) {
 			return true
 		}
 	}
 	return false
 }
 
-// Runs offers two boxes on each run, A and B, which send the compare
-// page's form: a plain GET, with no script.
+// Runs offers two boxes on each run, A and B, and a button that sends them
+// in the compare page's form: a plain GET, with no script.
 func TestRunsPicksTwoToCompare(t *testing.T) {
 	dir := simulatorCopy(t)
 	a := newApp(dir)
@@ -131,7 +195,10 @@ func TestRunsPicksTwoToCompare(t *testing.T) {
 	}
 	id := a.runIDs()[0]
 	page := serveOne(h, httptest.NewRequest("GET", "/runs", nil)).Body.String()
-	for _, want := range []string{`<form id="compare" class="actions" method="get" action="/compare">`, `<th>A</th><th>B</th>`,
+	if !regexp.MustCompile(`<form id="compare" class="actions" method="get" action="/compare"><button type="submit">Compare A with B</button>.*?</form>`).MatchString(page) {
+		t.Error("/runs has no compare form with its submit button")
+	}
+	for _, want := range []string{`<th>A</th><th>B</th>`,
 		`<input type="radio" name="a" value="` + id + `" form="compare"`, `<input type="radio" name="b" value="` + id + `" form="compare"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("/runs has no %s", want)
