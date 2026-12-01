@@ -742,8 +742,7 @@ def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], cl
         out["delegators_why"] = "the record's scenario file cannot be read today"
         return
     if not claims:
-        out["delegators_why"] = (f"no node claimed in this run, so no LPT was minted for the nodes or their delegators"
-                                 f" and none of them earned any;"
+        out["delegators_why"] = (f"no node claimed in this run, so no LPT was minted for the nodes or their delegators;"
                                  f" the nodes' eligible reward, {lpt(out['run']['eligible_wei'])} LPT, was left unclaimed")
         return
     if refused is not None:
@@ -1068,6 +1067,12 @@ def mean_share(rows: list[dict], n: str, key: str):
     return sum(got) // len(got) if got else None
 
 
+def claims_made(per: list[dict]) -> str:
+    """The claims the nodes made of the record's rounds, as words ("2 claims"), or "" when they made none."""
+    n = sum(1 for r in per for x in r["nodes"].values() if x["claimed"])
+    return f"{n} claim{'s' if n != 1 else ''}" if n else ""
+
+
 def summary(f: dict) -> list[str]:
     """What the run showed, in plain sentences: fees, stake against fees, reward, and the stand-ins that matter."""
     t, per, nodes = f["run"], f["per_round"], f["nodes"]
@@ -1089,6 +1094,8 @@ def summary(f: dict) -> list[str]:
         minted = f"Claims minted {lpt(t['minted_wei'])} LPT of reward"
         if unchecked:
             minted += f", and claims that differ from the calculator minted {lpt(unchecked)} LPT more, not counted"
+    elif claimed := claims_made(per):
+        minted = f"The nodes' {claimed} minted no LPT, so none was minted for the nodes or their delegators"
     else:
         minted = "No node claimed, so no LPT was minted for the nodes or their delegators"
     out.append(f"{minted}. Another {lpt(t['unclaimed_wei'])} LPT was earned (eligible) but not claimed by the run's end."
@@ -1320,7 +1327,9 @@ def headline(f: dict) -> str:
         minted = (f"{lpt(t['minted_wei'])} LPT", f"minted: created by claims, of {lpt(t['eligible_wei'])} LPT earned"
                   f" (eligible); {lpt(t['unclaimed_wei'])} LPT earned and not claimed by the run's end; {unpaid(t)}")
     else:
-        minted = ("no LPT minted by claims", f"no node claimed, so none was minted for the nodes or their delegators;"
+        claimed = claims_made(per)
+        made = f"the nodes' {claimed} minted none" if claimed else "no node claimed, so none was minted"
+        minted = ("no LPT minted by claims", f"{made} for the nodes or their delegators;"
                   f" {lpt(t['eligible_wei'])} LPT was earned (eligible); {unpaid(t)}")
     tiles = [
         (f"{usdc(t['fees'])} USDC", f"fees paid; the network's share, allocated for the buyback, {usdc(t['network'])} USDC"),

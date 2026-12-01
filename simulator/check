@@ -2118,7 +2118,10 @@ def check_said(_: scenario.Scenario) -> None:
     """What the console and the page say a figure is, held to what it is:
     stake-follows-fees.toml's fees settled are the tickets' faces, the
     network's half with the nodes'; with no demand, no round has fees, so the
-    whole node reward is capped, and the page's minted tile says why."""
+    whole node reward is capped, and the page's minted tile says why. With
+    no claim, the page says no LPT was minted for the nodes or their
+    delegators, and the eligible reward left unclaimed; with claims that
+    minted 0 (the nodes' emission share 0), it says the claims minted none."""
     out = run_fast(HERE / "stake-follows-fees.toml")
     if out is None:
         return
@@ -2149,6 +2152,37 @@ def check_said(_: scenario.Scenario) -> None:
             scoped = "no LPT was minted for the nodes or their delegators"
             expect("with no claim, the page says for whom no LPT was minted",
                    (page.count(scoped) > 0, page.count(scoped) == page.count("no LPT was minted")), (True, True))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+    # two-apps: reward earned (eligible), none claimed. Its folder is shared with other steps, and removed at the end.
+    folder = cli_fast(HERE / "two-apps.toml")
+    if folder is not None:
+        f = report.figures_of(folder)
+        eligible = f["run"]["eligible_wei"]
+        expect("two-apps: no claim, and the delegators' line says its eligible reward is left unclaimed, no more",
+               (int(eligible) > 0, any(x["claimed"] for r in f["per_round"] for x in r["nodes"].values()), f["delegators_why"]),
+               (True, False, "no node claimed in this run, so no LPT was minted for the nodes or their delegators;"
+                             f" the nodes' eligible reward, {report.lpt(eligible)} LPT, was left unclaimed"))
+    # Claims made that mint nothing: the nodes' emission share is 0.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "zero-mint.toml"
+        text = (HERE / "two-apps.toml").read_text()
+        path.write_text(text.replace('name = "two-apps"', 'name = "two-apps-zero-mint"', 1)
+                        .replace("rounds = 3\n", "rounds = 3\n\n[deployment]\nreward_delay_rounds = 1\n"
+                                 "node_emission_share_millionths = 0\nvalidator_emission_share_millionths = 500000\n"
+                                 "treasury_emission_share_millionths = 500000\n", 1)
+                        .replace("self_stake_lpt = 1000\n", 'self_stake_lpt = 1000\nstrategy = "claim_due"\n', 1))
+        folder = cli_fast(path)
+        if folder is None:
+            return
+        try:
+            acts = record.read_lines(folder / "acts.jsonl")
+            page = report.render(report.figures_of(folder))
+            expect("zero-mint claims: two claims that minted 0, and the page says so, never that no node claimed",
+                   ([a["minted_wei"] for a in acts if a["act"] == "claim" and a["outcome"] == "succeeded"],
+                    report.E("The nodes' 2 claims minted no LPT, so none was minted") in page,
+                    report.E("the nodes' 2 claims minted none for the nodes") in page, "o node claimed" in page),
+                   (["0", "0"], True, True, False))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
