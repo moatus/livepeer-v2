@@ -415,25 +415,50 @@ button:hover { background: var(--green-bright); }
 /* A run's report (simulator/report.py) inside one element, .report: the
    report's own rules, each under that element so they restyle nothing of
    the frame, after the frame's rules that would reach into it are set
-   back. It keeps its light page, which its charts' colours are drawn for. */
+   back. Its palette is the report's, dark unless the system asks for
+   light, with the frame's surface and text in place of its page's. */
+.report {
+  --line: #363634; --rule: #282827; --head: oklch(0.24 0 0); --drain: #7d7c78;
+  --ok-bg: rgba(64, 191, 134, .1); --ok: #40bf86; --bad-bg: rgba(240, 97, 109, .12); --bad: #f0616d; --link: #6aa6ff;
+  --stake: #4a90e8; --fee: #f07a45; --reward: #5b5953; --minted: #2fbf88; --unminted: #2b6e57; --capped: #4a4946;
+  --disputed: #8f3f3e; --mark: #9d85ff; --fault: #6b6860;
+}
+@media (prefers-color-scheme: light) {
+  .report {
+    --line: #e2e1dc; --rule: #eeeeee; --head: #f3f2ef; --drain: #7a7974;
+    --ok-bg: #eef7f0; --ok: #008300; --bad-bg: #fdf0ee; --bad: #e34948; --link: #1f5fbf;
+    --stake: #2a78d6; --fee: #eb6834; --reward: #c9c7bf; --minted: #1baf7a; --unminted: #a7dfc9; --capped: #b9b8b2;
+    --disputed: #f2a7a6; --mark: #7a5af5; --fault: #c9c6bd;
+  }
+}
+.report { --bg: var(--surface); --text: var(--foreground); --muted: var(--muted-foreground); }
 .report h1, .report h2, .report h3, .report p { margin: revert; }
 .report table { width: auto; }
 .report th, .report td { white-space: normal; border-top: 0; color: inherit; font-size: inherit; font-weight: inherit; line-height: inherit; }
 .report .note { margin-top: revert; }
 .report .legend { display: block; margin: revert; font-size: inherit; }
 .report .sw { border-radius: 0; align-self: auto; }
-.report { font: 15px/1.5 system-ui, sans-serif; color: #0b0b0b; background: #fcfcfb; padding: 4px 24px 24px; border-radius: calc(var(--radius) * 0.8); overflow-x: auto; color-scheme: light; }
-.report h1 { font-size: 1.6em; margin-bottom: .2em; } .report h2 { margin-top: 2em; border-bottom: 1px solid #ddd; } .report h3 { margin-bottom: .3em; }
-.report .sub { color: #52514e; } .report .outcome { padding: .8em 1em; border-radius: 6px; margin: 1em 0; border-left: 6px solid; }
-.report .ok { background: #eef7f0; border-color: #008300; } .report .outcome ul { margin: .5em 0 0; padding-left: 1.2em; } .report .bad { background: #fdf0ee; border-color: #e34948; }
-.report .tiles { display: flex; flex-wrap: wrap; gap: 12px; margin: 1em 0; } .report .tile { flex: 1 1 200px; border: 1px solid #e2e1dc; border-radius: 6px; padding: .6em .8em; }
-.report .tile b { display: block; font-size: 1.4em; } .report .tile span { color: #52514e; font-size: .9em; }
-.report table { border-collapse: collapse; margin: .5em 0 1.5em; font-size: 13px; } .report th, .report td { padding: 3px 8px; border-bottom: 1px solid #eee; text-align: right; }
-.report th { background: #f3f2ef; position: sticky; top: 0; } .report td:first-child, .report th:first-child { text-align: left; }
-.report tr.drain td { color: #7a7974; } .report tr.differs td { background: #fdf0ee; } .report tr.median td { font-weight: 600; border-bottom: 2px solid #ccc; } .report .note { color: #52514e; font-size: .92em; }
+.report { font: 15px/1.5 system-ui, sans-serif; color: var(--text); background: var(--bg); padding: 4px 24px 24px; border-radius: calc(var(--radius) * 0.8); box-shadow: var(--surface-highlight); overflow-x: auto; }
+.report h1 { font-size: 1.6em; margin-bottom: .2em; } .report h2 { margin-top: 2em; border-bottom: 1px solid var(--line); } .report h3 { margin-bottom: .3em; }
+.report .sub { color: var(--muted); } .report .outcome { padding: .8em 1em; border-radius: 6px; margin: 1em 0; border-left: 6px solid; }
+.report .ok { background: var(--ok-bg); border-color: var(--ok); } .report .outcome ul { margin: .5em 0 0; padding-left: 1.2em; } .report .outcome summary { cursor: pointer; margin-top: .4em; color: var(--muted); } .report .bad { background: var(--bad-bg); border-color: var(--bad); }
+.report .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin: 1em 0; } .report .tile { border: 1px solid var(--line); border-radius: 6px; padding: .6em .8em; }
+.report .tile { position: relative; padding-right: 2em; } .report .tile b { display: block; font-size: 1.4em; line-height: 1.25; } .report .tile span { color: var(--muted); font-size: .9em; }
+.report .info { position: absolute; top: .6em; right: .6em; width: 1.3em; height: 1.3em; border: 1px solid var(--muted); border-radius: 50%; font: italic 600 12px/1.3em Georgia, serif; text-align: center; cursor: help; }
+.report .info .tip { display: none; position: absolute; right: -.6em; top: 1.8em; z-index: 10; width: 20em; padding: .6em .8em; background: var(--head); color: var(--text); border: 1px solid var(--line); border-radius: 6px; font: 400 13px/1.45 system-ui, sans-serif; text-align: left; box-shadow: 0 6px 20px rgba(0, 0, 0, .35); }
+.report .info:hover .tip, .report .info:focus .tip { display: block; }
+.report table { border-collapse: collapse; margin: .5em 0 1.5em; font-size: 13px; } .report th, .report td { padding: 3px 8px; border-bottom: 1px solid var(--rule); text-align: right; }
+.report th { background: var(--head); position: sticky; top: 0; } .report td:first-child, .report th:first-child { text-align: left; }
+.report tr.drain td { color: var(--drain); } .report tr.differs td { background: var(--bad-bg); } .report tr.median td { font-weight: 600; border-bottom: 2px solid var(--line); } .report .note { color: var(--muted); font-size: .92em; }
 .report .charts { display: flex; flex-wrap: wrap; gap: 16px; } .report .legend span { display: inline-block; margin-right: 1em; }
 .report .sw { display: inline-block; width: 14px; height: 4px; vertical-align: middle; margin-right: 4px; }
-.report svg text { font: 11px system-ui, sans-serif; fill: #52514e; }
+.report svg text { font: 11px system-ui, sans-serif; fill: var(--muted); } .report svg .grid { stroke: var(--line); } .report svg circle { stroke: var(--bg); }
+.report .tbl { max-height: 30em; max-width: 100%; width: fit-content; overflow: auto; margin: .5em 0 1.5em; border: 1px solid var(--line); border-radius: 6px; } .report .tbl table { margin: 0; }
+.report a { color: var(--link); } .report a.open { font-weight: 600; text-decoration: none; } .report a.open:hover { text-decoration: underline; }
+.report .pop { display: none; position: fixed; inset: 0; z-index: 100; overflow: auto; padding: 4vh 2vw; } .report .pop:target { display: block; }
+.report .pop .shade { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); } .report .pop .close { float: right; color: var(--muted); text-decoration: none; }
+.report .pop .box { position: relative; width: fit-content; min-width: min(32em, 100%); max-width: 1100px; margin: 0 auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 1em 1.5em; box-shadow: 0 10px 40px rgba(0, 0, 0, .45); }
+.report .pop .box h2 { margin-top: 0; border: 0; } .report .pop svg { max-width: 100%; height: auto; }
 
 /* Runs: what is done with the two runs picked to compare. */
 #compare { margin-bottom: 16px; }

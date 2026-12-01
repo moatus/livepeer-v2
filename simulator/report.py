@@ -43,6 +43,8 @@ SAYS = {
     record.INCOMPLETE: "the run stopped early, or its record does not hold together",
 }
 NEAR = 50000  # a stake share within 5 points of the fee share is "near" it, in the page's first lines
+FEW = 4  # up to this many nodes, the first lines and the tiles name each node; past it they count them
+WIDE = 8  # up to this many nodes, the offers table has a column for each; past it each node's offers are in its pop-up
 # A changed parameter as record.stand_ins lists it, and the wait it shortens in words.
 CHANGED = re.compile(r"^([a-z_]+) (\d+), not the rulebook's (\d+) \(\[deployment\]\)$")
 WAITS = {"reward_delay_rounds": "the reward delay", "unbonding_period_rounds": "the unbonding period"}
@@ -690,7 +692,7 @@ def shade(per: list[dict], xs: list[float], bw: float, top: float, bottom: float
             label = f"{x['node']} down" if x["service"] == scenario.NODE_SERVICE else "keeper stopped"
             x0 = xs[idx[0]] - bw / 2
             out.append(f'<rect x="{x0:.1f}" y="{top}" width="{bw * len(idx):.1f}" height="{bottom - top:.1f}"'
-                       f' fill="{FAULT}" fill-opacity="0.35"><title>{E(label)}</title></rect>'
+                       f' fill-opacity="0.35" style="fill:{FAULT}"><title>{E(label)}</title></rect>'
                        f'<text x="{x0 + 3:.1f}" y="{bottom - 4:.1f}">{E(label)}</text>')
     return "".join(out)
 
@@ -829,25 +831,49 @@ E = html.escape
 
 # --- the page -----------------------------------------------------------------------
 
-STYLE = """
-body{font:15px/1.5 system-ui,sans-serif;color:#0b0b0b;background:#fcfcfb;max-width:1100px;margin:2em auto;padding:0 1em}
-h1{font-size:1.6em;margin-bottom:.2em}h2{margin-top:2em;border-bottom:1px solid #ddd}h3{margin-bottom:.3em}
-.sub{color:#52514e}.outcome{padding:.8em 1em;border-radius:6px;margin:1em 0;border-left:6px solid}
-.ok{background:#eef7f0;border-color:#008300}.outcome ul{margin:.5em 0 0;padding-left:1.2em}.bad{background:#fdf0ee;border-color:#e34948}
-.tiles{display:flex;flex-wrap:wrap;gap:12px;margin:1em 0}.tile{flex:1 1 200px;border:1px solid #e2e1dc;border-radius:6px;padding:.6em .8em}
-.tile b{display:block;font-size:1.4em}.tile span{color:#52514e;font-size:.9em}
-table{border-collapse:collapse;margin:.5em 0 1.5em;font-size:13px}th,td{padding:3px 8px;border-bottom:1px solid #eee;text-align:right}
-th{background:#f3f2ef;position:sticky;top:0}td:first-child,th:first-child{text-align:left}
-tr.drain td{color:#7a7974}tr.differs td{background:#fdf0ee}tr.median td{font-weight:600;border-bottom:2px solid #ccc}.note{color:#52514e;font-size:.92em}
+# The page follows the reader's system: dark unless it asks for light. Every colour is one of these
+# custom properties, the charts' too, so the one palette serves both.
+PALETTE = {
+    "dark": "--bg:#161617;--text:#ededec;--muted:#a3a29e;--line:#363634;--rule:#282827;--head:#202020;--drain:#7d7c78;"
+            "--ok-bg:rgba(64,191,134,.1);--ok:#40bf86;--bad-bg:rgba(240,97,109,.12);--bad:#f0616d;--link:#6aa6ff;"
+            "--stake:#4a90e8;--fee:#f07a45;--reward:#5b5953;--minted:#2fbf88;--unminted:#2b6e57;--capped:#4a4946;"
+            "--disputed:#8f3f3e;--mark:#9d85ff;--fault:#6b6860",
+    "light": "--bg:#fcfcfb;--text:#0b0b0b;--muted:#52514e;--line:#e2e1dc;--rule:#eeeeee;--head:#f3f2ef;--drain:#7a7974;"
+             "--ok-bg:#eef7f0;--ok:#008300;--bad-bg:#fdf0ee;--bad:#e34948;--link:#1f5fbf;"
+             "--stake:#2a78d6;--fee:#eb6834;--reward:#c9c7bf;--minted:#1baf7a;--unminted:#a7dfc9;--capped:#b9b8b2;"
+             "--disputed:#f2a7a6;--mark:#7a5af5;--fault:#c9c6bd",
+}
+STYLE = f"""
+:root{{color-scheme:dark;{PALETTE["dark"]}}}
+@media (prefers-color-scheme:light){{:root{{color-scheme:light;{PALETTE["light"]}}}}}
+""" + """
+body{font:15px/1.5 system-ui,sans-serif;color:var(--text);background:var(--bg);max-width:1100px;margin:2em auto;padding:0 1em}
+h1{font-size:1.6em;margin-bottom:.2em}h2{margin-top:2em;border-bottom:1px solid var(--line)}h3{margin-bottom:.3em}
+.sub{color:var(--muted)}.outcome{padding:.8em 1em;border-radius:6px;margin:1em 0;border-left:6px solid}
+.ok{background:var(--ok-bg);border-color:var(--ok)}.outcome ul{margin:.5em 0 0;padding-left:1.2em}.outcome summary{cursor:pointer;margin-top:.4em;color:var(--muted)}.bad{background:var(--bad-bg);border-color:var(--bad)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:1em 0}.tile{border:1px solid var(--line);border-radius:6px;padding:.6em .8em}
+.tile{position:relative;padding-right:2em}.tile b{display:block;font-size:1.4em;line-height:1.25}.tile span{color:var(--muted);font-size:.9em}
+.info{position:absolute;top:.6em;right:.6em;width:1.3em;height:1.3em;border:1px solid var(--muted);border-radius:50%;font:italic 600 12px/1.3em Georgia,serif;text-align:center;cursor:help}
+.info .tip{display:none;position:absolute;right:-.6em;top:1.8em;z-index:10;width:20em;padding:.6em .8em;background:var(--head);color:var(--text);border:1px solid var(--line);border-radius:6px;font:400 13px/1.45 system-ui,sans-serif;text-align:left;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.info:hover .tip,.info:focus .tip{display:block}
+table{border-collapse:collapse;margin:.5em 0 1.5em;font-size:13px}th,td{padding:3px 8px;border-bottom:1px solid var(--rule);text-align:right}
+th{background:var(--head);position:sticky;top:0}td:first-child,th:first-child{text-align:left}
+tr.drain td{color:var(--drain)}tr.differs td{background:var(--bad-bg)}tr.median td{font-weight:600;border-bottom:2px solid var(--line)}.note{color:var(--muted);font-size:.92em}
 .charts{display:flex;flex-wrap:wrap;gap:16px}.legend span{display:inline-block;margin-right:1em}
 .sw{display:inline-block;width:14px;height:4px;vertical-align:middle;margin-right:4px}
-svg text{font:11px system-ui,sans-serif;fill:#52514e}
+svg text{font:11px system-ui,sans-serif;fill:var(--muted)}svg .grid{stroke:var(--line)}svg circle{stroke:var(--bg)}
+.tbl{max-height:30em;max-width:100%;width:fit-content;overflow:auto;margin:.5em 0 1.5em;border:1px solid var(--line);border-radius:6px}
+.tbl table{margin:0}a{color:var(--link)}a.open{font-weight:600;text-decoration:none}a.open:hover{text-decoration:underline}
+.pop{display:none;position:fixed;inset:0;z-index:100;overflow:auto;padding:4vh 2vw}.pop:target{display:block}
+.pop .shade{position:fixed;inset:0;background:rgba(0,0,0,.6)}.pop .close{float:right;color:var(--muted);text-decoration:none}
+.pop .box{position:relative;width:fit-content;min-width:min(32em,100%);max-width:1100px;margin:0 auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:1em 1.5em;box-shadow:0 10px 40px rgba(0,0,0,.45)}
+.pop .box h2{margin-top:0;border:0}.pop svg{max-width:100%;height:auto}
 """
-STAKE, FEE, REWARD, MINTED, UNMINTED, CAPPED = "#2a78d6", "#eb6834", "#c9c7bf", "#1baf7a", "#a7dfc9", "#b9b8b2"
-DISPUTED = "#f2a7a6"  # a claimed entitlement whose mint the calculator does not agree with
+STAKE, FEE, REWARD, MINTED, UNMINTED, CAPPED = "var(--stake)", "var(--fee)", "var(--reward)", "var(--minted)", "var(--unminted)", "var(--capped)"
+DISPUTED = "var(--disputed)"  # a claimed entitlement whose mint the calculator does not agree with
 DISPUTED_LABEL = "disputed: not checked"
-SPOT, TWAP, BURNED, MARK = "#2a78d6", "#eb6834", "#e34948", "#7a5af5"
-FAULT = "#c9c6bd"  # a fault's rounds, shaded
+SPOT, TWAP, BURNED, MARK = "var(--stake)", "var(--fee)", "var(--bad)", "var(--mark)"
+FAULT = "var(--fault)"  # a fault's rounds, shaded
 
 
 def line_chart(rows: list[dict], series: list[tuple[str, str, str]], label: str, unit, said) -> str:
@@ -866,7 +892,7 @@ def line_chart(rows: list[dict], series: list[tuple[str, str, str]], label: str,
     parts = [f'<svg viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="{E(label)}">']
     for k in range(5):
         v = lo + (hi - lo) * k / 4
-        parts.append(f'<line x1="{left}" x2="{w - 10}" y1="{y(v):.1f}" y2="{y(v):.1f}" stroke="#e2e1dc"/>'
+        parts.append(f'<line x1="{left}" x2="{w - 10}" y1="{y(v):.1f}" y2="{y(v):.1f}" class="grid"/>'
                      f'<text x="{left - 4}" y="{y(v) + 4:.1f}" text-anchor="end">{v:,.3f}</text>')
     step = max(1, n // 10)
     for i, r in enumerate(rows):
@@ -877,9 +903,9 @@ def line_chart(rows: list[dict], series: list[tuple[str, str, str]], label: str,
         pts = [(i, r[key]) for i, r in enumerate(rows) if r[key] is not None]
         if len(pts) > 1:
             parts.append('<polyline points="' + " ".join(f"{xs[i]:.1f},{y(unit(v)):.1f}" for i, v in pts)
-                         + f'" fill="none" stroke="{colour}" stroke-width="2"/>')
+                         + f'" fill="none" stroke-width="2" style="stroke:{colour}"/>')
         for i, v in pts:
-            parts.append(f'<circle cx="{xs[i]:.1f}" cy="{y(unit(v)):.1f}" r="3" fill="{colour}" stroke="#fcfcfb">'
+            parts.append(f'<circle cx="{xs[i]:.1f}" cy="{y(unit(v)):.1f}" r="3" style="fill:{colour}">'
                          f'<title>round {rows[i]["round"]}: {name} {said(v)}</title></circle>')
     parts.append("</svg>")
     return "".join(parts)
@@ -891,7 +917,7 @@ def marks(per: list[dict], xs: list[float], top: float, bottom: float, changes: 
     for r in sorted({x["counts_from_round"] for x in changes}):
         i = next((i for i, row in enumerate(per) if row["round"] == r), None)
         if i is not None:
-            out.append(f'<line x1="{xs[i]:.1f}" x2="{xs[i]:.1f}" y1="{top}" y2="{bottom:.1f}" stroke="{MARK}"'
+            out.append(f'<line x1="{xs[i]:.1f}" x2="{xs[i]:.1f}" y1="{top}" y2="{bottom:.1f}" style="stroke:{MARK}"'
                        f' stroke-dasharray="4 3"><title>round {r}: a change counts from here</title></line>'
                        f'<text x="{xs[i] + 3:.1f}" y="{top + 10}">change</text>')
     return "".join(out)
@@ -904,13 +930,18 @@ def share_chart(node: str, per: list[dict], changes: list[dict] | None = None, f
     n = len(per)
     xs = [left + (w - left - 10) * (i + 0.5) / n for i in range(n)]
 
+    # The axis tops at the first of these at or above the node's largest share, so a node of many with a few
+    # percent is not a flat line at the bottom.
+    shares = [v for r in per for k in ("stake_share", "fee_share") if (v := r["nodes"][node][k]) is not None]
+    most = next((x for x in (20000, 40000, 100000, 200000, 400000) if max(shares, default=0) <= x), MILLION)
+
     def y(ppm: int) -> float:
-        return top + (h - top - bottom) * (1 - ppm / MILLION)
+        return top + (h - top - bottom) * (1 - ppm / most)
     parts = [f'<svg viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img"'
              f' aria-label="{E(node)}: stake share and fee share by round">']
-    for p in (0, 250000, 500000, 750000, 1000000):
-        parts.append(f'<line x1="{left}" x2="{w - 10}" y1="{y(p):.1f}" y2="{y(p):.1f}" stroke="#e2e1dc"/>'
-                     f'<text x="{left - 4}" y="{y(p) + 4:.1f}" text-anchor="end">{p // 10000}%</text>')
+    for p in (0, most // 4, most // 2, most * 3 // 4, most):
+        parts.append(f'<line x1="{left}" x2="{w - 10}" y1="{y(p):.1f}" y2="{y(p):.1f}" class="grid"/>'
+                     f'<text x="{left - 4}" y="{y(p) + 4:.1f}" text-anchor="end">{p / 10000:g}%</text>')
     step = max(1, n // 10)
     for i, r in enumerate(per):
         if i % step == 0 or i == n - 1:
@@ -922,7 +953,7 @@ def share_chart(node: str, per: list[dict], changes: list[dict] | None = None, f
         x = r["nodes"][node]
         if x["reward_share"] is not None and x["reward_share"] > 0:
             parts.append(f'<rect x="{xs[i] - bw / 2 + gap(bw) / 2:.1f}" y="{y(x["reward_share"]):.1f}" width="{bw - gap(bw):.1f}"'
-                         f' height="{y(0) - y(x["reward_share"]):.1f}" fill="{REWARD}"><title>round {r["round"]}:'
+                         f' height="{y(0) - y(x["reward_share"]):.1f}" style="fill:{REWARD}"><title>round {r["round"]}:'
                          f' reward share {pct(x["reward_share"])}</title></rect>')
     for key, colour in (("stake_share", STAKE), ("fee_share", FEE)):
         run: list[str] = []
@@ -938,12 +969,12 @@ def share_chart(node: str, per: list[dict], changes: list[dict] | None = None, f
         if run:
             segments.append(run)
         for seg in segments:
-            parts.append(f'<polyline points="{" ".join(seg)}" fill="none" stroke="{colour}" stroke-width="2"/>')
+            parts.append(f'<polyline points="{" ".join(seg)}" fill="none" stroke-width="2" style="stroke:{colour}"/>')
         for i, r in enumerate(per):
             v = r["nodes"][node][key]
             if v is not None:
                 label = "stake share" if key == "stake_share" else "fee share"
-                parts.append(f'<circle cx="{xs[i]:.1f}" cy="{y(v):.1f}" r="3" fill="{colour}" stroke="#fcfcfb">'
+                parts.append(f'<circle cx="{xs[i]:.1f}" cy="{y(v):.1f}" r="3" style="fill:{colour}">'
                              f'<title>round {r["round"]}: {label} {pct(v)}</title></circle>')
     parts.append(marks(per, xs, top, y(0), changes or []))
     parts.append("</svg>")
@@ -964,7 +995,7 @@ def reward_chart(per: list[dict], changes: list[dict] | None = None, faults: lis
     parts = [f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="eligible, minted and capped LPT by round">']
     for k in range(5):
         v = most * k // 4
-        parts.append(f'<line x1="{left}" x2="{w - 10}" y1="{y(v):.1f}" y2="{y(v):.1f}" stroke="#e2e1dc"/>'
+        parts.append(f'<line x1="{left}" x2="{w - 10}" y1="{y(v):.1f}" y2="{y(v):.1f}" class="grid"/>'
                      f'<text x="{left - 4}" y="{y(v) + 4:.1f}" text-anchor="end">{lpt(v).split(".")[0]}</text>')
     step = max(1, n // 20)
     for i, r in enumerate(per):
@@ -979,7 +1010,7 @@ def reward_chart(per: list[dict], changes: list[dict] | None = None, faults: lis
                                      (capped, CAPPED, "capped")):
             if value > 0:
                 parts.append(f'<rect x="{x0:.1f}" y="{y(base + value):.1f}" width="{width:.1f}"'
-                             f' height="{max(y(base) - y(base + value) - 2, 0.5):.1f}" fill="{colour}" rx="2">'
+                             f' height="{max(y(base) - y(base + value) - 2, 0.5):.1f}" style="fill:{colour}" rx="2">'
                              f'<title>round {r["round"]}: {label} {lpt(value)} LPT</title></rect>')
             base += value
         if unchecked:  # a claim of this round minted other than the calculator's eligible reward: not shown as minted
@@ -997,12 +1028,30 @@ def reward_chart(per: list[dict], changes: list[dict] | None = None, faults: lis
     return "".join(parts)
 
 
+class Raw(str):
+    """A table cell that is markup already, such as a link, and is not escaped again."""
+
+
 def table(head: list[str], rows: list[list], classes: list[str] | None = None) -> str:
-    out = ["<table><tr>" + "".join(f"<th>{E(h)}</th>" for h in head) + "</tr>"]
+    """A table in a box of its own: a long one scrolls inside it, under its header, and the page does not."""
+    out = ['<div class="tbl"><table><tr>' + "".join(f"<th>{E(h)}</th>" for h in head) + "</tr>"]
     for i, row in enumerate(rows):
         cls = f' class="{classes[i]}"' if classes and classes[i] else ""
-        out.append(f"<tr{cls}>" + "".join(f"<td>{E(str(c))}</td>" for c in row) + "</tr>")
-    return "".join(out) + "</table>"
+        out.append(f"<tr{cls}>" + "".join(f"<td>{c if isinstance(c, Raw) else E(str(c))}</td>" for c in row) + "</tr>")
+    return "".join(out) + "</table></div>"
+
+
+def opens(anchor: str, label: str) -> Raw:
+    """A link that opens the details behind it, one of the page's pop-ups."""
+    return Raw(f'<a class="open" href="#{anchor}">{E(label)}</a>')
+
+
+def popup(anchor: str, back: str, title: str, inner: str) -> str:
+    """Details shown over the page when a link to #anchor is followed, with no script: the CSS :target
+    rule shows it, and closing it goes back to #back, the section the link was in."""
+    return (f'<div class="pop" id="{anchor}" role="dialog" aria-label="{E(title)}"><a class="shade" href="#{back}"'
+            f' aria-label="Close"></a><div class="box"><a class="close" href="#{back}">Close ×</a>'
+            f"<h2>{E(title)}</h2>{inner}</div></div>")
 
 
 def model(f: dict, text: str) -> str:
@@ -1088,7 +1137,16 @@ def summary(f: dict) -> list[str]:
             continue
         where = "near" if abs(s - fs) <= NEAR else ("above" if s > fs else "below")
         said.append(f"{n} held {pct(s)} of the stake against {pct(fs)} of the fees, {where} its fee share")
-    out.append(f"Over the last {len(half)} rounds before the drain, " + "; ".join(said) + ".")
+    if len(nodes) <= FEW:
+        out.append(f"Over the last {len(half)} rounds before the drain, " + "; ".join(said) + ".")
+    else:  # counted as the tile counts them: "near" is no measure when every node's share is a few points
+        means = {n: (mean_share(half, n, "stake_share"), mean_share(half, n, "fee_share")) for n in nodes}
+        above = sum(1 for s, fs in means.values() if s is not None and fs is not None and s > fs)
+        none = sum(1 for s, fs in means.values() if s is None or fs is None)
+        out.append(f"Over the last {len(half)} rounds before the drain, {above} of the {len(nodes)} nodes held a stake"
+                   f" share above their fee share, so their fees limited their reward, and {len(nodes) - above - none}"
+                   " held one at or below it" + (f"; {none} had no share to compare" if none else "")
+                   + ". Each node's is in the Nodes table below.")
     unchecked = int(t["minted_unchecked_wei"])
     if int(t["minted_wei"]) or unchecked:
         minted = f"Claims minted {lpt(t['minted_wei'])} LPT of reward"
@@ -1306,8 +1364,11 @@ def outcome_block(f: dict) -> str:
         lines.append(f'<span class="note">This record is in an older format that today\'s reader does not take, so its'
                      f" outcome is the one the run wrote, not checked again.{predates} The reader's reason:"
                      f" {E(model(f, reason_said(f['refused'])))}.</span>")
-    items = "".join(f"<li>{E(x)}</li>" for x in summary(f)) if f["per_round"] else ""
-    return f'<div class="outcome {cls}">' + "<br>".join(lines) + (f"<ul>{items}</ul>" if items else "") + "</div>"
+    said = summary(f) if f["per_round"] else []
+    items = "".join(f"<li>{E(x)}</li>" for x in said)
+    return (f'<div class="outcome {cls}">' + "<br>".join(lines)
+            + (f"<details><summary>What the run showed, in {len(said)} points</summary><ul>{items}</ul></details>"
+               if items else "") + "</div>")
 
 
 def headline(f: dict) -> str:
@@ -1318,43 +1379,66 @@ def headline(f: dict) -> str:
         e = sum(int(r["eligible_wei"]) for r in rows)
         return record.share(e, e + sum(int(r["capped_wei"]) for r in rows))
     end = ([r for r in per if not r["drain"]] or per)[-1]  # the file's last round the record holds: the drain is no measure
+    # Each tile is (figure, a few words, the whole of what it means): the words show, the rest behind its "i".
     unchecked = int(t["minted_unchecked_wei"])
     if unchecked:
-        minted = (f"{lpt(t['minted_wei'])} LPT", f"minted: created by claims the calculator agrees with, of"
-                  f" {lpt(t['eligible_wei'])} LPT earned (eligible); {lpt(unchecked)} LPT more from claims that differ,"
-                  f" not counted; {lpt(t['unclaimed_wei'])} LPT earned and not claimed by the run's end; {unpaid(t)}")
+        minted = (f"{lpt(t['minted_wei'])} LPT", "minted by claims", f"minted: created by claims the calculator agrees"
+                  f" with, of {lpt(t['eligible_wei'])} LPT earned (eligible); {lpt(unchecked)} LPT more from claims that"
+                  f" differ, not counted; {lpt(t['unclaimed_wei'])} LPT earned and not claimed by the run's end; {unpaid(t)}")
     elif int(t["minted_wei"]):
-        minted = (f"{lpt(t['minted_wei'])} LPT", f"minted: created by claims, of {lpt(t['eligible_wei'])} LPT earned"
-                  f" (eligible); {lpt(t['unclaimed_wei'])} LPT earned and not claimed by the run's end; {unpaid(t)}")
+        minted = (f"{lpt(t['minted_wei'])} LPT", "minted by claims", f"minted: created by claims, of"
+                  f" {lpt(t['eligible_wei'])} LPT earned (eligible); {lpt(t['unclaimed_wei'])} LPT earned and not claimed"
+                  f" by the run's end; {unpaid(t)}")
     else:
         claimed = claims_made(per)
         made = f"the nodes' {claimed} minted none" if claimed else "no node claimed, so none was minted"
-        minted = ("no LPT minted by claims", f"{made} for the nodes or their delegators;"
-                  f" {lpt(t['eligible_wei'])} LPT was earned (eligible); {unpaid(t)}")
+        minted = ("no LPT minted by claims", f"the nodes' {claimed} minted none" if claimed else "no node claimed",
+                  f"{made} for the nodes or their delegators; {lpt(t['eligible_wei'])} LPT was earned (eligible);"
+                  f" {unpaid(t)}")
     tiles = [
-        (f"{usdc(t['fees'])} USDC", f"fees paid; the network's share, allocated for the buyback, {usdc(t['network'])} USDC"),
-        (pct(balance(per)), f"of the reward the rules offered the nodes, earned (eligible) over all {len(per)} rounds ({pct(balance(half))} over the last"
-                            f" {len(half)} before the drain); the rest is capped: {CAPPED_SAID}"),
+        (f"{usdc(t['fees'])} USDC", "fees paid",
+         f"fees paid; the network's share, allocated for the buyback, {usdc(t['network'])} USDC"),
+        (pct(balance(per)), "of the offered reward earned",
+         f"of the reward the rules offered the nodes, earned (eligible) over all {len(per)} rounds ({pct(balance(half))}"
+         f" over the last {len(half)} before the drain); the rest is capped: {CAPPED_SAID}"),
         minted,
-        (", ".join(f"{n} {pct(mean_share(half, n, 'stake_share'))} against {pct(mean_share(half, n, 'fee_share'))}"
-                   for n in nodes),
-         f"stake share against fee share, mean over the last {len(half)} rounds before the drain; in round {end['round']},"
-         " the file's last it holds: " + ", ".join(f"{n} {pct(end['nodes'][n]['stake_share'])} against"
-                                                    f" {pct(end['nodes'][n]['fee_share'])}" for n in nodes)),
     ]
+    if len(nodes) <= FEW:
+        tiles.append((", ".join(f"{n} {pct(mean_share(half, n, 'stake_share'))} against"
+                                f" {pct(mean_share(half, n, 'fee_share'))}" for n in nodes),
+                      "stake share against fee share",
+                      f"stake share against fee share, mean over the last {len(half)} rounds before the drain; in round"
+                      f" {end['round']}, the file's last it holds: "
+                      + ", ".join(f"{n} {pct(end['nodes'][n]['stake_share'])} against {pct(end['nodes'][n]['fee_share'])}"
+                                  for n in nodes)))
+    else:
+        means = {n: (mean_share(half, n, "stake_share"), mean_share(half, n, "fee_share")) for n in nodes}
+        limited = sum(1 for s, fs in means.values() if s is not None and fs is not None and s > fs)
+        tiles.append((f"{limited} of {len(nodes)} nodes", "had their reward limited by their fees",
+                      f"held a stake share above their fee share, mean over the last {len(half)} rounds before the drain,"
+                      " so their fees limited their reward (R-08)"))
     b = f["buyback"]
     if b["ran"] and int(b["burned_wei"]):
-        tiles.append((f"{lpt(b['burned_wei'])} LPT burned " + ("in the calculator" if f["way"] == "fast" else "on the chain"),
-                      f"against {lpt(t['minted_wei'])} LPT minted, bought with {usdc(b['usdc_in_micro_usdc'])} USDC at the"
-                      f" invented price of {b['price']} USDC per LPT"
+        where = "in the calculator" if f["way"] == "fast" else "on the chain"
+        tiles.append((f"{lpt(b['burned_wei'])} LPT", f"burned {where}" + (", not reconciled" if b["check"] else ""),
+                      f"{lpt(b['burned_wei'])} LPT burned {where}, against {lpt(t['minted_wei'])} LPT minted, bought with"
+                      f" {usdc(b['usdc_in_micro_usdc'])} USDC at the invented price of {b['price']} USDC per LPT"
                       + ("; it does not reconcile with the calculator" if b["check"] else "")))
     if f["delegators"]:
         tiles.append((", ".join(f"{x['strategy']} {pct(x['yield_mean_ppm'])}" for x in f["delegators"]["by_strategy"]),
-                      "delegators' mean yield by strategy over the run, not a yearly rate"))
-    tiles.append((", ".join(f"{n} {usdc(t['nodes'][n]['profit'])}" for n in nodes),
-                  "operators' profit in USDC: fees kept less the file's assumed cost"))
-    return '<div class="tiles">' + "".join(f'<div class="tile"><b>{E(a)}</b><span>{E(b)}</span></div>'
-                                           for a, b in tiles) + "</div>"
+                      "delegators' mean yield", "delegators' mean yield by strategy over the run, not a yearly rate"))
+    if len(nodes) <= FEW:
+        tiles.append((", ".join(f"{n} {usdc(t['nodes'][n]['profit'])}" for n in nodes), "operators' profit, USDC",
+                      "operators' profit in USDC: fees kept less the file's assumed cost"))
+    else:
+        profit = {n: t["nodes"][n]["profit"] for n in nodes}
+        low, high = min(profit, key=profit.get), max(profit, key=profit.get)
+        tiles.append((f"{usdc(sum(profit.values()))} USDC", "operators' profit",
+                      f"operators' profit, all {len(nodes)} nodes: fees kept less the file's assumed cost; from"
+                      f" {usdc(profit[low])} ({low}) to {usdc(profit[high])} ({high})"))
+    return '<div class="tiles">' + "".join(
+        f'<div class="tile"><b>{E(a)}</b><span>{E(b)}</span><span class="info" tabindex="0">i<span class="tip"'
+        f' role="tooltip">{E(c)}</span></span></div>' for a, b, c in tiles) + "</div>"
 
 
 def render(f: dict) -> str:
@@ -1378,15 +1462,6 @@ def render(f: dict) -> str:
     t, per, nodes = f["run"], f["per_round"], f["nodes"]
     body.append(headline(f))
     body += owners_section(f)
-    body.append("<h2>Stake share against fee share</h2>")
-    body.append('<p class="note">A node\'s reward share is the smaller of its fee share and its stake share (R-08): where'
-                " its stake line is above its fee line, its fees limit its reward. Rounds after the file's last are the"
-                " drain, with no jobs sent.</p>")
-    body.append(f'<p class="legend"><span><i class="sw" style="background:{STAKE}"></i>stake share</span>'
-                f'<span><i class="sw" style="background:{FEE}"></i>fee share</span>'
-                f'<span><i class="sw" style="background:{REWARD};height:10px"></i>reward share, the smaller</span></p>')
-    body.append('<div class="charts">' + "".join(f"<div><h3>{E(n)}</h3>{share_chart(n, per, f['changes'], f['faults'])}</div>" for n in nodes)
-                + "</div>")
     body.append("<h2>Reward: eligible, minted and capped</h2>")
     body.append('<p class="note">Each bar is one round\'s reward for the nodes, as the calculator divides it: minted by'
                 f" claims for that round, eligible and not yet minted, and capped: {CAPPED_SAID}. A red outline marks a round whose claim minted other"
@@ -1422,13 +1497,13 @@ def render(f: dict) -> str:
     if f["changes"]:
         body.append("<h2>Parameter changes</h2>")
         body.append("<p>" + "</p><p>".join(E(change_said(x)[:1].upper() + change_said(x)[1:]) + "." for x in f["changes"]) + "</p>")
-        body.append('<p class="note">A change is a mark at the round it counts from on the share and reward charts above.'
+        body.append('<p class="note">A change is a mark at the round it counts from on the reward chart above and on each node\'s share chart.'
                     " The announcement waits R-25's seven rounds of notice; each round's figures are the calculator's under"
                     " the values in force in that round.</p>")
     if f["faults"]:
         body.append("<h2>Faults</h2>")
         body.append("<p>" + "</p><p>".join(E(fault_said(x, fast)) for x in f["faults"]) + "</p>")
-        body.append('<p class="note">A fault\'s rounds are shaded on the share and reward charts above.</p>')
+        body.append('<p class="note">A fault\'s rounds are shaded on the reward chart above and on each node\'s share chart.</p>')
     if f["market"]:
         body.append(market_section(f))
     if f["validators"]:
@@ -1439,45 +1514,73 @@ def render(f: dict) -> str:
                 + (" The buys during the run are shown above.</p>" if f["market"] else
                    buyback_section(f["buyback"], t, f) if f["buyback"]["ran"] else
                    " <b>No buyback ran in this run</b>, so nothing was bought or burned.</p>"))
-    body.append("<h2>Operators</h2>")
-    body.append('<p class="note">Profit is fees kept less the file\'s assumed cost of the jobs, in USDC. LPT is not'
-                " priced: minted is what the node's claims minted, shared with its holders; the operator's own is its cut"
-                " and its own bond's part, the calculator's.</p>")
+    wide = len(nodes) > WIDE
+    pops = []
+    body.append('<h2 id="nodes">Nodes</h2>')
+    body.append('<p class="note">One row a node, for the whole run. <b>Click a node</b> for its stake and fee shares by'
+                " round as a chart, its figures by round" + (" and its offers" if wide and f["offers"] else "") + ". A"
+                " node's reward share is the smaller of its fee share and its stake share (R-08). Its fee share here is"
+                " its fees over all fees, and its stake share its stake summed over the rounds over all nodes' stake"
+                " summed. Profit is fees kept less the file's assumed cost of the jobs, in USDC. LPT is not priced:"
+                " minted is what the node's claims minted, shared with its holders; the operator's own is its cut and"
+                " its own bond's part, the calculator's.</p>")
     rows = []
-    for n in nodes:
+    for i, n in enumerate(nodes):
         x = t["nodes"][n]
         own = "not given: " + model(f, f["delegators_why"]) if x["own_lpt_wei"] is None and f["delegators_why"] else \
             ("–" if x["own_lpt_wei"] is None else lpt(x["own_lpt_wei"]))
-        rows.append([n, usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]), lpt(x["eligible_wei"]),
+        rows.append([opens(f"n{i + 1}", n), share_said(x["stake_share"], "no stake"), share_said(x["fee_share"], "no fees"),
+                     usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]), lpt(x["eligible_wei"]),
                      lpt(x["minted_wei"]), own])
-    body.append(table(["node", "fees USDC", "kept USDC", "assumed cost USDC", "profit USDC", "eligible LPT",
-                       "minted LPT", "operator's own LPT"], rows))
+        pops.append(node_popup(f, i, n, wide))
+    body.append(table(["node", "stake share", "fee share", "fees USDC", "kept USDC", "assumed cost USDC", "profit USDC",
+                       "eligible LPT", "minted LPT", "operator's own LPT"], rows))
     if f["apps"]:
-        body.append("<h2>Apps</h2>")
+        body.append('<h2 id="apps">Apps</h2>')
         body.append('<p class="note">How each app reaches the network: Builder Core embedded, or the inference gateway,'
                     " each task its calls in turn, each carrying the answers before it, all to the node its route named"
-                    " for the task. A gateway app's jobs are its calls; a call that did not succeed ended its task.</p>")
-        body.append(table(["app", "through", "route", "jobs", "succeeded", "booked USDC", "settled USDC, by node"],
-                          [[x["name"], "Builder Core embedded" if x["tasks"] is None else
-                            f"the inference gateway: {x['tasks']} task(s) of {x['steps']} call(s)", x["route"], x["jobs"],
-                            x["succeeded"], usdc(x["booked"]), "; ".join(f"{n} {usdc(v)}" for n, v in x["settled"].items())]
-                           for x in f["apps"]]))
+                    " for the task. A gateway app's jobs are its calls; a call that did not succeed ended its task."
+                    " <b>Click an app</b> for what it settled at each node.</p>")
+        rows = []
+        for i, x in enumerate(f["apps"]):
+            rows.append([opens(f"a{i + 1}", x["name"]), "Builder Core embedded" if x["tasks"] is None else
+                         f"the inference gateway: {x['tasks']} task(s) of {x['steps']} call(s)", x["route"], x["jobs"],
+                         x["succeeded"], usdc(x["booked"]), usdc(sum(x["settled"].values())), len(x["settled"])])
+            said = (f'<p class="sub">{E(rows[-1][1])}, routed {E(x["route"])}: {x["succeeded"]} of {x["jobs"]} jobs'
+                    f" succeeded; booked {usdc(x['booked'])} USDC, settled {usdc(sum(x['settled'].values()))} USDC.</p>")
+            pops.append(popup(f"a{i + 1}", "apps", x["name"], said + (
+                table(["node", "settled USDC"], [[n, usdc(v)] for n, v in x["settled"].items()])
+                if x["settled"] else "<p>It settled nothing at any node.</p>")))
+        body.append(table(["app", "through", "route", "jobs", "succeeded", "booked USDC", "settled USDC", "nodes paid"],
+                          rows))
     if f["offers"]:
         body.append("<h2>Offers, switches and jobs not served</h2>")
-        body.append('<p class="note">Each node\'s offers in force at the round\'s end, capability and price in USDC a job'
-                    " (none: it has not entered, or has left; down: its node is stopped, so no app sees its offers); each switch, serving another capability, with its assumed"
-                    " cost, part of the node's cost in that round; the jobs refused at each node, by the door's code, and"
-                    " each app's jobs not served.</p>")
         rows = []
         for r in f["offers"]:
-            rows.append([r["round"]]
-                        + ["down" if n in r.get("down", ()) else
-                           ", ".join(f"{c} {usdc(p)}" for c, p in r["offers"].get(n, {}).items()) or "none" for n in nodes]
+            rows.append(([] if wide else
+                         ["down" if n in r.get("down", ()) else
+                          ", ".join(f"{c} {usdc(p)}" for c, p in r["offers"].get(n, {}).items()) or "none" for n in nodes])
                         + ["; ".join(f"{x['node']}: {x['from']} to {x['to']}, {usdc(x['cost'])}" for x in r["switches"]),
                            "; ".join(f"{n}: " + ", ".join(f"{k} {v}" for k, v in sorted(codes.items()))
                                      for n, codes in sorted(r["refused"].items())),
                            "; ".join(f"{a} {v}" for a, v in r["unserved"].items())])
-        body.append(table(["round", *nodes, "switches, cost USDC", "jobs refused", "unserved"], rows))
+        if wide:
+            body.append('<p class="note">Each switch, a node serving another capability, with its assumed cost, part of'
+                        " the node's cost in that round; the jobs refused at each node, by the door's code; and each"
+                        " app's jobs not served. Each node's offers by round are in its pop-up, from the Nodes table.</p>")
+            if any(any(x) for x in rows):
+                body.append(table(["round", "switches, cost USDC", "jobs refused", "unserved"],
+                                  [[r["round"], *x] for r, x in zip(f["offers"], rows)]))
+            else:
+                body.append("<p>No node switched, no job was refused and every job was served, in every round.</p>")
+        else:
+            body.append('<p class="note">Each node\'s offers in force at the round\'s end, capability and price in USDC a'
+                        " job (none: it has not entered, or has left; down: its node is stopped, so no app sees its"
+                        " offers); each switch, serving another capability, with its assumed cost, part of the node's cost"
+                        " in that round; the jobs refused at each node, by the door's code, and each app's jobs not"
+                        " served.</p>")
+            body.append(table(["round", *nodes, "switches, cost USDC", "jobs refused", "unserved"],
+                              [[r["round"], *x] for r, x in zip(f["offers"], rows)]))
     body.append("<h2>Delegators</h2>")
     body.append('<p class="note">A delegator\'s yield is its LPT reward over the run divided by its average bonded'
                 " stake: simulated LPT on simulated LPT, not a yearly rate. The reward is its part of every round its node"
@@ -1513,36 +1616,65 @@ def render(f: dict) -> str:
     classes.append("")
     body.append(table(["round", cr, "fees USDC", "kept USDC", "network's share USDC", "eligible LPT",
                        "minted LPT", "capped LPT", ""], rows, classes))
-    for n in nodes:
-        body.append(f"<h3>{E(n)}</h3>")
-        rows, classes = [], []
-        for r in per:
-            x = r["nodes"][n]
-            no_fees, no_stake = "no fees" if not r["fees"] else None, None
-            if x["stake_share"] is None:
-                no_stake = "no stake"
-            rows.append([r["round"], lpt(x["stake_wei"]), share_said(x["stake_share"], "no stake"),
-                         share_said(x["fee_share"], "no fees"), share_said(x["reward_share"], no_fees or no_stake or ""),
-                         usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]), lpt(x["eligible_wei"]),
-                         lpt(x["minted_wei"]) + ("" if x["mint_checked"] else " (differs from the calculator)")])
-            classes.append("differs" if not x["mint_checked"] else ("drain" if r["drain"] else ""))
-        x = t["nodes"][n]
-        rows.append(["run", "", share_said(x["stake_share"], "no stake"), share_said(x["fee_share"], "no fees"),
-                     "by round only", usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]),
-                     lpt(x["eligible_wei"]), lpt(x["minted_wei"])])
-        classes.append("")
-        body.append(table(["round", "stake LPT", "stake share", "fee share", "reward share", "fees USDC", "kept USDC",
-                           "assumed cost USDC", "profit USDC", "eligible LPT", "minted LPT"], rows, classes))
-    body.append('<p class="note">In a run row, a node\'s fee share is its fees over all fees, and its stake share its'
-                " stake summed over the rounds over all nodes' stake summed; its reward share is given by round only. A"
-                " share is \"no fees\" or \"no stake\" where its round's total is zero. Minted counts only mints the"
-                " calculator agrees with.</p>")
     body.append('<p class="note">USDC to the micro-USDC; LPT to three decimals, rounded down, with every figure exact'
                 " in wei in the data block of this page; shares in percent to one decimal, rounded down.</p>")
     if f["stand_ins"]:
         body.append("<details><summary>Stand-ins this run lists</summary><ul>"
                     + "".join(f"<li>{E(stand_in_said(x))}</li>" for x in f["stand_ins"]) + "</ul></details>")
-    return page(title, body, f)
+    return page(title, body + pops, f)
+
+
+def node_popup(f: dict, i: int, n: str, wide: bool) -> str:
+    """One node's details, behind its row in the Nodes table: its shares by round as a chart, its figures by
+    round with the run's row, and, when the offers table has no column for it, its offers by round."""
+    t, per = f["run"], f["per_round"]
+    x = t["nodes"][n]
+    inner = [f'<p class="sub">Over the run: stake share {share_said(x["stake_share"], "no stake")}, fee share'
+             f' {share_said(x["fee_share"], "no fees")}, fees {usdc(x["fees"])} USDC, profit {usdc(x["profit"])} USDC,'
+             f" minted {lpt(x['minted_wei'])} LPT.</p>",
+             "<h3>Stake share against fee share</h3>",
+             '<p class="note">Its reward share is the smaller of the two (R-08): where its stake line is above its fee'
+             " line, its fees limit its reward. Rounds after the file's last are the drain, with no jobs sent.</p>",
+             f'<p class="legend"><span><i class="sw" style="background:{STAKE}"></i>stake share</span>'
+             f'<span><i class="sw" style="background:{FEE}"></i>fee share</span>'
+             f'<span><i class="sw" style="background:{REWARD};height:10px"></i>reward share, the smaller</span></p>',
+             share_chart(n, per, f["changes"], f["faults"]),
+             "<h3>By round</h3>"]
+    rows, classes = [], []
+    for r in per:
+        y = r["nodes"][n]
+        no_fees, no_stake = "no fees" if not r["fees"] else None, None
+        if y["stake_share"] is None:
+            no_stake = "no stake"
+        rows.append([r["round"], lpt(y["stake_wei"]), share_said(y["stake_share"], "no stake"),
+                     share_said(y["fee_share"], "no fees"), share_said(y["reward_share"], no_fees or no_stake or ""),
+                     usdc(y["fees"]), usdc(y["kept"]), usdc(y["cost"]), usdc(y["profit"]), lpt(y["eligible_wei"]),
+                     lpt(y["minted_wei"]) + ("" if y["mint_checked"] else " (differs from the calculator)")])
+        classes.append("differs" if not y["mint_checked"] else ("drain" if r["drain"] else ""))
+    rows.append(["run", "", share_said(x["stake_share"], "no stake"), share_said(x["fee_share"], "no fees"),
+                 "by round only", usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]),
+                 lpt(x["eligible_wei"]), lpt(x["minted_wei"])])
+    classes.append("")
+    inner.append(table(["round", "stake LPT", "stake share", "fee share", "reward share", "fees USDC", "kept USDC",
+                        "assumed cost USDC", "profit USDC", "eligible LPT", "minted LPT"], rows, classes))
+    inner.append('<p class="note">Grey rows are the drain. In the run row, its fee share is its fees over all fees, and'
+                 " its stake share its stake summed over the rounds over all nodes' stake summed; its reward share is"
+                 ' given by round only. A share is "no fees" or "no stake" where its round\'s total is zero. Minted'
+                 " counts only mints the calculator agrees with.</p>")
+    if wide and f["offers"]:
+        spans: list[list] = []
+        for r in f["offers"]:
+            said = "down" if n in r.get("down", ()) else \
+                ", ".join(f"{c} {usdc(p)}" for c, p in r["offers"].get(n, {}).items()) or "none"
+            if spans and spans[-1][2] == said:
+                spans[-1][1] = r["round"]
+            else:
+                spans.append([r["round"], r["round"], said])
+        inner.append("<h3>Offers</h3>")
+        inner.append('<p class="note">Its offers in force at each round\'s end, capability and price in USDC a job (none:'
+                     " it has not entered, or has left; down: its node is stopped, so no app sees its offers).</p>")
+        inner.append(table(["rounds", "offers"], [[f"{a}" if a == b else f"{a}–{b}", said] for a, b, said in spans]))
+    return popup(f"n{i + 1}", "nodes", n, "".join(inner))
 
 
 def market_section(f: dict) -> str:
