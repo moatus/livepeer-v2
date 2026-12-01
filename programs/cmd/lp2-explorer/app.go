@@ -67,7 +67,7 @@ const policy = "default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-
 	"form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 // noNetwork is what each chain page shows while no network is running.
-const noNetwork = "No network is running. These pages fill in when a scenario is deployed."
+const noNetwork = "No network is running. A Preview has no chain and shows only on its run page; these pages fill in when a scenario is deployed, from Deploy on its page."
 
 // notEnded is the outcome detail simulator/run writes into run.json as a
 // run starts and replaces when the run ends.

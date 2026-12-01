@@ -177,7 +177,7 @@ func TestTheAppListsTheScenariosWithNoNetwork(t *testing.T) {
 			t.Errorf("%s shows a failure banner", path)
 		}
 		chain := !slices.Contains([]string{"/", "/runs", "/scenarios/two-apps"}, path)
-		if chain != strings.Contains(page, `<p class="empty">No network is running. These pages fill in when a scenario is deployed.</p>`) {
+		if chain != strings.Contains(page, `<p class="empty">No network is running. A Preview has no chain and shows only on its run page; these pages fill in when a scenario is deployed, from Deploy on its page.</p>`) {
 			t.Errorf("%s: the no-network card shown %v", path, !chain)
 		}
 	}
