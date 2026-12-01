@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The app: the explorer on this folder's scenarios, with no chain.
+"""The app: the explorer on this folder's scenarios, with no chain of its own.
 
     simulator/explorer [--listen 127.0.0.1:8080]
 
@@ -8,10 +8,18 @@ this folder, serving http://127.0.0.1:8080/ unless --listen names another
 loopback address. Open that page: it lists the scenarios, and Preview runs
 one the fast way (simulator/run --fast) and shows its page, its report in
 the explorer's frame. Every run kept under .cache/simulator/runs/, from
-here or the command line, is in its Runs list. Ctrl-C stops it.
+here or the command line, is in its Runs list.
 
-It needs Go, and the Python a fast run needs. Any other argument is passed
-to lp2-explorer, which refuses the flags of an explorer given a chain.
+A scenario's page also says about how long a live run of it takes, and
+Deploy starts one (simulator/run --status ... --explorer). This same
+explorer reads that run's chain, so its Network, Rounds, Orchestrators and
+Apps pages fill in. One live run at a time. Stop, on the running run's
+page, sends it one SIGTERM. Ctrl-C closes the app and stops its runs, one
+SIGTERM each.
+
+It needs Go, and the Python a fast run needs. A Deploy also needs what a
+live run needs, which README.md says. Any other argument is passed to
+lp2-explorer, which refuses the flags of an explorer given a chain.
 
 Exit as lp2-explorer exits; 2 when it could not be built.
 """
