@@ -13,7 +13,8 @@
 #
 # "some runs: " before a key marks a finding slither reports on some runs
 # and not on others from the same sources; the check passes with it found
-# once or not at all. Its reason says how often it was seen and why.
+# once or not at all, and a key is marked once. Its reason says how often
+# it was seen and why.
 
 assembly: Broker._partIn(uint256,uint256) uses assembly | - INLINE ASM
     Selects the first or second holders' part of a fee share's word by arithmetic, xor(next, mul(xor(before, next), lt(round, from))), so a redemption costs the same gas whichever part is in force (R-24); Solidity's lt yields a bool it will not multiply; memory-safe, it reads and writes only its stack values.

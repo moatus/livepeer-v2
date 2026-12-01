@@ -352,8 +352,15 @@ class Slither(unittest.TestCase):
     def test_an_entry_for_some_runs_leaves_the_same_key_listed_always_exact(self):
         a = finding("missing-zero-check", "C.f(address).x lacks a zero-check on :", "- y = x")
         accepted = self.accepted(self.s.key(a), "some runs: " + self.s.key(a))
-        self.assertEqual(self.s.compare([], accepted), ([], [(self.s.key(a), 0, 2)]))
+        self.assertEqual(self.s.compare([], accepted), ([], [(self.s.key(a), 0, 1)]))
         self.assertEqual(self.s.compare([a], accepted), ([], []))
+
+    def test_an_entry_for_some_runs_names_one_finding_once(self):
+        key = "missing-zero-check: C.f(address).x lacks a zero-check on : | - y = x"
+        for text in ("some runs: \n    the reason\n",
+                     f"some runs: {key}\n    the reason\nsome runs: {key}\n    the reason\n"):
+            with self.assertRaises(SystemExit):
+                self.s.parse_accepted(text)
 
     def test_a_finding_without_a_reason_is_refused(self):
         with self.assertRaises(SystemExit):

@@ -61,18 +61,27 @@ def parse_accepted(text: str) -> list[tuple[str, str, bool]]:
     missing = [k for k, reason, _ in out if not reason]
     if missing:
         raise SystemExit(f"slither.accepted: no reason given for {missing[0]}")
+    marked = Counter(k for k, _, some in out if some)
+    if "" in marked:
+        raise SystemExit(f"slither.accepted: {SOME_RUNS.strip()} names no finding")
+    twice = sorted(k for k, n in marked.items() if n > 1)
+    if twice:
+        raise SystemExit(f"slither.accepted: {twice[0]} is marked {SOME_RUNS.strip()} more than once;"
+                         " a finding reported on some runs is accepted once")
     return out
 
 
 def compare(findings: list[dict], accepted: list[tuple[str, str, bool]]):
     """The keys found more often than they are listed (new), and those
     listed more often than they are found (stale), each as (key, found,
-    listed). An entry for some runs only is never stale."""
+    listed); a stale key's listed count is its entries not for some runs
+    only, the ones that must be found. An entry for some runs only is never
+    stale."""
     found = Counter(key(f) for f in findings)
     listed = Counter(k for k, _, _ in accepted)
     always = Counter(k for k, _, some in accepted if not some)
     new = [(k, found[k], listed[k]) for k in sorted(found) if found[k] > listed[k]]
-    stale = [(k, found[k], listed[k]) for k in sorted(listed) if always[k] > found[k]]
+    stale = [(k, found[k], always[k]) for k in sorted(listed) if always[k] > found[k]]
     return new, stale
 
 
