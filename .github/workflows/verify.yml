@@ -22,8 +22,12 @@ on:
 permissions:
   contents: read
 
+# A newer run of the same pull request cancels its older one. A run for a
+# push to main is its commit's alone, so no other run cancels it: a pull
+# request's run that starts after it is merged reports main as its ref,
+# and a group by ref let it cancel main's run of the same commit.
 concurrency:
-  group: verify-${{ github.ref }}
+  group: verify-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:

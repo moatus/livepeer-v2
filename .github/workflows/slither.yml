@@ -27,8 +27,9 @@ on:
 permissions:
   contents: read
 
+# Grouped as in verify.yml: by pull request, or by commit.
 concurrency:
-  group: slither-${{ github.ref }}
+  group: slither-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
