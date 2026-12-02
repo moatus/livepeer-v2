@@ -120,8 +120,9 @@ func TestCompareShowsTheCommandsFigures(t *testing.T) {
 	compared(one, dear, 2, []string{"scenario: the files differ (two-apps and two-apps-500000)", "acts: they differ",
 		"The act lines that differ, the first 10 at most (A, B):", `<td class="wrap">caption on atlas, 500,000 micro-USDC booked</td>`,
 		"<h2>Each figure over the run, A and B, and B − A: a figure higher in B is positive.</h2>",
-		`<th class="n">B − A</th>`},
+		`<th class="n">B − A</th>`, "<h2>Fees to date and carried, by round, micro-USDC (B − A):</h2>"},
 		[]string{"| atlas fees, micro-USDC | 3,250,000 | 6,500,000 | 3,250,000 |",
+			"| atlas eligible reward, LPT wei | 2,815,350,489,035,492,117,759 | 2,815,350,489,035,492,117,759 | 0 |",
 			"| 1 | 1 | studio | job | caption on atlas, 250,000 micro-USDC booked | caption on atlas, 500,000 micro-USDC booked |"})
 	compared(one, zenith, 2, []string{"scenario: the files differ (two-apps and two-apps-zenith)"},
 		[]string{"| atlas fees, micro-USDC | 3,250,000 | 0 | -3,250,000 |", "| zenith fees, micro-USDC | 0 | 3,250,000 | 3,250,000 |",

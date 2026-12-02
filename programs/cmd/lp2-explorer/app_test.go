@@ -266,9 +266,12 @@ until [ -e "$here/end" ]; do sleep 0.02; done
 	if got := a.runRow("scripted-1").State; got != stateUnended {
 		t.Errorf("the ended run shows as %q", got)
 	}
-	// Its status and console files went with it.
+	// Its status and console files went with it; its page and the list are as before.
 	if files := ownFiles(t, a); len(files) != 0 {
 		t.Errorf("the ended run left %v in the app's own folder", files)
+	}
+	if w := serveOne(h, httptest.NewRequest("GET", "/runs", nil)); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "scripted-1") {
+		t.Errorf("the runs list after the run ended: %d %s", w.Code, w.Body.String())
 	}
 }
 

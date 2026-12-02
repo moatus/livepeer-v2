@@ -3440,6 +3440,10 @@ def check_market(_: scenario.Scenario) -> None:
         capped = sum(int(x["capped_wei"]) for x in rounds)
         expect("compare names the round ceiling the calculator left unallocated as unpaid reward, LPT wei",
                f"| unpaid reward, LPT wei | {capped:,} | {capped:,} | 0 |" in out.stdout, True)
+        expect("compare's market by round gives each column its unit",
+               "| Round | Time A, seconds | Time B, seconds | Spot A, micro-USDC per LPT | Spot B, micro-USDC per LPT |"
+               " TWAP x112 A | TWAP x112 B | Spent A, micro-USDC | Spent B, micro-USDC | Burned wei A | Burned wei B |"
+               " Held A, micro-USDC | Held B, micro-USDC | Refused A | Refused B |" in out.stdout, True)
         moved = [json.loads(x) for x in (b / "acts.jsonl").read_text().splitlines()]
         next(x for x in moved if x["act"] == "swap")["usdc_micro_usdc"] += 1
         (b / "acts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in moved))
