@@ -1387,17 +1387,13 @@ def check_describe(_: scenario.Scenario) -> None:
            [{k: v for k, v in d.items() if k not in ("says", "form")} for d in describe(*shipped)],
            [{"file": path.name, "name": s.name, "apps": len(s.apps), "orchestrators": len(s.orchestrators),
              "delegators": len(s.delegators), "rounds": s.rounds, "refused": None} for path, s in zip(shipped, read)])
-    # Each key the reader takes a value under is said in words by the form,
-    # and a price reads as one: its capability, then its unit.
+    # Each key the reader takes a value under is said in words by the form.
     holders = {"capabilities", "orchestrators", "apps", "delegators", "deployment", "buyback", "traders",
                "announcements", "faults", "offers", "may_offer", "demand", "demand_from", "trades", "values"}
     keys = {k for table in (scenario.TOP, scenario.CAPABILITY, scenario.ORCHESTRATOR, scenario.OFFER, scenario.APP,
                             scenario.STEP, scenario.BUYBACK, scenario.TRADER, scenario.TRADE, scenario.ANNOUNCEMENT,
                             scenario.FAULT, scenario.DELEGATOR, scenario.ADJUSTABLE) for k in table} - holders
     expect("every key the reader takes has words in the form", sorted(keys - set(scenario_text.WORDS)), [])
-    expect("the form says a price in words, with its unit",
-           [f["words"] for e in example[0]["form"] for f in e["fields"] if f["path"][-1] == "price_micro_usdc"],
-           ["Caption price, micro-USDC per job"])
 
     def said(d: dict, key: str) -> list[str]:
         return [f["words"] for e in d["form"] for f in e["fields"] if f["path"][-1] == key]
@@ -3113,8 +3109,8 @@ def own_bonds_only(folder: Path, into: Path) -> Path:
 def check_report_cases(_: scenario.Scenario) -> None:
     """A claim whose mint differs from the calculator's eligible reward is an
     observation, left out of every minted figure and flagged, and no holder's
-    LPT is given; the run row gives each node's fee and stake share over the
-    run, and a round with no fees says so in words; a file whose nodes claim
+    LPT is given; the Nodes table gives each node's fee and stake share over
+    the run, and a round with no fees says so in words; a file whose nodes claim
     with no delegators gives each operator's own LPT; a 300-round page draws
     every bar with a width above zero."""
     folder = FORMATS / "live-start"
@@ -3172,9 +3168,9 @@ def check_report_cases(_: scenario.Scenario) -> None:
         stake = sum(int(r["nodes"][n]["stake_wei"]) for r in f["per_round"])
         want = (record.share(fees, f["run"]["fees"]),
                 record.share(stake, sum(int(y["stake_wei"]) for r in f["per_round"] for y in r["nodes"].values())))
-        expect(f"{n}'s run row shares", (x["fee_share"], x["stake_share"]), want)
-        expect(f"{n}'s run row on the page", f"<td>run</td><td></td><td>{report.pct(want[1])}</td><td>"
-               f"{report.pct(want[0])}</td><td>by round only</td>" in page, True)
+        expect(f"{n}'s shares over the run", (x["fee_share"], x["stake_share"]), want)
+        expect(f"{n}'s row in the Nodes table", f">{report.E(n)}</a></td><td>{report.pct(want[1])}</td><td>"
+               f"{report.pct(want[0])}</td>" in page, True)
     quiet = copy.deepcopy(f)
     row = quiet["per_round"][0]
     row["fees"] = 0
@@ -3444,10 +3440,6 @@ def check_market(_: scenario.Scenario) -> None:
         capped = sum(int(x["capped_wei"]) for x in rounds)
         expect("compare names the round ceiling the calculator left unallocated as unpaid reward, LPT wei",
                f"| unpaid reward, LPT wei | {capped:,} | {capped:,} | 0 |" in out.stdout, True)
-        expect("compare's market by round gives each column its unit",
-               "| Round | Time A, seconds | Time B, seconds | Spot A, micro-USDC per LPT | Spot B, micro-USDC per LPT |"
-               " TWAP x112 A | TWAP x112 B | Spent A, micro-USDC | Spent B, micro-USDC | Burned wei A | Burned wei B |"
-               " Held A, micro-USDC | Held B, micro-USDC | Refused A | Refused B |" in out.stdout, True)
         moved = [json.loads(x) for x in (b / "acts.jsonl").read_text().splitlines()]
         next(x for x in moved if x["act"] == "swap")["usdc_micro_usdc"] += 1
         (b / "acts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in moved))

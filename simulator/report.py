@@ -1628,7 +1628,7 @@ def render(f: dict) -> str:
 
 def node_popup(f: dict, i: int, n: str, wide: bool) -> str:
     """One node's details, behind its row in the Nodes table: its shares by round as a chart, its figures by
-    round with the run's row, and, when the offers table has no column for it, its offers by round."""
+    round, and, when the offers table has no column for it, its offers by round."""
     t, per = f["run"], f["per_round"]
     x = t["nodes"][n]
     inner = [f'<p class="sub">Over the run: stake share {share_said(x["stake_share"], "no stake")}, fee share'
@@ -1653,16 +1653,10 @@ def node_popup(f: dict, i: int, n: str, wide: bool) -> str:
                      usdc(y["fees"]), usdc(y["kept"]), usdc(y["cost"]), usdc(y["profit"]), lpt(y["eligible_wei"]),
                      lpt(y["minted_wei"]) + ("" if y["mint_checked"] else " (differs from the calculator)")])
         classes.append("differs" if not y["mint_checked"] else ("drain" if r["drain"] else ""))
-    rows.append(["run", "", share_said(x["stake_share"], "no stake"), share_said(x["fee_share"], "no fees"),
-                 "by round only", usdc(x["fees"]), usdc(x["kept"]), usdc(x["cost"]), usdc(x["profit"]),
-                 lpt(x["eligible_wei"]), lpt(x["minted_wei"])])
-    classes.append("")
     inner.append(table(["round", "stake LPT", "stake share", "fee share", "reward share", "fees USDC", "kept USDC",
                         "assumed cost USDC", "profit USDC", "eligible LPT", "minted LPT"], rows, classes))
-    inner.append('<p class="note">Grey rows are the drain. In the run row, its fee share is its fees over all fees, and'
-                 " its stake share its stake summed over the rounds over all nodes' stake summed; its reward share is"
-                 ' given by round only. A share is "no fees" or "no stake" where its round\'s total is zero. Minted'
-                 " counts only mints the calculator agrees with.</p>")
+    inner.append('<p class="note">Grey rows are the drain. A share is "no fees" or "no stake" where its round\'s total'
+                 " is zero. Minted counts only mints the calculator agrees with.</p>")
     if wide and f["offers"]:
         spans: list[list] = []
         for r in f["offers"]:

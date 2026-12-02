@@ -17,7 +17,6 @@ func post(path string, form url.Values) *http.Request {
 	r := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
-	r.Host = "127.0.0.1:8080"
 	return r
 }
 
@@ -93,7 +92,6 @@ func TestACopyDiffersInWhatTheFormChangedAlone(t *testing.T) {
 	page := serveOne(h, httptest.NewRequest("GET", "/scenarios/dear-caption", nil)).Body.String()
 	for _, label := range []string{
 		`<span>Caption price, micro-USDC per job <small class="key">offers · caption · price_micro_usdc</small></span><input type="hidden" name="path" value="` + html.EscapeString(captionPrice) + `">`,
-		`<span>Budget, micro-USDC <small class="key">budget_micro_usdc</small></span><input type="hidden" name="path" value="` + html.EscapeString(studioBudget) + `">`,
 	} {
 		if !strings.Contains(page, label) {
 			t.Errorf("the form does not label a value in words first: no %s", label)

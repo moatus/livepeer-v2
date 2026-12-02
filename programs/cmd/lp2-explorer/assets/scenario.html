@@ -14,7 +14,7 @@
 <span class="estimate" title="How long a live run of this file takes, as simulator/run --estimate says">{{with .Deploy.Said}}{{.}}{{else}}no estimate{{end}}</span>
 <span class="first-run">The first live run in a checkout also fetches and builds the node, a few minutes more.</span>
 <p class="small dim">Deploy runs the scenario on a local testnet, live: the Network, Rounds, Orchestrators and Apps pages then show its chain, round by round. One live network at a time.</p>
-{{with .Deploy.Live}}{{if $.Deploy.Starting}}<div class="starting"><p><strong>Deploying {{.Scenario}}.</strong> This page loads again until the run has its folder, then shows the run's page. The first live run in a checkout fetches and builds the upstream parts first, which takes a few minutes more.</p>
+{{with .Deploy.Live}}{{if $.Deploy.Starting}}<div class="starting"><p><strong>Deploying {{.Scenario}}.</strong> This page loads again until the run has its folder, then shows the run's page.</p>
 {{if $.Deploy.Lines}}<div class="card"><pre class="console">{{range $.Deploy.Lines}}{{.}}
 {{end}}</pre></div>{{end}}</div>
 {{else}}<p class="small">Running now: {{if .ID}}<a href="/runs/{{pathEscape .ID}}">{{.ID}}</a>{{else}}a run of {{.Scenario}}, starting{{end}}.</p>

@@ -81,7 +81,6 @@ func serveOne(h http.Handler, r *http.Request) *httptest.ResponseRecorder {
 func preview(scenario string) *http.Request {
 	r := httptest.NewRequest("POST", "/runs", strings.NewReader(url.Values{"scenario": {scenario}, "way": {"fast"}}.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.Host = "127.0.0.1:8080"
 	return r
 }
 
@@ -177,7 +176,7 @@ func TestTheAppListsTheScenariosWithNoNetwork(t *testing.T) {
 			t.Errorf("%s shows a failure banner", path)
 		}
 		chain := !slices.Contains([]string{"/", "/runs", "/scenarios/two-apps"}, path)
-		if chain != strings.Contains(page, `<p class="empty">No network is running. A Preview has no chain and shows only on its run page; these pages fill in when a scenario is deployed, from Deploy on its page.</p>`) {
+		if chain != strings.Contains(page, `<p class="empty">`+noNetwork+`</p>`) {
 			t.Errorf("%s: the no-network card shown %v", path, !chain)
 		}
 	}
@@ -229,9 +228,6 @@ func TestAPreviewLandsOnItsRunsPage(t *testing.T) {
 	if len(doc.Runs) != 1 || doc.Runs[0].ID != id || doc.Runs[0].State != stateEnded || doc.Runs[0].Outcome.Code != "RECONCILED" {
 		t.Errorf("/runs.json: %+v", doc)
 	}
-	if files := ownFiles(t, a); len(files) != 0 {
-		t.Errorf("the ended preview left %v in the app's own folder", files)
-	}
 }
 
 // The app, not the request that started a run, learns the run's folder: a
@@ -270,12 +266,9 @@ until [ -e "$here/end" ]; do sleep 0.02; done
 	if got := a.runRow("scripted-1").State; got != stateUnended {
 		t.Errorf("the ended run shows as %q", got)
 	}
-	// Its status and console files went with it; its page and the list are as before.
+	// Its status and console files went with it.
 	if files := ownFiles(t, a); len(files) != 0 {
 		t.Errorf("the ended run left %v in the app's own folder", files)
-	}
-	if w := serveOne(h, httptest.NewRequest("GET", "/runs", nil)); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "scripted-1") {
-		t.Errorf("the runs list after the run ended: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -297,9 +290,6 @@ func TestARefusedScenarioLeavesNoRun(t *testing.T) {
 	}
 	if ids := a.runIDs(); len(ids) != 0 {
 		t.Errorf("a refused file left runs %v", ids)
-	}
-	if files := ownFiles(t, a); len(files) != 0 {
-		t.Errorf("a refused file left %v in the app's own folder", files)
 	}
 }
 

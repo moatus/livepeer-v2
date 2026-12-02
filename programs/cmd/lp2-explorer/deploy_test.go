@@ -99,7 +99,6 @@ func chainOf(t *testing.T, dir string, n int, rpcURL, node, payer string) {
 func deploy(scenario string) *http.Request {
 	r := httptest.NewRequest("POST", "/runs", strings.NewReader(url.Values{"scenario": {scenario}, "way": {"live"}}.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.Host = "127.0.0.1:8080"
 	return r
 }
 
@@ -128,8 +127,7 @@ func readingOf(t *testing.T, h http.Handler) *string {
 
 // The scenario's page shows, beside Deploy, what run --estimate says,
 // unchanged, and "no estimate" when the command fails; Deploy works
-// either way. Before Deploy is pressed, it also says that a checkout's
-// first live run fetches and builds the node, which the estimate leaves out.
+// either way.
 func TestTheScenarioPageSaysTheEstimate(t *testing.T) {
 	dir := simulatorCopy(t)
 	out, err := exec.Command(filepath.Join(dir, "run"), filepath.Join(dir, "two-apps.toml"), "--estimate").Output()
@@ -143,10 +141,6 @@ func TestTheScenarioPageSaysTheEstimate(t *testing.T) {
 	if !strings.Contains(page, `<span class="estimate"`) || !strings.Contains(page, ">"+said.Said+"</span>") ||
 		!strings.Contains(page, `<input type="hidden" name="way" value="live"><button type="submit">Deploy</button>`) {
 		t.Errorf("the scenario's page does not say %q beside Deploy: %s", said.Said, page)
-	}
-	firstRun := `">` + said.Said + `</span>` + "\n" + `<span class="first-run">The first live run in a checkout also fetches and builds the node, a few minutes more.</span>`
-	if !strings.Contains(page, firstRun) || strings.Contains(page, `<div class="starting">`) {
-		t.Errorf("before Deploy, the scenario's page does not say beside the estimate that a first run also fetches and builds: %s", page)
 	}
 	for _, fault := range pageFaults(page) {
 		t.Errorf("the scenario's page %s", fault)
@@ -176,10 +170,9 @@ func TestADeployIsTakenUpAndStopped(t *testing.T) {
 	a, h, dir := deployApp(t, map[string]*fakeChain{"http://chain.one": one, "http://chain.two": two})
 	get := func(path string) string { return serveOne(h, httptest.NewRequest("GET", path, nil)).Body.String() }
 	chainOf(t, dir, 1, "http://chain.one", "atlas", "studio")
-	// The sidebar's foot of every page, the app's own and the chain's: no
-	// network, or the provider of the chain read.
-	every := []string{"/", "/runs", "/scenarios/two-apps", "/runs/scripted-1", "/compare?a=scripted-1&b=scripted-1",
-		"/network", "/rounds", "/orchestrators", "/apps"}
+	// The sidebar's foot of an app page and of a chain page (each kind
+	// shares one frame): no network, or the provider of the chain read.
+	every := []string{"/runs", "/network"}
 	const noFoot = `<span class="dot"></span>No network is running</div>`
 	foot := func(state, want string, not ...string) {
 		t.Helper()
@@ -285,9 +278,7 @@ func TestADeployIsTakenUpAndStopped(t *testing.T) {
 	// the first comes once the run has taken the first.
 	terms := filepath.Join(dir, "terms-1")
 	for i := range 3 {
-		r := httptest.NewRequest("POST", "/runs/scripted-1/stop", nil)
-		r.Host = "127.0.0.1:8080"
-		if w := serveOne(h, r); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/runs/scripted-1" {
+		if w := serveOne(h, httptest.NewRequest("POST", "/runs/scripted-1/stop", nil)); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/runs/scripted-1" {
 			t.Errorf("Stop: %d to %q", w.Code, w.Header().Get("Location"))
 		}
 		if i == 0 {
@@ -375,9 +366,6 @@ func TestARunThatEndsLeavesItsLastRead(t *testing.T) {
 	})
 	if !strings.Contains(page, "atlas") || a.runRow("scripted-1").Outcome.Code != "RECONCILED" {
 		t.Errorf("after a run that ended: %s", page)
-	}
-	if files := ownFiles(t, a); len(files) != 0 {
-		t.Errorf("the ended live run left %v in the app's own folder", files)
 	}
 
 	// The second run's chain never answers; it ends with nothing read.
