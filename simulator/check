@@ -4678,21 +4678,30 @@ def check_sweep(_: scenario.Scenario) -> None:
                (["refused: SCENARIO_UNREADABLE: the file: rounds is a whole number of at least one"], [None]))
 
 
-def starting_capital_used(text: str) -> Fraction:
-    """Round 1's capital used as a fast run's round line gives it, worked from
-    the file alone: each node's fees (its app's jobs at its price) and stake
-    (its own bond and its holders'), each share floored to millionths."""
-    s = scenario.parse(text)
+def cast_fees(s: scenario.Scenario) -> dict[str, int]:
+    """Each node's fees a round in a cast: its app's jobs at its price."""
     offers = {f.capability: (n.name, f.price_micro_usdc) for n in s.orchestrators for f in n.offers}
     fees = {o.name: 0 for o in s.orchestrators}
     for a in s.apps:
         for capability, jobs in a.demand.items():
             node, price = offers[capability]
             fees[node] += jobs * price
+    return fees
+
+
+def starting_capital_used(text: str, floored: bool = True) -> Fraction:
+    """Round 1's capital used as a fast run's round line gives it, worked from
+    the file alone: each node's fees (its app's jobs at its price) and stake
+    (its own bond and its holders'), each share floored to millionths; or,
+    not floored, exactly."""
+    s = scenario.parse(text)
+    fees = cast_fees(s)
     stake = {o.name: o.self_stake_lpt for o in s.orchestrators}
     for d in s.delegators:
         stake[d.start_on] += d.lpt
     f, t = sum(fees.values()), sum(stake.values())
+    if not floored:
+        return sum((min(Fraction(fees[n], f), Fraction(stake[n], t)) for n in fees), Fraction(0))
     return Fraction(sum(min(fees[n] * 10**6 // f, stake[n] * 10**6 // t) for n in fees), 10**6)
 
 
@@ -4709,9 +4718,12 @@ def check_casts(_: scenario.Scenario) -> None:
     2,000 on node-004, capped at its 950 delegated; 1,500 on node-002; 800 on
     node-001 and 400 on node-003: 3,650 LPT. The same arguments write the
     same bytes, and nothing of the snapshot's addresses or names is written.
-    cast-capital-used writes the same bytes for the same arguments, and the
-    starting capital used a fast run's round 1 gives is the file's own, and
-    within 0.001 of the one asked (whole cents a job). simulator/sweep takes
+    Each node's fees: 18.8, 0, 56.4 and 18.8 USDC. The share of delegated
+    stake that moves, at 0.5 and at 0.25, worked below. cast-capital-used
+    writes the same bytes for the same arguments; the starting capital used
+    a fast run's round 1 gives is the file's own, and within 0.001 of the
+    one asked (its floored millionths); 100 and 1,000 nodes at 0.01 are
+    written within 0.0001 of it. simulator/sweep takes
     both files as one axis, `scenario`, in one table."""
     import measures
     import sweep
@@ -4731,8 +4743,29 @@ def check_casts(_: scenario.Scenario) -> None:
             " starting capital used 0.500000 as written",
             "  the 3 largest wallets hold 3,650 LPT, 0.3650 of stake"]))
         expect("cast-network: the same arguments, the same bytes", wrote(*network)[1], text)
-        expect("cast-network: another active share, other bytes", wrote(*network[:4], "0.25", "--rounds", "1")[1] != text,
-               True)
+        quarter = scenario.parse(wrote(*network[:5], "0.25", "--rounds", "1")[1])
+
+        def moved(s: scenario.Scenario) -> dict[tuple[str, str], int]:
+            out: dict[tuple[str, str], int] = {}
+            for d in s.delegators:
+                out[d.start_on, d.strategy] = out.get((d.start_on, d.strategy), 0) + d.lpt
+            return out
+
+        # node-001's delegated 3,989 LPT: 3,189 pooled and wallet-03's 800.
+        # At 0.5: pooled floor(1,594.5 / 3) = 531 each that moves, 532 each
+        # that holds, the wallet 400 and 400; at 0.25: 265 and 798 each, 200
+        # and 600. node-002: 1,497 pooled and wallet-02's 1,500; node-003:
+        # 1,500 pooled and wallet-03's 400; node-004: wallet-01's 950 alone.
+        expect("cast-network: the active share of delegated stake follows its strategy, at 0.5 and at 0.25",
+               (moved(scenario.parse(text)), moved(quarter)),
+               ({("node-001", "follow_fees"): 1993, ("node-001", "hold"): 1996,
+                 ("node-002", "follow_fees"): 1497, ("node-002", "hold"): 1500,
+                 ("node-003", "follow_fees"): 950, ("node-003", "hold"): 950,
+                 ("node-004", "follow_fees"): 475, ("node-004", "hold"): 475},
+                {("node-001", "follow_fees"): 995, ("node-001", "hold"): 2994,
+                 ("node-002", "follow_fees"): 747, ("node-002", "hold"): 2250,
+                 ("node-003", "follow_fees"): 475, ("node-003", "hold"): 1425,
+                 ("node-004", "follow_fees"): 237, ("node-004", "hold"): 713}))
         known = json.loads(snapshot.read_text())
         leaked = sorted({v for o in known["orchestrators"] for v in (o["address"], o["ens_name_observed_unpinned"])
                          if v and v in text} | {d["delegator_address"] for d in known["delegations"]
@@ -4743,6 +4776,8 @@ def check_casts(_: scenario.Scenario) -> None:
                {o.name: (o.self_stake_lpt, sum(d.lpt for d in s.delegators if d.start_on == o.name))
                 for o in s.orchestrators},
                {"node-001": (11, 3989), "node-002": (3, 2997), "node-003": (100, 1900), "node-004": (50, 950)})
+        expect("cast-network: each node's fees a round", cast_fees(s),
+               {"node-001": 18_800_000, "node-002": 0, "node-003": 56_400_000, "node-004": 18_800_000})
         expect("cast-network: the wallets, by owner",
                {w: sum(d.lpt for d in s.delegators if d.owner == w) for w in ("wallet-01", "wallet-02", "wallet-03")},
                {"wallet-01": 950, "wallet-02": 1500, "wallet-03": 1200})
@@ -4754,7 +4789,12 @@ def check_casts(_: scenario.Scenario) -> None:
         expect("cast-capital-used: the same arguments, the same bytes", wrote(*balanced)[1], chosen)
         below = wrote("cast-capital-used", "--capital-used", "0.01", "--nodes", "12")[0]
         expect("cast-capital-used: a share below the layout's least", (below.returncode,
-               "below what this layout reaches" in below.stdout), (64, True))
+               "below what this layout of 12 nodes reaches" in below.stdout), (64, True))
+        for nodes in ("100", "1000"):
+            done, many = wrote("cast-capital-used", "--capital-used", "0.01", "--nodes", nodes)
+            expect(f"cast-capital-used: {nodes} nodes at 0.01, written within 0.0001", (done.returncode,
+                   abs(starting_capital_used(many, floored=False) - Fraction(1, 100)) <= Fraction(1, 10_000)
+                   if many else None), (0, True))
         runs = sweep.run_all([(text, [], None), (chosen, [], None)], Path(tmp) / "runs", said=lambda _: None)
         got = [measures.measured(m.folder, ["capital_used"])["capital_used"]["by_round"][0] if m.folder else m.refused
                for m in runs]

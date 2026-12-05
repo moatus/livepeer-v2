@@ -12,16 +12,24 @@ Capital used is the sum over nodes of min(fee share, stake share)
   times a weight from 1 to 9, the first 8 bytes, big-endian, of SHA-256 of
   `<seed>/node-<i>/stake`, mod 9, plus 1. Its own bond is a hundredth of
   that; the rest is its holders' (cast.py).
-- Fees. 100 USDC a round. Every node is paid lambda times its stake share,
-  and the node of least stake (of equal stakes the first) is also paid the
-  rest, 1 - lambda, so its fee share is above its stake share and every
-  other node's is below: capital used is lambda + (1 - lambda) x s, with s
-  that node's stake share, which gives lambda. A share below s cannot be
-  reached so and is a usage error, saying s.
-- Jobs. Each node's fees are whole jobs at whole cents (cast.py, work), so
-  the share as written differs from the one asked by the rounding. The
-  command prints both; a run's round 1 gives the share again from its
-  floored millionths.
+- Fees, in whole cents. The node of least stake (of equal stakes the
+  first) is paid more than its stake share, every other node less, so
+  capital used is s + g, with s that node's stake share and g the share of
+  the fees paid to the other nodes: g = asked - s. The least-stake node is
+  paid a whole number of USDC near (1 - g) x 100 USDC, at least 1 USDC, in
+  jobs at 100 faces (should that miss, the nearest whole cents that are
+  whole jobs, up to 200 tried); the others together the whole cents
+  nearest g of the total, so the total is about 100 USDC, more where
+  1 - g is under 0.01. Their cents are split in proportion to their stakes
+  (largest remainders), none above its stake share. A node's cents are
+  whole jobs at whole cents (1 to 100 faces a job, no more than 9 jobs
+  beyond the fewest); what its cents cannot be so is carried to the next
+  node, of less pay. A node paid nothing offers `idle`.
+- Accuracy. The share as written is within 0.0001 of the one asked, or the
+  command refuses it (64), saying the least share the layout reaches, s,
+  and the most, its share written when 1 is asked. The command prints the
+  share as written; a run's round 1 gives it again from its floored
+  millionths.
 
 The arguments a delegator study varies (cast.py): --active, the share of
 each holding that follows --strategy (follow_fees by default) reading
@@ -47,6 +55,8 @@ import scenario  # noqa: E402
 
 FEES = 100_000_000  # micro-USDC a round
 UNIT = 10_000  # LPT a weight of 1
+ACCURACY = Fraction(1, 10_000)  # of the asked share, as written
+TRIES = 200  # pays of the least-stake node tried
 
 
 def usage(why: str | None = None) -> int:
@@ -60,6 +70,60 @@ def weight(seed: int, name: str) -> int:
     return int.from_bytes(hashlib.sha256(f"{seed}/{name}/stake".encode()).digest()[:8], "big") % 9 + 1
 
 
+def layout(stakes: list[int], asked: Fraction, busy: int) -> tuple[list[int], Fraction]:
+    """Each node's cents a round, and the capital used they give: of the
+    least-stake node's pay, a whole number of USDC near its part of 100 USDC
+    and, if that misses by more than ACCURACY, the whole cents nearest it
+    that are whole jobs (up to TRIES), the first within ACCURACY, or else
+    the nearest."""
+    gain = asked - Fraction(stakes[busy], sum(stakes))
+    near = 100 * max(1, round((1 - gain) * (FEES // cast.FACE) / 100))
+    tries = [near] + [c for d in range(1, TRIES) for c in (near - d, near + d) if c > 0 and jobs(c)[0] == c]
+    best = None
+    for own in tries[:TRIES]:
+        cents = pay(stakes, gain, busy, own)
+        written = cast.capital_used([c * cast.FACE for c in cents], stakes)
+        if best is None or abs(written - asked) < abs(best[1] - asked):
+            best = (cents, written)
+        if abs(written - asked) <= ACCURACY:
+            break
+    return best
+
+
+def pay(stakes: list[int], gain: Fraction, busy: int, own: int) -> list[int]:
+    """Each node's cents a round: the least-stake node `busy` `own`, the
+    others together the whole cents nearest `gain` of the total, each whole
+    jobs at whole cents and none above its stake share."""
+    others = round(gain * own / (1 - gain))
+    total, rest = sum(stakes), sum(stakes) - stakes[busy]
+    room = {i: s * (others + own) // total for i, s in enumerate(stakes) if i != busy}
+    share = {i: Fraction(others * stakes[i], rest) for i in room}
+    want = {i: min(int(x), room[i]) for i, x in share.items()}
+    for i in sorted(room, key=lambda i: (-(share[i] - int(share[i])), i)):
+        if sum(want.values()) >= others:
+            break
+        if want[i] < room[i]:
+            want[i] += 1
+    paid, carry = [0] * len(stakes), 0
+    paid[busy] = own
+    for i in sorted(room, key=lambda i: (-want[i], i)):
+        paid[i] = jobs(min(want[i] + carry, room[i]))[0]
+        carry += want[i] - paid[i]
+    return paid
+
+
+def jobs(cents: int) -> tuple[int, int, int]:
+    """The most cents up to `cents` that are whole jobs at whole cents, 1 to
+    100 faces a job and no more than 9 jobs beyond the fewest: the cents,
+    the jobs and the faces a job (of equal, the fewest jobs)."""
+    for c in range(cents, -1, -1):
+        least = max(1, -(-c // cast.MOST_FACES))
+        for n in range(least, least + 10):
+            if c % n == 0 and c // n <= cast.MOST_FACES:
+                return c, n, c // n
+    return 0, 0, 0
+
+
 def text(n: int, asked: Fraction, h: cast.Holders) -> tuple[str, Fraction]:
     """The scenario, and its starting capital used as written."""
     width = max(2, len(str(n)))
@@ -68,18 +132,20 @@ def text(n: int, asked: Fraction, h: cast.Holders) -> tuple[str, Fraction]:
     total = sum(stakes)
     busy = stakes.index(min(stakes))
     least = Fraction(stakes[busy], total)
+    most = layout(stakes, Fraction(1), busy)[1]
+    reach = f"this layout of {n} nodes reaches {float(least):.6f} to {float(most):.6f}"
     if asked < least:
-        raise cast.Usage(f"--capital-used {cast.decimal(asked)} is below what this layout reaches:"
-                         f" {float(least):.6f}, the smallest node's stake share")
-    lam = (asked - least) / (1 - least) if least < 1 else Fraction(1)
-    targets = [int(FEES * lam * Fraction(s, total)) + (int(FEES * (1 - lam)) if i == busy else 0)
-               for i, s in enumerate(stakes)]
-    paid = [cast.work(t) if t > 0 else None for t in targets]
-    fees = [w[0] * w[1] if w else 0 for w in paid]
+        raise cast.Usage(f"--capital-used {cast.decimal(asked)} is below what {reach}"
+                         f" ({float(least):.6f} the smallest node's stake share)")
+    cents, written = layout(stakes, asked, busy)
+    if abs(written - asked) > ACCURACY:
+        raise cast.Usage(f"--capital-used {cast.decimal(asked)} cannot be written within {cast.decimal(ACCURACY)}:"
+                         f" {reach}")
+    paid = [(jobs(c)[1], jobs(c)[2] * cast.FACE) if c else None for c in cents]
     lines = cast.head(f"capital-used-{cast.decimal(asked)}-active-{cast.decimal(h.active)}", [
         f"Written by simulator/cast-capital-used: {n} nodes at a starting capital used of {cast.decimal(asked)}",
-        f"(as written, {float(cast.capital_used(fees, stakes)):.6f}); {h.said()}.",
-        f"{names[busy]}, of least stake, is paid its stake share and the rest of the fees;",
+        f"(as written, {float(written):.6f}); {h.said()}.",
+        f"{names[busy]}, of least stake, is paid more than its stake share;",
         "every other node is paid less than its stake share."], h)
     lines += cast.capabilities([f"work-{name}" for name, w in zip(names, paid) if w])
     tails, held = [], []
@@ -93,7 +159,7 @@ def text(n: int, asked: Fraction, h: cast.Holders) -> tuple[str, Fraction]:
         if w:
             lines += cast.app(f"app-{name}", f"work-{name}", w[0])
     lines += tails
-    return "\n".join(lines) + "\n", cast.capital_used(fees, stakes)
+    return "\n".join(lines) + "\n", written
 
 
 def main(argv: list[str]) -> int:
