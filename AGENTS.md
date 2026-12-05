@@ -152,6 +152,7 @@ change needs only the title and `Agent team`. The first plain line of
 | `programs/` | Helper programs that run beside the node |
 | `demo/` | The one-command demo |
 | `simulator/` | The simulator: a scenario file of named participants, run on a local testnet, and the record it leaves; `simulator/formats/` holds the frozen formats |
+| `studies/` | The study command: a question, a grid of simulations run in the fast way, and the scorecard that compares them; `studies/formats/` holds the frozen formats |
 | `deployments/` | One manifest per testnet version |
 | `nodefork/` | The ledger of every change carried against the upstream node. It arrives with the first such change |
 
