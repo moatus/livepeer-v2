@@ -7,7 +7,7 @@ seeds = [41]
 [[settings]]
 name = "small"
 scenario = "settings/small.toml"
-says = "Nodes with no, 100 and 900 LPT. The entrant's job costs 0.32 of its 0.50 USDC price (assumed). One buy after the drain"
+says = "Nodes with no, 100 and 900 LPT. The entrant's job costs 0.32 USDC against its 0.50 USDC price (assumed). One buy after the drain"
 
 [[variants]]
 name = "node-100"

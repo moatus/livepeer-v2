@@ -60,7 +60,7 @@ seeds = [41]
 [[settings]]
 name = "small"
 scenario = "settings/small.toml"
-says = "Nodes with no, 100 and 900 LPT. The entrant's job costs 0.32 of its 0.50 USDC price (assumed). One buy after the drain"
+says = "Nodes with no, 100 and 900 LPT. The entrant's job costs 0.32 USDC against its 0.50 USDC price (assumed). One buy after the drain"
 
 [[variants]]
 name = "node-65"
@@ -84,8 +84,11 @@ values: a whole number, a string, or a list of them. Each value is set in
 the setting's scenario text by the scenario text's own rewrite, which
 changes that value and no other character; the scenario reader then reads
 the text. A path must already hold a value in the file, so the baseline's
-value is always written there. `seed` is never set: a cell's seed is one
-of `seeds`. The tool does not judge whether a change is one change: the
+value is always written there. Every path of a table is found in the text
+as it is before any of them is set, so a value that renames an entry
+(`"orchestrators.entrant.name" = "newcomer"`) moves no other path that
+names it. The seed is never set, in either spelling (`seed`, `["seed"]`):
+a cell's seed is one of `seeds`. The tool does not judge whether a change is one change: the
 name and `says` state it, and the scorecard lists every path, its
 baseline value and its new one. `candidate` names a candidate rule set; a
 variant that names one this checkout does not hold is refused when it is
@@ -97,8 +100,8 @@ No variant is named `baseline`.
 
 **The baseline** is each setting as written. **A cell** is a setting, the
 baseline or a variant, and a seed, which replaces the file's. Its text is
-the setting's file with the setting's values set, then the variant's, then
-the seed. The cells are in this order: setting by setting as the file
+the setting's file with the setting's values set, then the variant's
+(whose paths are found in that text), then the seed. The cells are in this order: setting by setting as the file
 lists them, in each the baseline then each variant, in each every seed as
 `seeds` lists them. A cell is named in text `<setting>/<variant>/<seed>`,
 the baseline's variant as `baseline`.
@@ -159,8 +162,9 @@ none of a rule's arithmetic. It is written only when every cell's run ends
   `key`, its `unit` (`count`, `micro_usdc`, `wei`, `millionths` or
   `word`), `how` it is had, `read` (a field of the record, or a sum of
   one) or `derived` (from several fields under an assumption), `from`,
-  what it is read from in words, and `assumes`, the assumption of a
-  derived figure, else null. The page prints `how` as a column.
+  what it is read from in words, `assumes`, the assumption of a derived
+  figure, else null, and `rows`, `"owner"` for a figure given by owner,
+  else null. The page prints `how` as a column.
 - A cell holds `setting`; `variant`, null for the baseline; `seed`;
   `candidate`, the rule set its run named, from its record (null for the
   rulebook's, as for every record without the field); `candidate_says`,
@@ -183,20 +187,28 @@ none of a rule's arithmetic. It is written only when every cell's run ends
   `missing` when the record cannot say, its note saying what would add it.
   A zero is a figure. A `count`, `micro_usdc` or `millionths` figure is a
   JSON whole number; a `wei` figure a decimal string, as the record writes
-  wei; a `word` figure a string.
-- `differences` is one per variant cell, in the cells' order: the
-  variant's figure less the baseline's, same setting and seed, for each key
-  that is a number in both, in the figure's own encoding (a `wei`
-  difference a decimal string, which may begin with `-`). Where either is
-  null, so is the difference, with the variant's reason if it is null,
-  else the baseline's. `no_stake.reward` is given for both and not
-  subtracted: `{"baseline": <word>, "variant": <word>}`. A key that only
-  one of the two cells holds has no difference.
+  wei; a `word` figure a string. These are the number figures; a `word`
+  is not. A figure given by owner is `{"rows": {"<owner>": <figure>}}`, one
+  row for each owner the cell's scenario names, or the null when it names
+  none.
+- `differences` is one per variant cell, in the cells' order, with every
+  key of `figures`: the variant's figure less the baseline's, same setting
+  and seed, in the figure's own encoding (a `wei` difference a decimal
+  string, which may begin with `-`). Where either is null, so is the
+  difference, with the variant's reason if it is null, else the
+  baseline's. `no_stake.reward` is given for both and not subtracted:
+  `{"baseline": <its figure>, "variant": <its figure>}`, each a word or a
+  null. A figure given by owner has a row for each owner of either cell: a
+  difference where both cells name that owner, else the null
+  `not_applicable` saying which cell does not; it is the null only when
+  neither cell names an owner.
 - `ranges` is one per setting and baseline or variant, in the cells'
   order, over its seeds: `figures` maps each number figure's key to
-  `{"lowest", "highest"}`, and `differences` does so for each number
-  difference (null for the baseline). A figure null at any seed has the
-  null as its range. A word has no range. There is no mean.
+  `{"lowest", "highest"}`, in the figure's own encoding (`wei` as decimal
+  strings, compared as whole numbers), and `differences` does so for each
+  number difference (null for the baseline). A figure given by owner has
+  its rows' ranges as rows. A figure, or a row, null or absent at any seed
+  has the null as its range. A word has no range. There is no mean.
 - `digest` is the SHA-256, in lower-case hex, of the UTF-8 bytes of the
   JSON text of `{"inputs": <inputs>, "cells": [{"setting", "variant",
   "seed", "figures"} of each cell, in order], "differences":
@@ -228,8 +240,47 @@ in every round line. With no such node, every `no_stake` figure is
 | `largest_stake_share_end_millionths`, `largest_stake_share_max_millionths` | millionths | The sweep's `largest_stake_share_end` and `largest_stake_share_max`, floored |
 | `kinds.apps.usdc_micro_usdc`, `kinds.apps.lpt_wei`, and the same for `kinds.operators` and `kinds.delegators` | micro_usdc, wei | `report.py`'s accounts: settled, kept less cost, fee parts, minted parts. A validator's pay is in the LPT of the holders it is paid to, and is no key of its own |
 | `kinds.unallocated_wei` | wei | `report.py`'s accounts: minted LPT no kind holds |
-| `owners.<owner>.usdc_micro_usdc`, `owners.<owner>.lpt_wei` | micro_usdc, wei | `report.py`'s owners, by `owner`: net USDC and LPT. A file that names no owner has the one key `owners`, `not_applicable` |
+| `owners.usdc_micro_usdc`, `owners.lpt_wei` | micro_usdc, wei | Given by owner: `report.py`'s owners, by `owner`, each one's net USDC and LPT. A scenario that names no owner has the null, `not_applicable` |
 | `self_pay.break_even_micro_usdc_per_lpt`, `self_pay.k_millionths` | micro_usdc, millionths | Nothing yet: `missing`. A self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds |
+
+**Owners, worked.** The layout only; the amounts are made up. A setting
+`small` whose file names no owner, and a setting `owned` whose app and
+holder are both `owner = "ann"`, with a variant `holder-to-bo` that sets
+`delegators.holder.owner = "bo"`, at seed 41:
+
+```json
+"cells": [
+  {"setting": "small", "variant": null, "seed": 41, "figures": {
+    "owners.usdc_micro_usdc": {"value": null, "why": "not_applicable", "note": "the scenario names no owner"},
+    "owners.lpt_wei": {"value": null, "why": "not_applicable", "note": "the scenario names no owner"}}},
+  {"setting": "owned", "variant": null, "seed": 41, "figures": {
+    "owners.usdc_micro_usdc": {"rows": {"ann": -50000000}},
+    "owners.lpt_wei": {"rows": {"ann": "10000000000000000000"}}}},
+  {"setting": "owned", "variant": "holder-to-bo", "seed": 41, "figures": {
+    "owners.usdc_micro_usdc": {"rows": {"ann": -50000000, "bo": 0}},
+    "owners.lpt_wei": {"rows": {"ann": "4000000000000000000", "bo": "6000000000000000000"}}}}
+],
+"differences": [
+  {"setting": "owned", "variant": "holder-to-bo", "seed": 41, "figures": {
+    "owners.usdc_micro_usdc": {"rows": {"ann": 0,
+      "bo": {"value": null, "why": "not_applicable", "note": "bo is no owner in the baseline"}}},
+    "owners.lpt_wei": {"rows": {"ann": "-6000000000000000000",
+      "bo": {"value": null, "why": "not_applicable", "note": "bo is no owner in the baseline"}}},
+    "no_stake.reward": {"baseline": "none_earned",
+      "variant": {"value": null, "why": "not_applicable", "note": "every node has stake"}}}}
+],
+"ranges": [
+  {"setting": "owned", "variant": "holder-to-bo", "seeds": [41], "figures": {
+    "owners.lpt_wei": {"rows": {"ann": {"lowest": "4000000000000000000", "highest": "4000000000000000000"},
+                                "bo": {"lowest": "6000000000000000000", "highest": "6000000000000000000"}}}},
+   "differences": {
+    "owners.lpt_wei": {"rows": {"ann": {"lowest": "-6000000000000000000", "highest": "-6000000000000000000"},
+      "bo": {"value": null, "why": "not_applicable", "note": "bo is no owner in the baseline"}}}}}
+]
+```
+
+(The cells and ranges are cut to the keys shown; `no_stake.reward` shows a
+pair whose variant has no node with no stake.)
 
 USDC and LPT are never added together. A margin, kept less cost, is a
 subtraction the page shows; the file holds no figure for it.
@@ -274,8 +325,9 @@ and no other (else `NOTE_UNREADABLE`):
 
 `text` and `assumes` are not empty. A review is of the newest finding
 about its digest when it is written, and names it: a review whose
-`finding` is no finding about the same digest written before it is
-`NO_FINDING`. It counts while that finding is still the newest.
+`finding` is not the newest finding about the same digest numbered below
+it is `NO_FINDING`; a finding numbered above it, or one about another
+digest, changes nothing. It counts while that finding is still the newest.
 
 ## Standing
 
@@ -318,12 +370,12 @@ anything; the rest are given by a run or a check.
 
 | Code | When |
 |---|---|
-| `STUDY_UNREADABLE` | `study.toml` is not TOML, misses a key, holds a key it may not, or a value of the wrong kind; a name or a seed is given twice; a setting's scenario is outside the study's `settings/` folder or is not there |
+| `STUDY_UNREADABLE` | `study.toml` is not TOML, misses a key, holds a key it may not, or a value of the wrong kind; a name or a seed is given twice; the seed is set; a setting's scenario, followed through every link, is outside the study or its `settings/` folder, or is not there |
 | `TOO_FEW_RUNS` | The cells are fewer than two different runs |
-| `SETTING_REFUSED` | A cell cannot be run: a `set` path holds no value in the file, the scenario reader refuses its text, or it names a candidate this checkout does not hold. It names the cell and the reader's code |
+| `SETTING_REFUSED` | A cell cannot be run: a `set` path holds no value in the file, the scenario reader refuses its text, or it names a candidate this checkout does not hold. It is printed `SETTING_REFUSED: <cell>: <why>: <detail>`, the cell the first one refused and `<why>` `NOT_SET` for a value the file does not hold, else the scenario reader's code (`SCENARIO_UNREADABLE` for a file that is not TOML), or `NO_CANDIDATE` |
 | `CLOCK_DIFFERS` | A variant's run starts on another chain round than its baseline's; it names the fix |
 | `NOT_RECONCILED` | A cell's run ended other than `RECONCILED`; no scorecard is written |
 | `SCORECARD_DIFFERS` | The scorecard's digest is not its figures' |
 | `NOTE_UNREADABLE` | A note is not TOML, misses a key, holds a key its kind may not, a value of the wrong kind, or a file name that is not its own |
 | `NOTE_EXISTS` | A note file to be written exists |
-| `NO_FINDING` | A review has no finding to review |
+| `NO_FINDING` | A review does not name the newest finding about its digest written before it, or there is none |
