@@ -36,7 +36,8 @@ def credited_of(r: dict, chain_round: int, bought: dict) -> dict | None:
     """A buy's `credited`, from Claims' BoughtCredited event in its receipt:
     the treasury's, validators' and nodes' wei; None when the buy handed
     Claims nothing. The event must be of the buy's chain round and hand over
-    exactly what was bought and not burned."""
+    exactly what was bought and not burned, and its three amounts must sum
+    to that (R-28 rule 1)."""
     rest = int(bought["lpt_out_wei"]) - int(bought["burned_wei"])
     if not rest:
         return None
@@ -50,6 +51,9 @@ def credited_of(r: dict, chain_round: int, bought: dict) -> dict | None:
     if (len(found), credited_round, amount) != (1, chain_round, rest):
         raise c.Failed(f"the buy in chain round {chain_round}: {len(found)} BoughtCredited event(s), of chain round"
                        f" {credited_round}, handing over {amount} wei; it bought {rest} wei it did not burn")
+    if treasury + validators + nodes != rest:
+        raise c.Failed(f"the buy in chain round {chain_round}: BoughtCredited hands over {rest} wei, but its treasury's"
+                       f" {treasury}, validators' {validators} and nodes' {nodes} wei sum to {treasury + validators + nodes}")
     return {"treasury_wei": str(treasury), "validators_wei": str(validators), "nodes_wei": str(nodes)}
 
 

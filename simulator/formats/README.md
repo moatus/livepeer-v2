@@ -279,8 +279,9 @@ the key has none; the reader refuses `credited` on a poke, on a refused
 buy, in another place or shape, or not summing to what was not burned.
 A live run reads the split from the Parameters and `credited` from the
 `BoughtCredited` event of Claims in the buy's transaction, which must be of
-the buy's chain round and hand over what was bought and not burned (else
-the run stops `INCOMPLETE`); a fast run takes both from the calculator.
+the buy's chain round and hand over what was bought and not burned, its
+three amounts summing to that (else the run stops `INCOMPLETE`); a fast run
+takes both from the calculator.
 Either way each buy that credits something is also a `buy` step of the
 calculator's ledger in its chain round, so a claim of that round pays its
 share of N(R) and a holder's withdrawal of its parts holds it, as on the

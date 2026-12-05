@@ -3707,11 +3707,13 @@ def check_after_drain(_: scenario.Scenario) -> None:
                 run["outcome"]["code"]), (["seed", "poke", "buy"], 4_100_000, 4_100_000, record.RECONCILED))
 
 
-CUTS = "\n[deployment]\nbuyback_burn_ppm = 600000\nbuyback_treasury_ppm = 250000\nbuyback_validator_ppm = 250000\n"
+CUTS = "\n[deployment]\nbuyback_burn_ppm = 600000\nbuyback_treasury_ppm = 150000\nbuyback_validator_ppm = 350000\n"
 
 
 def check_cuts_after_drain(_: scenario.Scenario) -> None:
-    """live-buyback's file with a burn of 600,000 and cuts of 250,000 each,
+    """live-buyback's file with a burn of 600,000, the treasury's cut 150,000
+    and the validators' 350,000 (unequal, so no two destinations can stand
+    in for each other),
     the fast way: it reconciles; run.json's split is the file's; the buy
     credits what it did not burn as the calculator's ledger `buy` step
     splits it; reconciliation refuses a credit moved between destinations,
@@ -3719,7 +3721,7 @@ def check_cuts_after_drain(_: scenario.Scenario) -> None:
     LPT went in both runs; the page says it and checks against its record.
     A burn of 0 is a buy that took effect, not a refusal."""
     text = (FORMATS / "live-buyback" / "scenario.toml").read_text() + CUTS
-    changed = (("buyback_burn_ppm", 600000), ("buyback_treasury_ppm", 250000), ("buyback_validator_ppm", 250000))
+    changed = (("buyback_burn_ppm", 600000), ("buyback_treasury_ppm", 150000), ("buyback_validator_ppm", 350000))
     with tempfile.TemporaryDirectory() as tmp:
         folder = market_folder(text, Path(tmp))
         s, run, acts, rounds = record.read(folder)
@@ -3727,11 +3729,12 @@ def check_cuts_after_drain(_: scenario.Scenario) -> None:
         lpt = int(buy["bought"]["lpt_out_wei"])
         expect("a lowered burn after the drain reconciles, with the file's split, burning 60% of what it bought",
                (run["outcome"]["code"], run["buyback"]["split_millionths"], buy["bought"]["burned_wei"]),
-               (record.RECONCILED, {"burn": 600000, "treasury": 250000, "validator": 250000}, str(lpt * 6 // 10)))
+               (record.RECONCILED, {"burn": 600000, "treasury": 150000, "validator": 350000}, str(lpt * 6 // 10)))
         expect("its credit is the calculator's ledger buy step", buy["credited"], figures.credited(lpt, changed))
         rest = lpt - lpt * 6 // 10
-        expect("of the rest, a quarter each to the treasury and the validators, floored, and the remainder to the nodes",
-               [int(buy["credited"][k]) for k in record.CREDITED], [rest // 4, rest // 4, rest - 2 * (rest // 4)])
+        cuts = [rest * 150000 // 10**6, rest * 350000 // 10**6]
+        expect("of the rest, 15% to the treasury and 35% to the validators, each floored, and the remainder to the nodes",
+               [int(buy["credited"][k]) for k in record.CREDITED], cuts + [rest - sum(cuts)])
         for what, change in (("a credit moved from the treasury to the nodes", lambda c: c.update(
                                  treasury_wei=str(int(c["treasury_wei"]) - 1), nodes_wei=str(int(c["nodes_wei"]) + 1))),
                              ("a credit left out", lambda c: c.clear())):
@@ -3748,11 +3751,13 @@ def check_cuts_after_drain(_: scenario.Scenario) -> None:
         out = subprocess.run([str(HERE / "compare"), str(folder), str(FORMATS / "live-buyback")], capture_output=True, text=True)
         table = out.stdout[out.stdout.index("Where the buys' LPT went"):].splitlines()
         rows = {line.split(" | ")[0].strip("| "): line.split(" | ")[1:] for line in table if line.startswith("| ") and "---" not in line}
-        expect("compare: where each run's buy put its LPT, and the difference",
-               {k: rows[k] for k in ("burned", "to the treasury", "to the nodes, N(R)")},
-               {"burned": [str(lpt * 6 // 10), str(lpt), f"{lpt - lpt * 6 // 10} |"],
-                "to the treasury": [buy["credited"]["treasury_wei"], "0", f"-{buy['credited']['treasury_wei']} |"],
-                "to the nodes, N(R)": [buy["credited"]["nodes_wei"], "0", f"-{buy['credited']['nodes_wei']} |"]})
+        base = next(x for x in record.read(FORMATS / "live-buyback")[1]["buyback"]["steps"] if x["bought"])["bought"]
+        a = {"bought": lpt, "burned": lpt * 6 // 10, "to the treasury": int(buy["credited"]["treasury_wei"]),
+             "to the validators, V(R)": int(buy["credited"]["validators_wei"]),
+             "to the nodes, N(R)": int(buy["credited"]["nodes_wei"])}
+        b = {"bought": int(base["lpt_out_wei"]), "burned": int(base["burned_wei"])}
+        expect("compare: every row, A this run and B live-buyback's record, and the difference",
+               {k: rows.get(k) for k in a}, {k: [str(v), str(b.get(k, 0)), f"{b.get(k, 0) - v} |"] for k, v in a.items()})
         page = report.write(folder, Path(tmp) / report.NAME).read_text()
         expect("the page checks against its record, and says where the rest went",
                (report.verify(folder, page), f"{report.lpt(buy['credited']['nodes_wei'])} LPT to the nodes' N(R)" in page),
@@ -3836,7 +3841,9 @@ def check_credited_read(_: scenario.Scenario) -> None:
     """A live buy's `credited`, from a stand-in receipt: the BoughtCredited
     event of Claims gives the three amounts; an event of another chain
     round, one handing over other than what was bought and not burned, or
-    none while something was not burned stops the run; a buy that burned all
+    none while something was not burned, or one whose treasury, validators'
+    and nodes' amounts do not sum to what it hands over, stops the run; a
+    buy that burned all
     it bought reads no event."""
     import live  # puts the demo's chain helpers on the path
     import burn
@@ -3844,8 +3851,8 @@ def check_credited_read(_: scenario.Scenario) -> None:
     claims, topic = "0x" + "ab" * 20, "0x" + "cd" * 32
     bought = {"lpt_out_wei": "1000", "burned_wei": "600"}
 
-    def receipt(round_: int, amount: int, address: str = claims) -> dict:
-        words = "".join(f"{v:064x}" for v in (amount, 100, 100, amount - 200))
+    def receipt(round_: int, amount: int, address: str = claims, nodes: int | None = None) -> dict:
+        words = "".join(f"{v:064x}" for v in (amount, 100, 100, amount - 200 if nodes is None else nodes))
         return {"logs": [{"address": address, "topics": [topic, f"0x{round_:064x}"], "data": "0x" + words}]}
     saved, saved_c = lc.topic, dict(lc.C)
     lc.topic = lambda signature: topic if signature == burn.CREDITED else "0x00"
@@ -3856,7 +3863,9 @@ def check_credited_read(_: scenario.Scenario) -> None:
         expect("a buy that burned all it bought reads no event",
                burn.credited_of({}, 13, {"lpt_out_wei": "1000", "burned_wei": "1000"}), None)
         for what, r in (("of another chain round", receipt(12, 400)), ("of another amount", receipt(13, 399)),
-                        ("from another contract", receipt(13, 400, "0x" + "ef" * 20))):
+                        ("from another contract", receipt(13, 400, "0x" + "ef" * 20)),
+                        ("whose destinations sum short of what it hands over", receipt(13, 400, nodes=199)),
+                        ("whose destinations sum past what it hands over", receipt(13, 400, nodes=201))):
             try:
                 burn.credited_of(r, 13, bought)
                 FAILURES.append(f"a BoughtCredited {what} was read")
