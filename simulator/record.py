@@ -1047,14 +1047,25 @@ def faults_hold(s: scenario.Scenario, run: dict, acts: list[dict]) -> str | None
 
 # --- the calculator's ledger, replaying the record's acts ----------------------------
 
-def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> tuple[list[dict], str | None]:
+def credited_buys(run: dict) -> list[dict]:
+    """run.json's buys that took effect and did not burn all they bought: the
+    ones that hand LPT to the treasury and to Claims (R-28)."""
+    return [x for x in (run.get("buyback") or {}).get("steps", []) if x["action"] == "buy" and x["refused"] is None
+            and x["bought"] and int(x["bought"]["lpt_out_wei"]) > int(x["bought"]["burned_wei"])]
+
+
+def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = ()
+                 ) -> tuple[list[dict], str | None]:
     """The record as the calculator's ledger steps: the nodes there from the
     start and the starting bonds the round before the file's first, one payer
     funded with every fee; then in each round, a node entering registers and
     is granted its own stake, the round's tickets are redeems, each act that
     succeeded is its step in the chain round of its file round (a later
     node's own bond among them, and the authority's announcements, R-25),
-    and each node's stake is observed. Or the reason it cannot be."""
+    each of `buys` (credited_buys) in its chain round is a `buy` of what it
+    spent and bought, so the claims and withdrawals after it pay what R-28
+    gives, and each node's stake is observed. A buy after the last line
+    comes last. Or the reason it cannot be."""
     at = rounds[0]["chain_round"] - 1
     steps: list[dict] = []
 
@@ -1110,19 +1121,33 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> 
                 if "earned_rounds" in a:
                     step["rounds"] = [str(x) for x in a["earned_rounds"]]
             add(**step)
+        for x in buys:
+            if x["chain_round"] == r:
+                add(round=r, action="buy", usdc_micro_usdc=x["bought"]["usdc_in_micro_usdc"], lpt_wei=x["bought"]["lpt_out_wei"])
         for o in s.orchestrators:
             add(round=r, action="observe_stake", node=o.name)
+    for x in buys:
+        if x["chain_round"] > rounds[-1]["chain_round"]:
+            add(round=x["chain_round"], action="buy", usdc_micro_usdc=x["bought"]["usdc_in_micro_usdc"],
+                lpt_wei=x["bought"]["lpt_out_wei"])
     return steps, None
+
+
+def ledger_inputs(steps: list[dict]) -> dict:
+    """The ledger's inputs beside its steps: the authority when they announce,
+    and a supply, which is not compared, when they buy."""
+    return {**({"authority": "G"} if any(x["action"] == "announce" for x in steps) else {}),
+            **({"lpt_supply_wei": "0"} if any(x["action"] == "buy" for x in steps) else {})}
 
 
 def ledger(s: scenario.Scenario, steps: list[dict], members: dict | None = None) -> dict:
     calculate, parameters, _ = figures.changed_calculator(tuple(sorted(s.deployment.items())))
     steps = [dict(x, step=str(i)) for i, x in enumerate(steps, 1)]
-    authority = {"authority": "G"} if any(x["action"] == "announce" for x in steps) else {}
-    return calculate("ledger", {"steps": steps, **authority, **({"members": members} if members else {})}, parameters, {})
+    return calculate("ledger", {"steps": steps, **ledger_inputs(steps), **({"members": members} if members else {})},
+                     parameters, {})
 
 
-def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict]
+def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = ()
                   ) -> tuple[list[dict], str | None, tuple[int, str] | None]:
     """The record's acts replayed through the calculator's ledger, checked
     against what the record read from the chain: each node's stake in every
@@ -1132,18 +1157,17 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict]
     which says nothing of the record's figures (an act the ledger has no
     step for or refuses); and the first difference, (file round, what
     differs), found before the ledger's first refusal: what comes after it
-    is not compared."""
-    steps, why = ledger_steps(s, acts, rounds)
+    is not compared. A buy of `buys` is a step of it (ledger_steps)."""
+    steps, why = ledger_steps(s, acts, rounds, buys)
     if why:
         return steps, why, None
     _, parameters, _ = figures.changed_calculator(tuple(sorted(s.deployment.items())))
     from reference import Ledger  # on the path once the calculator is loaded
-    authority = {"authority": "G"} if any(x["action"] == "announce" for x in steps) else {}
     by_chain = {line["chain_round"]: line for line in rounds}
     by_round = by_round_of(acts)
     withdrawals = iter([a for line in rounds for a in by_round.get(line["round"], [])
                         if a["act"] == "withdraw-parts" and a["outcome"] == "succeeded"])
-    replay = Ledger(authority, parameters)
+    replay = Ledger(ledger_inputs(steps), parameters)
     refused, differs = [], None
     try:
         for i, x in enumerate(steps, 1):
@@ -1260,7 +1284,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
     found = buyback_differs(s, run, rounds, acts)
     if found:
         return outcome(found[0], len(rounds), found[1])
-    _, _, differs = ledger_replay(s, acts, rounds)
+    _, _, differs = ledger_replay(s, acts, rounds, credited_buys(run))
     if differs:
         return outcome(CALCULATOR_DIFFERS, differs[0], differs[1])
     # The explorer lists nodes, payers, and each node's holders on its page.
@@ -1327,9 +1351,10 @@ def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict], acts: l
     """A run's buy against the file, the deployment and the calculator:
     the outcome code and what differs, or None. The file's [buyback] must have
     run with its seed, as a seed, a poke and a buy that was bought or refused
-    (else INCOMPLETE); the split recorded must be the deployment's, and each
+    (else INCOMPLETE); the split recorded must be the run's, each
     step's purchase or refusal, and what the network still held, the
-    calculator's for the record's tickets and the chain's times (else
+    calculator's for the record's tickets and the chain's times, and what
+    the buy credited the calculator's split of what it bought (else
     CALCULATOR_DIFFERS)."""
     b = run.get("buyback")
     if b is None:
@@ -1347,9 +1372,9 @@ def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict], acts: l
             return INCOMPLETE, f"run.json's buyback {x['action']} is recorded both refused and bought, or bought and not a buy"
     if b["steps"][-1]["refused"] is None and b["steps"][-1]["bought"] is None:
         return INCOMPLETE, "run.json's buyback holds a buy neither refused nor bought"
-    if b["split_millionths"] != figures.buyback_split():
-        return CALCULATOR_DIFFERS, (f"run.json's buyback split is {b['split_millionths']}, the deployment's"
-                                    f" {figures.buyback_split()}")
+    found = split_differs(s, b)
+    if found:
+        return CALCULATOR_DIFFERS, found
     calc = case_figures(s, buyback_steps(rounds, b, acts or (), run.get("first_chain_round") or 1))
     bought = {x["step"]: {k: str(x[k]) for k in BOUGHT} for x in calc["bought"]}
     refused = {x["step"]: refusal(x) for x in calc["refused"]}
@@ -1367,6 +1392,30 @@ def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict], acts: l
     if b["held_before_micro_usdc"] - spent != b["held_after_micro_usdc"]:
         return CALCULATOR_DIFFERS, (f"the network held {b['held_before_micro_usdc']} before the buy and"
                                     f" {b['held_after_micro_usdc']} after, but the buys spent {spent}")
+    found = credit_differs(s, b)
+    return (CALCULATOR_DIFFERS, found) if found else None
+
+
+def split_differs(s: scenario.Scenario, b: dict) -> str | None:
+    """run.json's split against the one in force for the run, the file's
+    [deployment] over the rulebook's: what differs, or None."""
+    want = figures.buyback_split(s.deployment)
+    if b["split_millionths"] != want:
+        return f"run.json's buyback split is {b['split_millionths']}, the run's {want}"
+    return None
+
+
+def credit_differs(s: scenario.Scenario, b: dict) -> str | None:
+    """Each buy's `credited` against the calculator's ledger `buy` step for
+    what it bought, under the run's split (figures.credited): what differs,
+    or None. A buy that burned all it bought credits nothing."""
+    changed = tuple(sorted(s.deployment.items()))
+    for x in b["steps"]:
+        if x["action"] == "buy" and x["refused"] is None and x["bought"]:
+            calc = figures.credited(int(x["bought"]["lpt_out_wei"]), changed)
+            if x.get("credited") != calc:
+                return (f"the buy in chain round {x['chain_round']} credited {x.get('credited')} of what it did not burn,"
+                        f" the calculator's {calc}")
     return None
 
 
@@ -1490,7 +1539,9 @@ def scheduled_differs(s: scenario.Scenario, run: dict, acts: list[dict], rounds:
     was refused (else INCOMPLETE). Each buy's purchase or refusal, each
     poke's refusal, each round line's market and what the network held at
     the end must be the calculator's case for the record's trades, tickets
-    and announcements at the chain's places (else CALCULATOR_DIFFERS)."""
+    and announcements at the chain's places, the split recorded the run's,
+    and what each buy credited the calculator's split of what it bought
+    (else CALCULATOR_DIFFERS)."""
     b = run["buyback"]
     steps = b["steps"]
     if [x["action"] for x in steps[:2]] != ["seed", "poke"] or any(x["round"] is not None for x in steps[:2]):
@@ -1508,9 +1559,9 @@ def scheduled_differs(s: scenario.Scenario, run: dict, acts: list[dict], rounds:
             return INCOMPLETE, f"the buy in chain round {x['chain_round']} is {'' if poked else 'not '}followed by a poke"
     if len(steps) != 2 + len(buys) + sum(1 for _, x in buys if x["refused"] is not None):
         return INCOMPLETE, "run.json's buyback holds steps other than the seed, the poke, the buys and their pokes"
-    if b["split_millionths"] != figures.buyback_split():
-        return CALCULATOR_DIFFERS, (f"run.json's buyback split is {b['split_millionths']}, the deployment's"
-                                    f" {figures.buyback_split()}")
+    found = split_differs(s, b)
+    if found:
+        return CALCULATOR_DIFFERS, found
     case = market_steps(s, run, acts, rounds)
     try:
         calc = case_figures(s, case)
@@ -1533,4 +1584,5 @@ def scheduled_differs(s: scenario.Scenario, run: dict, acts: list[dict], rounds:
     if b["held_after_micro_usdc"] != calc["held_micro_usdc"]:
         return CALCULATOR_DIFFERS, (f"the network's USDC held at the end is {b['held_after_micro_usdc']} on the chain,"
                                     f" the calculator's {calc['held_micro_usdc']}")
-    return None
+    found = credit_differs(s, b)
+    return (CALCULATOR_DIFFERS, found) if found else None

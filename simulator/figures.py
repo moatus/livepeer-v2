@@ -22,15 +22,24 @@ class CalculatorMissing(Exception):
     pass
 
 
+def parameters_of(values: dict):
+    """The calculator's parameters for these values, under the rulebook's
+    profile, whose R-28 pays out what a buy does not burn (a buy's cuts
+    other than the whole burned are taken, as the profile's examples are)."""
+    from dataclasses import replace
+    from reference import Parameters
+    return replace(Parameters.from_strings(values), bought_rewards=True)
+
+
 @cache
 def calculator():
     try:
         sys.path.insert(0, str(ROOT / "calculator"))
-        from reference import Parameters, calculate
+        from reference import calculate
         values = json.loads((ROOT / "vectors" / f"{RULEBOOK}.json").read_text())["parameters"]
     except (ImportError, OSError) as error:
         raise CalculatorMissing(f"the calculator or its examples are missing: {error}") from None
-    return calculate, Parameters.from_strings(values), values
+    return calculate, parameters_of(values), values
 
 
 @cache
@@ -39,9 +48,8 @@ def changed_calculator(changed: tuple[tuple[str, int], ...]):
     calculate, parameters, values = calculator()
     if not changed:
         return calculate, parameters, values
-    from reference import Parameters
     values = {**values, **{k: str(v) for k, v in changed}}
-    return calculate, Parameters.from_strings(values), values
+    return calculate, parameters_of(values), values
 
 
 def round_figures(chain_round: int, fees: dict[str, int], stake_wei: dict[str, int],
@@ -90,11 +98,33 @@ def buyback(steps: list[dict], changed: dict[str, int] | None = None, authority:
             **({"pool_states": out["pool_states"]} if observe_pool else {})}
 
 
-def buyback_split() -> dict[str, int]:
-    """The deployment's shares of what a buy takes, in millionths: burned, to
-    the treasury, to the validators (R-16). A scenario does not change them."""
-    values = calculator()[2]
-    return {k: int(values[f"buyback_{k}_ppm"]) for k in ("burn", "treasury", "validator")}
+SPLIT = ("burn", "treasury", "validator")
+
+
+def buyback_split(changed: dict[str, int] | None = None) -> dict[str, int]:
+    """The split in force for a run, in millionths: of what a buy takes, the
+    share burned; of the rest, the treasury's and the validators' (R-25
+    group 8, R-28), the rulebook's with a scenario's [deployment] `changed`."""
+    values = changed_calculator(tuple(sorted((changed or {}).items())))[2]
+    return {k: int(values[f"buyback_{k}_ppm"]) for k in SPLIT}
+
+
+@cache
+def credited(lpt_wei: int, changed: tuple[tuple[str, int], ...] = ()) -> dict[str, str] | None:
+    """Where a buy of `lpt_wei` LPT puts what it does not burn, under the
+    rulebook's parameters with `changed` (R-28 rule 1), from the calculator's
+    ledger `buy` step: the treasury's amount is its balance after the step,
+    the validators' V(R) and the nodes' N(R) are what the step adds to the
+    round's bought LPT. None when the buy burns all it takes."""
+    _, parameters, _ = changed_calculator(changed)
+    from reference import Ledger
+    ledger = Ledger({"lpt_supply_wei": str(lpt_wei)}, parameters)
+    ledger.apply({"step": "1", "round": "1", "action": "buy", "usdc_micro_usdc": "0", "lpt_wei": str(lpt_wei)})
+    out = ledger.result()
+    bought = out["bought_wei"]["1"]
+    got = {"treasury_wei": str(out["lpt_wei"]["Treasury"]), "validators_wei": str(bought["validators_wei"]),
+           "nodes_wei": str(bought["nodes_wei"])}
+    return got if any(int(v) for v in got.values()) else None
 
 
 def paid_at(chain_round: int, fees: dict[str, int], stake_wei: dict[str, int], node: str, score: int,

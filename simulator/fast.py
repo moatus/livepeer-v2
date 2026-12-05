@@ -51,6 +51,10 @@ drain: the calculator's `buyback` case for every ticket the record settled,
 then the file's seed of the pool, a poke and, one TWAP interval later, the
 buy, all in the round after the last. What the case bought or refused, and
 what the network held before and after, is run.json's `buyback`.
+Either way, a buy that took effect and did not burn all it bought is also
+the ledger's `buy` step in its chain round, so the claims and withdrawals
+after it pay what R-28 gives, and its `credited` is the split of a ledger
+`buy` step of what it bought (figures.credited).
 A node's address is published once it has an offer in force (at setup, at
 its entry) and cleared once it has none, in the same step, and an app sees
 only the offers of a node whose address is published; neither is a ledger
@@ -122,7 +126,9 @@ class FastWorld:
                       for o in s.orchestrators}
         calculate, parameters, _ = figures.calculator()
         from reference import Ledger
-        self.ledger = Ledger({"authority": AUTHORITY} if s.deployment or s.announcements else {}, parameters)
+        # A buy is a ledger step (credit), which reads a supply: it is not compared, so it starts from none.
+        self.ledger = Ledger({**({"authority": AUTHORITY} if s.deployment or s.announcements else {}),
+                              **({"lpt_supply_wei": "0"} if s.buyback else {})}, parameters)
         self.steps = 0
         self.addressed: list[dict] = []   # address lines not yet given to the record
         self.counts_from = self.announce(calculate, parameters)
@@ -158,7 +164,7 @@ class FastWorld:
         if s.on_schedule:
             self.bb = {"pool_usdc_micro_usdc": s.buyback.pool_usdc_micro_usdc,
                        "pool_lpt_wei": str(s.buyback.pool_lpt * scenario.LPT_WEI),
-                       "split_millionths": figures.buyback_split(), "held_before_micro_usdc": 0,
+                       "split_millionths": figures.buyback_split(s.deployment), "held_before_micro_usdc": 0,
                        "steps": [self.where_step(a, None, setup, t) for a, t in (("seed", 0), ("poke", 1))],
                        "held_after_micro_usdc": 0}
             got = self.case()
@@ -557,6 +563,7 @@ class FastWorld:
         at = len(self.bb["steps"])
         self.receive(lines, got)
         self.fill(buy, at, got)
+        self.credit(buy)
         if buy["refused"] is not None:
             poke = self.where_step("poke", r, c, t)
             self.bb["steps"].append(poke)
@@ -597,6 +604,24 @@ class FastWorld:
         elif label in bought:
             step["bought"] = {k: int(bought[label][k]) if k.endswith("micro_usdc") else str(bought[label][k])
                               for k in record.BOUGHT}
+
+    def credit(self, buy: dict) -> None:
+        """A buy that took effect and did not burn all it bought: where the
+        rest went, `credited`, the calculator's ledger `buy` step under the
+        run's split (figures.credited); and the buy a step of the run's
+        ledger in its chain round, so the claims and withdrawals after it pay
+        what R-28 gives."""
+        got = buy["bought"]
+        if buy["refused"] is not None or not got:
+            return
+        credited = figures.credited(int(got["lpt_out_wei"]), tuple(sorted(self.s.deployment.items())))
+        if credited is None:
+            return
+        buy["credited"] = credited
+        refused = self.step(buy["chain_round"], "buy", usdc_micro_usdc=str(got["usdc_in_micro_usdc"]),
+                            lpt_wei=str(got["lpt_out_wei"]))
+        if refused:
+            raise FastWorldError(f"the calculator's ledger refused the buy of chain round {buy['chain_round']}: {refused}")
 
     def offer(self, act: StakeAct) -> dict:
         """An offer or its withdrawal, the simulator's own: no ledger step."""
@@ -662,7 +687,7 @@ class FastWorld:
         steps = [{"action": a, "chain_round": self.chain_round, "time": t, "refused": None, "bought": None}
                  for a, t in (("seed", 0), ("poke", 1), ("buy", 1 + twap))]
         out = {"pool_usdc_micro_usdc": b.pool_usdc_micro_usdc, "pool_lpt_wei": str(b.pool_lpt * scenario.LPT_WEI),
-               "split_millionths": figures.buyback_split(), "held_before_micro_usdc": 0, "steps": [],
+               "split_millionths": figures.buyback_split(self.s.deployment), "held_before_micro_usdc": 0, "steps": [],
                "held_after_micro_usdc": 0}
         case = lambda: record.case_figures(self.s, record.buyback_steps(rounds, out, self.announced, self.first))  # noqa: E731
         out["held_before_micro_usdc"] = case()["held_micro_usdc"]
@@ -678,6 +703,7 @@ class FastWorld:
             elif label in bought:
                 got = bought[label]
                 x["bought"] = {k: int(got[k]) if k.endswith("micro_usdc") else str(got[k]) for k in record.BOUGHT}
+                self.credit(x)
         out["held_after_micro_usdc"] = calc["held_micro_usdc"]
         return out
 

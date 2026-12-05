@@ -1783,8 +1783,7 @@ class LiveWorld:
         poked = c.send(deployer, c.C["Buyback"], "poke()", gas=burn.bb.GAS)
         steps.append(self.scheduled("poke", None, poked, burn.bb.refusal_of(poked)))
         self.market_read = None
-        return {"pool_usdc_micro_usdc": usdc, "pool_lpt_wei": str(lpt_wei),
-                "split_millionths": {k: int(c.PARAMS[f"buyback_{k}_ppm"]) for k in ("burn", "treasury", "validator")},
+        return {"pool_usdc_micro_usdc": usdc, "pool_lpt_wei": str(lpt_wei), "split_millionths": burn.split_at(c.current_round()),
                 "held_before_micro_usdc": burn.held(), "steps": steps, "held_after_micro_usdc": burn.held()}
 
     def trade(self, r: int, who: str, x: scenario.Trade) -> dict:
@@ -1835,6 +1834,9 @@ class LiveWorld:
         for x in settled:
             buy["tickets_before"][str(x["gross"])] = buy["tickets_before"].get(str(x["gross"]), 0) + 1
         buy["tickets_before"] = dict(sorted(buy["tickets_before"].items(), key=lambda kv: int(kv[0])))
+        credited = burn.credited_of(bought, buy["chain_round"], got) if got else None
+        if credited:
+            buy["credited"] = credited
         self.bb["steps"].append(buy)
         poke = None
         if refused:
@@ -1853,8 +1855,8 @@ class LiveWorld:
         self.market_read = {"usdc_micro_usdc": usdc, "lpt_wei": str(lpt), "spot_micro_usdc": record.spot(usdc, lpt),
                             "buy": {k: got[k] for k in record.MARKET_BUY} if got else None, "refused": refused,
                             "poke_refused": poke["refused"] if poke else None, "held_micro_usdc": held}
-        said = (f"bought {c.lpt(got['lpt_out_wei'])} LPT for {got['usdc_in_micro_usdc']:,} micro-USDC" if got
-                else f"buy refused {refused['code']}")
+        said = (f"bought {c.lpt(got['lpt_out_wei'])} LPT for {got['usdc_in_micro_usdc']:,} micro-USDC, burned"
+                f" {c.lpt(got['burned_wei'])}" if got else f"buy refused {refused['code']}")
         self.say(f"    market, chain round {here}: {len(lines)} trade(s); {said}; spot {usdc * 10**18 // lpt / 10**6:,.6f}"
                  f" USDC per LPT; {held:,} micro-USDC held")
         return lines

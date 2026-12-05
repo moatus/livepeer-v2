@@ -6,8 +6,11 @@ reserves, a stand-in price and depth; a poke records the pool's first
 observation; the chain's next block is set one TWAP interval later; and one
 buy spends what the network's share allows (R-16), the Buyback burning what
 it bought. What the chain showed is run.json's `buyback`: each step's chain
-round and time, each refusal, and the `Bought` event's figures. One buy only:
-what it leaves held stays held, and the record says how much.
+round and time, each refusal, and the `Bought` event's figures, with the
+split in force (the Parameters' group 8) and, when the buy did not burn all
+it bought, where the rest went: the `BoughtCredited` event of Claims in the
+same transaction (R-28). One buy only: what it leaves held stays held, and
+the record says how much.
 
 It reads and sends through the live world's chain helpers (demo/common.py);
 record.py checks its figures against the calculator's buyback case.
@@ -18,6 +21,36 @@ import common as c
 import buyback as bb  # demo/buyback.py
 
 import scenario
+
+SPLIT = ("burn", "treasury", "validator")
+CREDITED = "BoughtCredited(uint256,uint256,uint256,uint256,uint256)"  # indexed round; amount, treasury, validators, nodes
+BUYBACK_CUTS = 8  # R-25's group of the split
+
+
+def split_at(chain_round: int) -> dict[str, int]:
+    """The split the Parameters hold in force in a chain round (group 8)."""
+    return dict(zip(SPLIT, c.words(c.C["Parameters"], "valuesAt(uint256,uint256)", BUYBACK_CUTS, chain_round)[2:]))
+
+
+def credited_of(r: dict, chain_round: int, bought: dict) -> dict | None:
+    """A buy's `credited`, from Claims' BoughtCredited event in its receipt:
+    the treasury's, validators' and nodes' wei; None when the buy handed
+    Claims nothing. The event must be of the buy's chain round and hand over
+    exactly what was bought and not burned."""
+    rest = int(bought["lpt_out_wei"]) - int(bought["burned_wei"])
+    if not rest:
+        return None
+    found = [lg for lg in r["logs"] if lg["address"].lower() == c.C["Claims"].lower() and lg["topics"][0] == c.topic(CREDITED)]
+    if not found:
+        raise c.Failed(f"the buy in chain round {chain_round} did not burn {rest} wei of what it bought, and Claims"
+                       " emitted no BoughtCredited")
+    data = found[0]["data"][2:]
+    amount, treasury, validators, nodes = (int(data[i * 64:(i + 1) * 64], 16) for i in range(4))
+    credited_round = int(found[0]["topics"][1], 16)
+    if (len(found), credited_round, amount) != (1, chain_round, rest):
+        raise c.Failed(f"the buy in chain round {chain_round}: {len(found)} BoughtCredited event(s), of chain round"
+                       f" {credited_round}, handing over {amount} wei; it bought {rest} wei it did not burn")
+    return {"treasury_wei": str(treasury), "validators_wei": str(validators), "nodes_wei": str(nodes)}
 
 
 def held() -> int:
@@ -48,12 +81,16 @@ def buy(pool: scenario.Buyback, say=print) -> dict:
     if refused is None:
         got = {k: (int(v) if k.endswith("micro_usdc") else v) for k, v in bb.bought_of(r).items()}
     steps.append(step("buy", r, refused, got))
-    out = {"pool_usdc_micro_usdc": usdc, "pool_lpt_wei": str(lpt_wei),
-           "split_millionths": {k: int(c.PARAMS[f"buyback_{k}_ppm"]) for k in ("burn", "treasury", "validator")},
+    credited = credited_of(r, steps[-1]["chain_round"], got) if got else None
+    if credited:
+        steps[-1]["credited"] = credited
+    out = {"pool_usdc_micro_usdc": usdc, "pool_lpt_wei": str(lpt_wei), "split_millionths": split_at(steps[-1]["chain_round"]),
            "held_before_micro_usdc": before, "steps": steps, "held_after_micro_usdc": held()}
     if got:
+        said = (f"; of the rest {c.lpt(credited['treasury_wei'])} to the treasury, {c.lpt(credited['validators_wei'])} to"
+                f" the validators' V(R) and {c.lpt(credited['nodes_wei'])} to the nodes' N(R)" if credited else "")
         say(f"  buyback: {got['usdc_in_micro_usdc']:,} of the {before:,} micro-USDC the network held bought"
-            f" {c.lpt(got['lpt_out_wei'])} LPT, {c.lpt(got['burned_wei'])} burned, in chain round"
+            f" {c.lpt(got['lpt_out_wei'])} LPT, {c.lpt(got['burned_wei'])} burned{said}, in chain round"
             f" {steps[-1]['chain_round']}; {out['held_after_micro_usdc']:,} micro-USDC still held")
     else:
         say(f"  buyback: the buy was refused {refused['code']}; {out['held_after_micro_usdc']:,} micro-USDC still held")

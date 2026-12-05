@@ -277,9 +277,18 @@ number of wei as a string, summing to `lpt_out_wei` less `burned_wei`.
 A buy that burned all it took has no `credited`, as a record from before
 the key has none; the reader refuses `credited` on a poke, on a refused
 buy, in another place or shape, or not summing to what was not burned.
-So far this is the format alone: a file that sets the cuts is read, but
-the fast way refuses to run it, and no run yet records or checks
-`credited`.
+A live run reads the split from the Parameters and `credited` from the
+`BoughtCredited` event of Claims in the buy's transaction, which must be of
+the buy's chain round and hand over what was bought and not burned (else
+the run stops `INCOMPLETE`); a fast run takes both from the calculator.
+Either way each buy that credits something is also a `buy` step of the
+calculator's ledger in its chain round, so a claim of that round pays its
+share of N(R) and a holder's withdrawal of its parts holds it, as on the
+chain. Reconciliation holds `split_millionths` to the run's and each buy's
+`credited` to the calculator's ledger `buy` step for what it bought
+(`CALCULATOR_DIFFERS`), and replays the record's withdrawals with those
+buys. A round line's `validator_pay` and a claim's `minted_wei` stay
+emission's alone.
 
 **Traders.** `[[traders]]` names a trader (`count` as for any entry) with
 `strategy = "path"` (another is `UNKNOWN_NAME`) and that strategy's one

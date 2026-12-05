@@ -96,28 +96,32 @@ def lacks(rounds: list[dict], run: dict) -> list[str]:
     return out
 
 
-def holders_lpt(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> tuple[dict | None, str | None]:
+def holders_lpt(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = ()
+                ) -> tuple[dict | None, str | None]:
     """Each holder's LPT reward over the run, the calculator's: what its parts
     withdrawn in the run and those still to withdraw of the rounds claimed in
     it come to, as the ledger with every part withdrawn after the last round
     less the ledger with none. It is checked against the record first: the
     ledger refuses none of the record's acts, each node's stake is the
     record's in every round, and each withdrawal of parts is what the chain
-    paid (record.ledger_replay). Or None and the reason."""
-    steps, why, differs = record.ledger_replay(s, acts, rounds)
+    paid (record.ledger_replay). The buys that credited Claims, `buys`,
+    are steps of the ledger, so a part holds what R-28 adds. Or None and the
+    reason."""
+    steps, why, differs = record.ledger_replay(s, acts, rounds, buys)
     if why or differs:
         return None, why or differs[1]
     without = record.ledger(s, [x for x in steps if x["action"] != "withdraw_parts"])
     holders = [o.name for o in s.orchestrators] + [d.name for d in s.delegators]
     claimed = sorted({(a["node"], a["earned_round"]) for a in acts if a["act"] == "claim" and a["outcome"] == "succeeded"})
-    after = rounds[-1]["chain_round"] + 1
+    after = max(rounds[-1]["chain_round"] + 1, int(steps[-1]["round"]))  # a buy after the drain may be later
     end = [{"round": str(after), "action": "withdraw_parts", "holder": h, "node": n, "rounds": [str(e)]}
            for h in holders for n, e in claimed]
     every = record.ledger(s, steps + end)
     return {h: int(every["lpt_wei"].get(h, 0)) - int(without["lpt_wei"].get(h, 0)) for h in holders}, None
 
 
-def accounts(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> tuple[dict | None, str | None]:
+def accounts(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = ()
+             ) -> tuple[dict | None, str | None]:
     """What each participant paid and received over the run, USDC and LPT
     kept apart, every figure a rule defines the calculator's. An app: what it
     paid (its settlements, read), and of that what went to its own owner's
@@ -130,11 +134,11 @@ def accounts(s: scenario.Scenario, acts: list[dict], rounds: list[dict]) -> tupl
     withdrawn when the run ends: the ledger replaying the record with every
     claim, validator mint and withdrawal, less the ledger with none. Or None
     and the reason."""
-    got, why = holders_lpt(s, acts, rounds)
+    got, why = holders_lpt(s, acts, rounds, buys)
     if got is None:
         return None, why
-    steps, _ = record.ledger_steps(s, acts, rounds)
-    after = rounds[-1]["chain_round"] + 1
+    steps, _ = record.ledger_steps(s, acts, rounds, buys)
+    after = max(rounds[-1]["chain_round"] + 1, int(steps[-1]["round"]))  # a buy after the drain may be later
     holders = [o.name for o in s.orchestrators] + [d.name for d in s.delegators]
     nodes = [o.name for o in s.orchestrators]
     chain_rounds = [line["chain_round"] for line in rounds]
@@ -315,7 +319,8 @@ def figures_of(folder: Path) -> dict:
                                          for i, (r, d) in enumerate(zip(per, delays)) if i == 0 or d != delays[i - 1]]
     delegators(out, s, run, acts, rounds, claims, refused)
     if s is not None and refused is None and any(x.owner for x in (*s.orchestrators, *s.apps, *s.delegators)):
-        every, why = accounts(s, acts, rounds) if not out["mint_differs"] else (None, out["delegators_why"])
+        every, why = (accounts(s, acts, rounds, record.credited_buys(run)) if not out["mint_differs"]
+                      else (None, out["delegators_why"]))
         out["owners"] = {"owners": owners_of(s, every) if every else None, "why": why, "accounts": every}
     out["offers"] = offers_by_round(s, acts, rounds)
     out["apps"] = apps_of(s, acts, rounds)
@@ -498,6 +503,8 @@ def buyback(s, run: dict, acts: list[dict], rounds: list[dict], network: int) ->
     buys = [{"chain_round": x["chain_round"], "refused": (x["refused"] or {}).get("code"),
              **{k: (x["bought"] or {}).get(k) for k in record.BOUGHT}} for x in b["steps"] if x["action"] == "buy"]
     done = [x for x in buys if x["usdc_in_micro_usdc"] is not None]
+    # Where what was bought and not burned went (R-28): a buy at a burn below the whole.
+    credited = {k: str(sum(int((x.get("credited") or {}).get(k, 0)) for x in b["steps"])) for k in record.CREDITED}
     found = record.buyback_differs(s, run, rounds, acts)
     return {"ran": True, "network_micro_usdc": network, "held_before_micro_usdc": b["held_before_micro_usdc"],
             "pool_usdc_micro_usdc": b["pool_usdc_micro_usdc"], "pool_lpt_wei": b["pool_lpt_wei"],
@@ -506,6 +513,7 @@ def buyback(s, run: dict, acts: list[dict], rounds: list[dict], network: int) ->
             "usdc_in_micro_usdc": sum(x["usdc_in_micro_usdc"] for x in done),
             "lpt_out_wei": str(sum(int(x["lpt_out_wei"]) for x in done)),
             "burned_wei": str(sum(int(x["burned_wei"]) for x in done)),
+            **({"credited": credited} if any(int(v) for v in credited.values()) else {}),
             "held_after_micro_usdc": b["held_after_micro_usdc"],
             "check": None if found is None else {"code": found[0], "detail": found[1]}}
 
@@ -754,7 +762,7 @@ def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], cl
         out["delegators_why"] = ("a claim's mint differs from the calculator's eligible reward, so no holder's part can be"
                                  f" checked: {out['mint_differs'][0]}")
         return
-    got, why = holders_lpt(s, acts, rounds)
+    got, why = holders_lpt(s, acts, rounds, record.credited_buys(run))
     if got is None:
         out["delegators_why"] = why
         return
@@ -1693,7 +1701,7 @@ def market_section(f: dict) -> str:
     said += (f" The buys spent <b>{usdc(m['spent_micro_usdc'])} USDC</b> of the network's share of"
              f" {usdc(m['network_micro_usdc'])} USDC and burned <b>{lpt(m['burned_wei'])} LPT</b>, against"
              f" {lpt(m['minted_wei'])} LPT minted by claims; {usdc(m['held_after_micro_usdc'])} USDC was still held at"
-             " the end.")
+             " the end." + credited_said(b))
     out.append(f"<p>{said}</p>")
     refused = [r for r in rows if r["refused"]]
     if refused:
@@ -1741,6 +1749,17 @@ def market_section(f: dict) -> str:
     return "".join(out)
 
 
+def credited_said(b: dict) -> str:
+    """Where what the buys did not burn went (R-28), or nothing when they burned all they bought."""
+    c = b.get("credited")
+    if not c:
+        return ""
+    return (f" Of what was not burned, {lpt(c['treasury_wei'])} LPT went to the treasury, {lpt(c['validators_wei'])} LPT"
+            f" to the validators' V(R) and {lpt(c['nodes_wei'])} LPT to the nodes' N(R) of the round bought in, which"
+            " that round's share mint and claims pay out, in the run or after it; what the claims do not pay stays in"
+            " Claims, since the run makes no closing burn.")
+
+
 def buyback_section(b: dict, t: dict, f: dict) -> str:
     """The buy after the drain: what it bought and burned against what was minted, at what invented price.
     A fast run has no chain: its buy is the calculator's buyback case."""
@@ -1753,11 +1772,11 @@ def buyback_section(b: dict, t: dict, f: dict) -> str:
             f" The Broker held {usdc(b['held_before_micro_usdc'])} USDC of the network's for the buyback.")
     if b["held_before_micro_usdc"] != b["network_micro_usdc"]:
         out += " That is not the network's share of the record's fees."
-    if int(b["burned_wei"]):
+    if any(x["usdc_in_micro_usdc"] is not None for x in b["buys"]):  # the buy took effect: its receipt
         out += (f" {'In the calculator' if fast else 'On the chain'}, one buy spent {usdc(b['usdc_in_micro_usdc'])} USDC"
                 f" and bought {lpt(b['lpt_out_wei'])} LPT, of which <b>{lpt(b['burned_wei'])} LPT was burned</b> (burn"
-                f" share {pct(split['burn'])}, treasury {pct(split['treasury'])}, validators {pct(split['validator'])}),"
-                f" against <b>{lpt(t['minted_wei'])} LPT minted</b>.")
+                f" share {pct(split['burn'])}; of the rest, treasury {pct(split['treasury'])} and validators {pct(split['validator'])}),"
+                f" against <b>{lpt(t['minted_wei'])} LPT minted</b>.") + credited_said(b)
     else:
         codes = ", ".join(E(x["refused"] or "") for x in b["buys"])
         out += (f" In the calculator's buyback case the buy bought nothing: refused with {codes}." if fast else

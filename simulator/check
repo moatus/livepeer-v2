@@ -3707,6 +3707,167 @@ def check_after_drain(_: scenario.Scenario) -> None:
                 run["outcome"]["code"]), (["seed", "poke", "buy"], 4_100_000, 4_100_000, record.RECONCILED))
 
 
+CUTS = "\n[deployment]\nbuyback_burn_ppm = 600000\nbuyback_treasury_ppm = 250000\nbuyback_validator_ppm = 250000\n"
+
+
+def check_cuts_after_drain(_: scenario.Scenario) -> None:
+    """live-buyback's file with a burn of 600,000 and cuts of 250,000 each,
+    the fast way: it reconciles; run.json's split is the file's; the buy
+    credits what it did not burn as the calculator's ledger `buy` step
+    splits it; reconciliation refuses a credit moved between destinations,
+    a credit left out and the deployment's split; compare shows where the
+    LPT went in both runs; the page says it and checks against its record.
+    A burn of 0 is a buy that took effect, not a refusal."""
+    text = (FORMATS / "live-buyback" / "scenario.toml").read_text() + CUTS
+    changed = (("buyback_burn_ppm", 600000), ("buyback_treasury_ppm", 250000), ("buyback_validator_ppm", 250000))
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = market_folder(text, Path(tmp))
+        s, run, acts, rounds = record.read(folder)
+        buy = run["buyback"]["steps"][-1]
+        lpt = int(buy["bought"]["lpt_out_wei"])
+        expect("a lowered burn after the drain reconciles, with the file's split, burning 60% of what it bought",
+               (run["outcome"]["code"], run["buyback"]["split_millionths"], buy["bought"]["burned_wei"]),
+               (record.RECONCILED, {"burn": 600000, "treasury": 250000, "validator": 250000}, str(lpt * 6 // 10)))
+        expect("its credit is the calculator's ledger buy step", buy["credited"], figures.credited(lpt, changed))
+        rest = lpt - lpt * 6 // 10
+        expect("of the rest, a quarter each to the treasury and the validators, floored, and the remainder to the nodes",
+               [int(buy["credited"][k]) for k in record.CREDITED], [rest // 4, rest // 4, rest - 2 * (rest // 4)])
+        for what, change in (("a credit moved from the treasury to the nodes", lambda c: c.update(
+                                 treasury_wei=str(int(c["treasury_wei"]) - 1), nodes_wei=str(int(c["nodes_wei"]) + 1))),
+                             ("a credit left out", lambda c: c.clear())):
+            forged = copy.deepcopy(run)
+            step = forged["buyback"]["steps"][-1]
+            change(step["credited"])
+            if not step["credited"]:
+                del step["credited"]
+            expect(what, record.reconcile(s, forged, acts, rounds)["code"], record.CALCULATOR_DIFFERS)
+        forged = copy.deepcopy(run)
+        forged["buyback"]["split_millionths"] = figures.buyback_split()
+        expect("the deployment's split recorded for a run of the file's", record.reconcile(s, forged, acts, rounds)["code"],
+               record.CALCULATOR_DIFFERS)
+        out = subprocess.run([str(HERE / "compare"), str(folder), str(FORMATS / "live-buyback")], capture_output=True, text=True)
+        table = out.stdout[out.stdout.index("Where the buys' LPT went"):].splitlines()
+        rows = {line.split(" | ")[0].strip("| "): line.split(" | ")[1:] for line in table if line.startswith("| ") and "---" not in line}
+        expect("compare: where each run's buy put its LPT, and the difference",
+               {k: rows[k] for k in ("burned", "to the treasury", "to the nodes, N(R)")},
+               {"burned": [str(lpt * 6 // 10), str(lpt), f"{lpt - lpt * 6 // 10} |"],
+                "to the treasury": [buy["credited"]["treasury_wei"], "0", f"-{buy['credited']['treasury_wei']} |"],
+                "to the nodes, N(R)": [buy["credited"]["nodes_wei"], "0", f"-{buy['credited']['nodes_wei']} |"]})
+        page = report.write(folder, Path(tmp) / report.NAME).read_text()
+        expect("the page checks against its record, and says where the rest went",
+               (report.verify(folder, page), f"{report.lpt(buy['credited']['nodes_wei'])} LPT to the nodes' N(R)" in page),
+               ([], True))
+    with tempfile.TemporaryDirectory() as tmp:
+        none = (FORMATS / "live-buyback" / "scenario.toml").read_text() + "\n[deployment]\nbuyback_burn_ppm = 0\n"
+        folder = market_folder(none, Path(tmp))
+        _, run, _, _ = record.read(folder)
+        page = report.write(folder, Path(tmp) / report.NAME).read_text()
+        expect("a burn of 0: the buy took effect and burned nothing, and the page says it bought, not that it was refused",
+               (run["outcome"]["code"], run["buyback"]["steps"][-1]["bought"]["burned_wei"], "one buy spent" in page,
+                "bought nothing" in page), (record.RECONCILED, "0", True, False))
+
+
+SCHEDULED_CUTS = """name = "schedule-cuts"
+seed = 7
+rounds = 4
+
+[deployment]
+reward_delay_rounds = 1
+buyback_burn_ppm = 600000
+buyback_treasury_ppm = 250000
+buyback_validator_ppm = 250000
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+strategy = "claim_due"
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 20000000
+route = "lowest_price"
+demand = { caption = 2 }
+
+[[delegators]]
+name = "holder"
+lpt = 500
+strategy = "follow_fees"
+fee_rounds = 2
+start_on = "atlas"
+
+[buyback]
+pool_usdc_micro_usdc = 1000000000
+pool_lpt = 200
+buys = "on_schedule"
+"""
+
+
+def check_cuts_on_schedule(_: scenario.Scenario) -> None:
+    """Buys on schedule with a burn of 600,000, the fast way: every buy that
+    took effect credits what it did not burn, the node claims rounds that
+    hold a buy, the holder withdraws its parts of them, and the run
+    reconciles; the replay without the buys pays the holder less than it
+    received, so the bought LPT is in what it withdrew."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = market_folder(SCHEDULED_CUTS, Path(tmp))
+        s, run, acts, rounds = record.read(folder)
+        buys = [x for x in run["buyback"]["steps"] if x["action"] == "buy" and x["bought"]]
+        credited = {x["chain_round"] for x in buys if "credited" in x}
+        claimed = {a["earned_round"] for a in acts if a["act"] == "claim" and a["outcome"] == "succeeded"}
+        drawn = {e for a in acts if a["act"] == "withdraw-parts" and a["outcome"] == "succeeded" for e in a["earned_rounds"]}
+        expect("buys on schedule at a lowered burn reconcile, each credits, and a claimed round with a buy is withdrawn from",
+               (run["outcome"]["code"], credited == {x["chain_round"] for x in buys}, bool(claimed & drawn & credited)),
+               (record.RECONCILED, True, True))
+        _, why, differs = record.ledger_replay(s, acts, rounds)
+        expect("without the buys, the replay pays the holder less than the run did", (why, bool(differs)), (None, True))
+        forged = copy.deepcopy(run)
+        step = next(x for x in forged["buyback"]["steps"] if "credited" in x)
+        step["credited"]["validators_wei"], step["credited"]["nodes_wei"] = (
+            str(int(step["credited"]["validators_wei"]) + 1), str(int(step["credited"]["nodes_wei"]) - 1))
+        expect("a scheduled buy's credit moved between destinations", record.reconcile(s, forged, acts, rounds)["code"],
+               record.CALCULATOR_DIFFERS)
+
+
+def check_credited_read(_: scenario.Scenario) -> None:
+    """A live buy's `credited`, from a stand-in receipt: the BoughtCredited
+    event of Claims gives the three amounts; an event of another chain
+    round, one handing over other than what was bought and not burned, or
+    none while something was not burned stops the run; a buy that burned all
+    it bought reads no event."""
+    import live  # puts the demo's chain helpers on the path
+    import burn
+    lc = live.c
+    claims, topic = "0x" + "ab" * 20, "0x" + "cd" * 32
+    bought = {"lpt_out_wei": "1000", "burned_wei": "600"}
+
+    def receipt(round_: int, amount: int, address: str = claims) -> dict:
+        words = "".join(f"{v:064x}" for v in (amount, 100, 100, amount - 200))
+        return {"logs": [{"address": address, "topics": [topic, f"0x{round_:064x}"], "data": "0x" + words}]}
+    saved, saved_c = lc.topic, dict(lc.C)
+    lc.topic = lambda signature: topic if signature == burn.CREDITED else "0x00"
+    lc.C["Claims"] = claims
+    try:
+        expect("a buy's credit from its BoughtCredited", burn.credited_of(receipt(13, 400), 13, bought),
+               {"treasury_wei": "100", "validators_wei": "100", "nodes_wei": "200"})
+        expect("a buy that burned all it bought reads no event",
+               burn.credited_of({}, 13, {"lpt_out_wei": "1000", "burned_wei": "1000"}), None)
+        for what, r in (("of another chain round", receipt(12, 400)), ("of another amount", receipt(13, 399)),
+                        ("from another contract", receipt(13, 400, "0x" + "ef" * 20))):
+            try:
+                burn.credited_of(r, 13, bought)
+                FAILURES.append(f"a BoughtCredited {what} was read")
+            except lc.Failed:
+                pass
+    finally:
+        lc.topic = saved
+        lc.C.clear()
+        lc.C.update(saved_c)
+
+
 def check_held_at_buy(_: scenario.Scenario) -> None:
     """The live world's market step against a stand-in chain, in chain round
     7: one ticket settled at block 9, the buy at block 10 index 0 spending
@@ -4964,7 +5125,10 @@ def steps(s: scenario.Scenario) -> int:
                        ("a step's publications and clears have one deadline", check_address_deadline),
                        ("what a live round reads, at a hundred apps", check_reads_at_scale),
                        ("the report", check_report), ("the report's hard cases", check_report_cases),
-                       ("the buy after the drain", check_buyback), ("the report's headline", check_headline),
+                       ("the buy after the drain", check_buyback),
+                       ("a lowered burn after the drain", check_cuts_after_drain),
+                       ("a lowered burn on schedule, claimed and withdrawn", check_cuts_on_schedule),
+                       ("a live buy's credit, read from its receipt", check_credited_read), ("the report's headline", check_headline),
                        ("the market's worked number", check_worked), ("market-calendar.toml", check_market),
                        ("two-apps.toml buys once after the drain", check_after_drain),
                        ("the market on a chain", check_live_market),

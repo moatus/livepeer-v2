@@ -24,7 +24,10 @@ each run's acts by kind and outcome, in all and in the round with most.
 
 With buys on schedule it adds each round's market and reconciles the
 total spent between the runs against the network's receipts and what is
-held, printing any difference left as a reconciliation error. With
+held, printing any difference left as a reconciliation error. With a buy
+in both runs, after the drain or on schedule, it adds where what they
+bought went: burned, and of the rest the treasury's, the validators' and
+the nodes' (`credited`), each run's total and the difference. With
 [[faults]] in either file it adds each fault's live figures, printed with
 their difference and never failing: two faults are one pair only when
 they are one event (one service, node and rounds), and a fault one run
@@ -174,6 +177,28 @@ def burned(run: dict) -> int:
 
 def bought(run: dict) -> int:
     return sum(int(x["bought"]["lpt_out_wei"]) for x in (run.get("buyback") or {}).get("steps", []) if x["bought"])
+
+
+def credited(run: dict, key: str) -> int:
+    return sum(int((x.get("credited") or {}).get(key, 0)) for x in (run.get("buyback") or {}).get("steps", []))
+
+
+def credit_lines(run1: dict, run2: dict) -> list[str]:
+    """Where what the buys bought went, in both runs: burned, and the rest to
+    the treasury, the validators' V(R) and the nodes' N(R), in LPT wei."""
+    rows = [("bought", bought), ("burned", burned)] + [
+        (what, lambda run, k=key: credited(run, k)) for what, key in (
+            ("to the treasury", "treasury_wei"), ("to the validators, V(R)", "validators_wei"),
+            ("to the nodes, N(R)", "nodes_wei"))]
+    split = [run["buyback"]["split_millionths"] for run in (run1, run2)]
+    out = ["", "Where the buys' LPT went, wei (B − A); the split in millionths, A "
+           + ", ".join(f"{k} {v:,}" for k, v in split[0].items()) + "; B "
+           + ", ".join(f"{k} {v:,}" for k, v in split[1].items()) + ":", "",
+           "| LPT, wei | A | B | B − A |", "|---|---:|---:|---:|"]
+    for what, of in rows:
+        a, b = of(run1), of(run2)
+        out.append(f"| {what} | {a} | {b} | {b - a} |")
+    return out
 
 
 def receipts(rounds: list[dict]) -> int:
@@ -441,6 +466,8 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
         out += fault_lines(run1, run2)
     if s1.on_schedule and run1.get("buyback") and run2.get("buyback"):
         out += market_lines(s1, s2, run1, run2, rounds1, rounds2, acts1, acts2)
+    if run1.get("buyback") and run2.get("buyback"):
+        out += credit_lines(run1, run2)
     return out, same
 
 
