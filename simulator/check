@@ -932,7 +932,7 @@ def check_owners(_: scenario.Scenario) -> None:
     expect("owners.toml's owners", [(x.name, x.owner) for x in (*s.orchestrators, *s.apps, *s.delegators) if x.owner],
            [("mallory-node", "mallory"), ("mallory-app", "mallory"), ("mallory-holder", "mallory")])
     expect("owners.toml's strategies", ([o.strategy for o in s.orchestrators], s.orchestrators[0].flip_rounds,
-                                        {d.strategy for d in s.delegators}, s.delegators[-1].yield_rounds),
+                                        {d.strategy for d in s.delegators}, s.delegators[-1].option("yield_rounds")),
            (["flip_terms", "set_terms", "claim_after_clean_round"], 2, {"hold", "follow_yield"}, 2))
     expect("set_terms' options", (s.orchestrators[1].reward_cut_millionths, s.orchestrators[1].fee_kept_millionths),
            (200000, 500000))
@@ -1006,7 +1006,7 @@ def check_owners(_: scenario.Scenario) -> None:
             strategies.set_terms(held, world.View(2, {"atlas": node(cut_millionths=200000, fee_share_millionths=500000)}), None)),
            ([("set-fee-share", {"node": "atlas", "kept_millionths": 500000}), ("set-cut", {"node": "atlas", "cut_millionths": 200000})],
             []))
-    holder = scenario.Delegator("h", 200, "follow_yield", "a", yield_rounds=2)
+    holder = scenario.Delegator("h", 200, "follow_yield", "a", (("yield_rounds", 2),))
     lpt = scenario.LPT_WEI
 
     def moved(a: dict, b: dict) -> list:
@@ -1019,7 +1019,7 @@ def check_owners(_: scenario.Scenario) -> None:
            (moved(even, even), moved({**even, "scores_by_round_millionths": (0, 0)}, even),
             moved({**even, "cut_millionths": 10**6}, even), moved({**even, "scores_by_round_millionths": (10**6, 0)}, even)),
            ([], [("transfer", "b", 200)], [("transfer", "b", 200)], [("transfer", "b", 66)]))
-    plain = scenario.Delegator("h", 200, "follow_fees", "a", fee_rounds=2)
+    plain = scenario.Delegator("h", 200, "follow_fees", "a", (("fee_rounds", 2),))
     nodes = {"a": node(stake_wei=1000 * lpt, stake_due_wei=1000 * lpt, fees_by_round_micro_usdc=(500000, 250000),
                        scores_by_round_millionths=(10**6, 10**6)),
              "b": node(stake_wei=500 * lpt, stake_due_wei=500 * lpt, fees_by_round_micro_usdc=(750000, 1000000),
@@ -1393,7 +1393,8 @@ def check_describe(_: scenario.Scenario) -> None:
                "announcements", "faults", "offers", "may_offer", "demand", "demand_from", "trades", "values"}
     keys = {k for table in (scenario.TOP, scenario.CAPABILITY, scenario.ORCHESTRATOR, scenario.OFFER, scenario.APP,
                             scenario.STEP, scenario.BUYBACK, scenario.TRADER, scenario.TRADE, scenario.ANNOUNCEMENT,
-                            scenario.FAULT, scenario.DELEGATOR, scenario.ADJUSTABLE) for k in table} - holders
+                            scenario.FAULT, scenario.DELEGATOR, scenario.ADJUSTABLE,
+                            *(x.options for x in strategies.STRATEGIES.values())) for k in table} - holders
     expect("every key the reader takes has words in the form", sorted(keys - set(scenario_text.WORDS)), [])
 
     def said(d: dict, key: str) -> list[str]:
@@ -1435,7 +1436,9 @@ def check_scenario_text(_: scenario.Scenario) -> None:
     """The form's fields of each shipped file are every value it holds as
     written, and setting any one field changes that value and nothing else:
     the text differs only where that value is written, and reads as the file
-    with that one value changed."""
+    with that one value changed. A delegator's option its strategy takes and
+    the file does not write is a field at its default; set, it is one line
+    added to the entry, and nothing else changes."""
     def leaf_paths(value, path):
         if isinstance(value, dict):
             return [p for k, v in value.items() for p in leaf_paths(v, [*path, k])]
@@ -1459,14 +1462,42 @@ def check_scenario_text(_: scenario.Scenario) -> None:
                 return True
         return False
 
-    wrong = []
+    def written(doc, path) -> bool:
+        try:
+            scenario_text.concrete(doc, path)
+            return True
+        except scenario_text.Unplaced:
+            return False
+
+    wrong, offered = [], 0
     for path in sorted(HERE.glob("*.toml")):
         text = path.read_text()
         doc = tomllib.loads(text)
-        fields = [f for e in scenario_text.form(text, None) for f in e["fields"]]
+        every = [f for e in scenario_text.form(text, None) for f in e["fields"]]
+        fields = [f for f in every if written(doc, f["path"])]
         if sorted(json.dumps(scenario_text.concrete(doc, f["path"])) for f in fields) \
                 != sorted(map(json.dumps, leaf_paths(doc, []))):
             wrong.append(f"{path.name}: the fields are not every value it holds")
+        # An option a delegator's strategy takes and the file does not write: shown at its default, and set, one
+        # line added to the entry, every other line as it was.
+        for f in every:
+            if f in fields:
+                continue
+            offered += 1
+            item = scenario_text.walk(doc, f["path"][:-1])
+            option = strategies.STRATEGIES[item["strategy"]].options.get(f["path"][-1])
+            new = other(option.default) if option else None
+            if option is None or f["text"] != scenario_text.literal(option.default, plain=True):
+                wrong.append(f"{path.name} {f['path']}: offered, and not an option its strategy takes at its default")
+                continue
+            out = scenario_text.rewrite(text, [(f["path"], scenario_text.literal(new, plain=True))])
+            want = copy.deepcopy(doc)
+            scenario_text.walk(want, f["path"][:-1])[f["path"][-1]] = new
+            before, after = text.split("\n"), out.split("\n")
+            added = [i for i in range(len(after)) if after[:i] + after[i + 1:] == before]
+            if tomllib.loads(out) != want or len(added) != 1 \
+                    or after[added[0]].strip() != f"{f['path'][-1]} = {scenario_text.literal(new)}":
+                wrong.append(f"{path.name} {f['path']}: set, it changed {[x for x in after if x not in before]}")
         for f in fields:
             new = other(scenario_text.walk(doc, f["path"]))
             out = scenario_text.rewrite(text, [(f["path"], scenario_text.literal(new, plain=True))])
@@ -1477,6 +1508,7 @@ def check_scenario_text(_: scenario.Scenario) -> None:
                     or not swapped(*lines[0], scenario_text.walk(doc, f["path"]), scenario_text.literal(new)):
                 wrong.append(f"{path.name} {f['path']}: set, it changed {lines}")
     expect("each field of each shipped file changes that value alone", wrong, [])
+    expect("the shipped files offer options they do not write", offered > 0, True)
 
 
 def run_module() -> types.ModuleType:
@@ -2382,7 +2414,7 @@ def check_moving(_: scenario.Scenario) -> None:
     expect("moving-stake's changed parameters", s.deployment, {"reward_delay_rounds": 1, "unbonding_period_rounds": 2})
     expect("moving-stake's announcements", scenario.announcements(s.deployment), [("reward-delay", [1]), ("unbonding", [2])])
     expect("moving-stake's orchestrator strategies", [o.strategy for o in s.orchestrators], ["claim_due", "claim_due"])
-    expect("moving-stake's delegators", [(d.name, d.strategy, d.chance_millionths) for d in s.delegators][7:9],
+    expect("moving-stake's delegators", [(d.name, d.strategy, dict(d.options).get("chance_millionths", 0)) for d in s.delegators][7:9],
            [("follower-08", "follow_fees", 0), ("wanderer-01", "wander", 250000)])
     expect("more than ten delegators by count alone", len(s.delegators), 14)
     expect("an orchestrator with no strategy holds", scenario.read(FORMATS / "first-loop.toml").orchestrators[0].strategy, "hold")
@@ -2490,8 +2522,88 @@ def check_decisions(_: scenario.Scenario) -> None:
     view = world.View(doc["round"], nodes, {"bonds_wei": {n: int(b) for n, b in mine["bonds_wei"].items()},
                                             "parts_due": mine["parts_due"]})
     moved = {k: [a.args["amount_wei"] // scenario.LPT_WEI for a in strategies.delegate(
-        dataclasses.replace(follower, fee_rounds=k), view, lambda purpose: 0) if a.act == "transfer"] for k in (1, 2, 5)}
+        dataclasses.replace(follower, options=(("fee_rounds", k),)), view, lambda purpose: 0) if a.act == "transfer"] for k in (1, 2, 5)}
     expect("follow_fees over 1, 2 and 5 of 2 ended rounds moves", moved, {1: [68], 2: [86], 5: [86]})
+
+
+def check_delegator_choices(_: scenario.Scenario) -> None:
+    """A delegator's three choices as formats/README.md works them: a member
+    looks only in its own rounds, drawing nothing in the others; least gain
+    and placing on the worked numbers; a crowd that spreads never sends a
+    node more than its gap nor takes more than a node's excess, where
+    largest_gap can; and weekly-fifth.toml run the fast way: RECONCILED,
+    each follower acting in its own rounds, and one look sending to two
+    nodes at once."""
+    lpt = scenario.LPT_WEI
+
+    def holder(strategy: str, member: int = 1, **options) -> scenario.Delegator:
+        return scenario.Delegator("h", 100, strategy, "a", tuple(options.items()), member)
+
+    # Looking: member i of 7 acts in rounds i and i + 7, and draws nothing in another round.
+    nodes = {n: world.NodeView({}, stake_due_wei=100 * lpt) for n in ("a", "b")}
+    looked, drawn = {}, []
+    for member in range(1, 8):
+        h = holder("wander", member, chance_millionths=scenario.MILLION, look_every_rounds=7)
+        for r in range(1, 16):
+            if strategies.delegate(h, world.View(r, nodes, {"bonds_wei": {"a": 100 * lpt}}),
+                                   lambda purpose: drawn.append(purpose) or 0):
+                looked.setdefault(member, []).append(r)
+    expect("look_every_rounds = 7: the rounds each of 7 members acts in", looked,
+           {m: [m, m + 7] + ([15] if m == 1 else []) for m in range(1, 8)})
+    expect("a member draws only in the rounds it looks in: two draws a look", len(drawn),
+           sum(map(len, looked.values())) * 2)
+
+    # The worked numbers: stake due a 600, b 300, c 100; fees 30, 40, 30; a holder of 60 LPT on a.
+    worked = {n: world.NodeView({}, stake_due_wei=d * lpt, fees_by_round_micro_usdc=(f,))
+              for n, d, f in (("a", 600, 30), ("b", 300, 40), ("c", 100, 30))}
+    view = world.View(3, worked, {"bonds_wei": {"a": 60 * lpt}})
+
+    def moves(**options) -> list:
+        return [(x.args["to"], x.args["amount_wei"] // lpt)
+                for x in strategies.follow_fees(holder("follow_fees", fee_rounds=1, **options), view, None)]
+    expect("the worked numbers: largest_gap; spread; spread at least gain 500000, 2000000; largest_gap at 2000000,"
+           " and at 6000000, where c fails and nothing moves",
+           (moves(), moves(placing="spread"), moves(placing="spread", least_gain_millionths=500000),
+            moves(placing="spread", least_gain_millionths=2000000), moves(least_gain_millionths=2000000),
+            moves(least_gain_millionths=6000000)),
+           ([("c", 20)], [("b", 10), ("c", 20)], [("b", 10), ("c", 20)], [("c", 20)], [("c", 20)], []))
+
+    # A crowd that looks together: holders whose bonds are the whole stake due of a and b.
+    fees, due = {"a": 10, "b": 10, "c": 40, "e": 40}, {"a": 600 * lpt, "b": 500 * lpt, "c": 100 * lpt, "e": 50 * lpt}
+    crowd = {n: world.NodeView({}, stake_due_wei=due[n], fees_by_round_micro_usdc=(fees[n],)) for n in fees}
+    gap = {n: fees[n] * sum(due.values()) // sum(fees.values()) - due[n] for n in fees}  # a -475, b -375, c 400, e 450
+    bonds = [("a", 200), ("a", 300), ("a", 100), ("b", 250), ("b", 250)]
+
+    def flows(placing: str) -> dict:
+        net = dict.fromkeys(crowd, 0)
+        for n, b in bonds:
+            for x in strategies.follow_fees(holder("follow_fees", fee_rounds=1, placing=placing),
+                                            world.View(3, crowd, {"bonds_wei": {n: b * lpt}}), None):
+                net[x.args["from"]] -= x.args["amount_wei"]
+                net[x.args["to"]] += x.args["amount_wei"]
+        return net
+    spread, largest = flows("spread"), flows("largest_gap")
+    expect("spread: what enters a node is at most its gap, what leaves at most its excess, and each moves",
+           [(n, 0 < spread[n] <= gap[n] if gap[n] > 0 else gap[n] <= spread[n] < 0) for n in crowd],
+           [(n, True) for n in crowd])
+    expect("largest_gap: the same crowd sends e more than its gap", largest["e"] > gap["e"], True)
+
+    # weekly-fifth.toml, the fast way.
+    path = HERE / "weekly-fifth.toml"
+    s = scenario.read(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        acts, _, outcome = fast_run(s, path.read_text(), Path(tmp))
+    followers = [d.name for d in s.delegators if d.strategy != "hold"]
+    acted = {d: sorted({a["round"] for a in acts if a["who"] == d and a["act"] != "job"}) for d in followers}
+    expect("weekly-fifth.toml: RECONCILED, each follower acting in its own rounds",
+           (outcome["code"], acted), (record.RECONCILED, {d: [r for r in range(2, s.rounds + 1) if (r - 1) % 7 == i % 7]
+                                                          for i, d in enumerate(followers)}))
+    to = {}
+    for a in acts:
+        if a["act"] == "transfer":
+            to.setdefault((a["round"], a["who"]), set()).add(a["to"])
+    expect("weekly-fifth.toml: every look after the first sends to two nodes",
+           sorted(k for k, v in to.items() if len(v) == 2), [(r, followers[(r - 1) % 7]) for r in range(2, s.rounds + 1)])
 
 
 def check_claims(_: scenario.Scenario) -> None:
@@ -4592,7 +4704,7 @@ def steps(s: scenario.Scenario) -> int:
                        ("simulator/explorer starts the app", check_explorer),
                        ("what the console and the page say a figure is", check_said), ("the fast way", check_fast),
                        ("stake-follows-fees.toml, the fast way", check_fast_stake), ("moving-stake.toml reads", check_moving),
-                       ("the manifest's stand-ins a live run lists", check_manifest_stand_ins), ("a reward delay announced", check_delay_announced), ("decisions.json recomputes", check_decisions), ("claim-round.jsonl recomputes", check_claims),
+                       ("the manifest's stand-ins a live run lists", check_manifest_stand_ins), ("a reward delay announced", check_delay_announced), ("decisions.json recomputes", check_decisions), ("a delegator's looking, least gain and placing", check_delegator_choices), ("claim-round.jsonl recomputes", check_claims),
                        ("votes.jsonl recomputes", check_votes),
                        ("the fast way asks the validators case at most twice a round", check_validator_calls), ("what came of a mined act", check_mined),
                        ("each live round's work in its chain round", check_round_bounds),

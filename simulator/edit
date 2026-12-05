@@ -11,7 +11,11 @@ Each --set changes one value of the file, at <path>, a JSON list such as
 entry of a list is named by its name, capability or round where no other
 shares it, else by its position; every path is found in the file as it is
 before any change is made. Nothing else in the text changes: not another
-value, a comment, the layout or the line endings. With --from, the text is
+value, a comment, the layout or the line endings. A delegator's option
+that its strategy takes and the file does not write, which describe's form
+offers at its default, is set by adding one `key = value` to its entry
+(a line of its own, or before an inline table's closing brace), and only
+when the value is not the default. With --from, the text is
 <from>'s and the result is a new <file>, which must not exist yet: a copy.
 With --text, the whole new text is read from standard input.
 

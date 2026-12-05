@@ -22,7 +22,8 @@ raised it: {"code": "UNKNOWN_NAME", "name": <the entry at fault>, "detail": ...}
 one entry per participant or table, {"title": "app studio", "refused": ...,
 "fields": [{"path": ["apps", {"name": "studio"}, "route"], "label": "route",
 "words": "Route", "text": "lowest_price"}, ...]}, the first entry the file's own
-values. `label` is the value's keys as the file writes them, and `words`
+values. A delegator's entry also has a field, at its default, for each
+option its strategy takes that the file does not write. `label` is the value's keys as the file writes them, and `words`
 what it is in words with its unit, as "Caption price, micro-USDC per job". A path
 names an entry of a list by its name, capability or round where no other
 shares it, else by its position. An entry the

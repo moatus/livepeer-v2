@@ -15,6 +15,7 @@ import re
 import tomllib
 
 import scenario
+import strategies
 
 SENTENCE = re.compile(r"^(.*?[.?])(?= |$)")
 # An entry of these lists of tables is a participant, named by its `name`.
@@ -64,9 +65,11 @@ def form(text: str, refused: dict | None) -> list[dict] | None:
     {"title", "refused", "fields": [{"path", "label", "words", "text"}]}.
     `path` is the value's place in the file, `label` its keys as the file
     writes them, `words` what it is in words with its unit (words()), and
-    `text` what a form shows of it. An entry
-    the reader's refusal names carries that refusal. None when the file is
-    not TOML at all."""
+    `text` what a form shows of it. A delegator entry also has a field for
+    each option its strategy takes (strategies.STRATEGIES) that the file
+    does not write and that has a default, showing the default (offered()).
+    An entry the reader's refusal names carries that refusal. None when the
+    file is not TOML at all."""
     try:
         doc = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, ValueError):
@@ -84,6 +87,10 @@ def form(text: str, refused: dict | None) -> list[dict] | None:
                 title, names = participant(key, i, item)
                 tasks = key == "apps" and item.get("via") == scenario.GATEWAY  # its demand counts tasks
                 entries.append(entry(title, names, [key, selector(value, i)], item, tasks))
+                if key == "delegators":
+                    entries[-1]["fields"] += [
+                        {"path": [key, selector(value, i), k], "label": k, "words": words([k], [k]),
+                         "text": literal(default, plain=True)} for k, default in offered(item).items()]
         else:
             leaves(top["fields"], [key], value, [key])
     for e in entries:
@@ -96,6 +103,16 @@ def entry(title: str, names: list[str], path: list, value, tasks: bool = False) 
     fields: list[dict] = []
     leaves(fields, path, value, [], tasks)
     return {"title": title, "names": names, "fields": fields}
+
+
+def offered(item: dict) -> dict:
+    """The options a delegator entry's strategy takes that it does not
+    write, each with the default the reader gives it; none for a strategy
+    the reader does not know. Required options are written, or refused."""
+    strategy = strategies.STRATEGIES.get(item.get("strategy")) if isinstance(item.get("strategy"), str) else None
+    if strategy is None:
+        return {}
+    return {k: o.default for k, o in strategy.options.items() if k not in item and o.default is not None}
 
 
 def participant(key: str, i: int, item: dict) -> tuple[str, list[str]]:
@@ -160,6 +177,8 @@ WORDS = {
     # a delegator
     "lpt": "Stake, LPT", "start_on": "Node it starts on", "chance_millionths": "Chance of a move, millionths",
     "fee_rounds": "Rounds of fees it weighs", "yield_rounds": "Rounds of yield it weighs",
+    "look_every_rounds": "Looks once every, rounds", "least_gain_millionths": "Least gain to move, millionths",
+    "placing": "Where its moves go",
     # [buyback] and a trader's trades
     "pool_usdc_micro_usdc": "Pool's USDC at the start, micro-USDC", "pool_lpt": "Pool's LPT at the start, LPT",
     "buys": "When it buys", "usdc_in_micro_usdc": "USDC it buys LPT with, micro-USDC", "lpt_in": "LPT it sells, LPT",
@@ -299,19 +318,76 @@ def rewrite(text: str, sets: list[tuple[list, str]]) -> str:
     """text with each value at a path set to what was typed, every other
     character as it was. Each change is found by trying each place a value
     is written that holds the old one, and keeping the one whose text reads
-    as the file with that value, and only that value, changed."""
+    as the file with that value, and only that value, changed. A delegator's
+    option the file does not write (offered()) set to other than its default
+    is one `key = value` added to its entry (added())."""
     doc = tomllib.loads(text)
-    places = [(concrete(doc, path), typed_text) for path, typed_text in sets]  # before any change renames an item
-    for path, typed_text in places:
-        old = at(doc, path)
+    places = [where(doc, path) + (typed_text,) for path, typed_text in sets]  # before any change renames an item
+    for path, default, typed_text in places:
+        old = at(doc, path) if default is None else default
         value = typed(old, typed_text)
         if value == old and type(value) is type(old):
             continue
         expected = copy.deepcopy(doc)
         walk(expected, path[:-1])[path[-1]] = value
-        text = placed(text, path, old, value, expected)
+        text = placed(text, path, old, value, expected) if default is None else added(text, path, value, expected)
         doc = expected
     return text
+
+
+def where(doc: dict, path: list) -> tuple[list, int | str | None]:
+    """path with its items given by position (concrete()), and None; or, for
+    an option a delegator entry is offered and does not write, its entry's
+    path and the key, and the option's default."""
+    try:
+        return concrete(doc, path), None
+    except Unplaced:
+        if len(path) != 3 or path[0] != "delegators" or not isinstance(path[-1], str):
+            raise
+        item = walk(doc, path[:-1])
+        if not isinstance(item, dict) or path[-1] not in offered(item):
+            raise
+        return [*concrete(doc, path[:-1]), path[-1]], offered(item)[path[-1]]
+
+
+def added(text: str, path: list, value, expected: dict) -> str:
+    """text with `key = value` added to the entry at path[:-1]: a line of its
+    own in a table, after its last line that writes a value and indented as
+    it, or before the closing brace of an inline table, as `, key = value`.
+    Each place is tried, and one whose text reads as expected kept."""
+    pair = f"{path[-1]} = {literal(value)}"
+    lines = [line for line in re.findall(r"[^\n]*(?:\n|$)", text) if line]
+    fits = []
+    for i, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        indent = body[:len(body) - len(body.lstrip(" \t"))]
+        head = "".join(lines[:i + 1])
+        if body == line:  # the last line, with no line end: the new line takes the file's
+            head += "\r\n" if "\r\n" in text else "\n"
+            new = indent + pair
+        else:
+            new = indent + pair + line[len(body):]
+        candidate = head + new + "".join(lines[i + 1:])
+        if reads_as(candidate, expected):
+            fits.append((i, candidate))
+    writes = [c for i, c in fits if "=" in lines[i] and not lines[i].lstrip().startswith(("#", "["))]
+    if writes:
+        return writes[-1]
+    if fits:
+        return fits[0][1]
+    for m in re.finditer(r"}", text):
+        end = len(text[:m.start()].rstrip())
+        candidate = text[:end] + ", " + pair + text[end:]
+        if reads_as(candidate, expected):
+            return candidate
+    raise Unplaced(f"{shown(path)} could not be added to the file's text")
+
+
+def reads_as(candidate: str, expected: dict) -> bool:
+    try:
+        return tomllib.loads(candidate) == expected
+    except (tomllib.TOMLDecodeError, ValueError):
+        return False
 
 
 def at(doc, path: list):

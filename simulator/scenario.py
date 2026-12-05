@@ -35,11 +35,11 @@ EMBEDDED, GATEWAY = "builder_core", "inference_gateway"
 GATEWAY_RUNNER = "tiny-model"  # the one runner a gateway app's calls reach: the demos' tiny model
 GATEWAY_CAPACITY = 2  # the least capacity of an offer a gateway app calls: its call, and the last call's slot
 DEPLOYMENT = "full-local.json"  # the deployment a live run pins, in deployments/: its signers' price limit binds every offer
-# Each strategy's options: keys of its entry that no other strategy takes, each required.
-OPTIONS = {"wander": ("chance_millionths",), "follow_fees": ("fee_rounds",),
-           "switch_capability": ("patience_rounds",), "draw_stake": ("step_millionths",),
-           "leave_when_unpaid": ("unpaid_rounds", "least_fees_micro_usdc"), "follow_yield": ("yield_rounds",),
-           "flip_terms": ("flip_rounds",), "set_terms": ("reward_cut_millionths", "fee_kept_millionths")}
+# Each orchestrator strategy's options: keys of its entry that no other strategy takes, each required. A
+# delegator strategy's options are in strategies.STRATEGIES, beside the strategy.
+OPTIONS = {"switch_capability": ("patience_rounds",), "draw_stake": ("step_millionths",),
+           "leave_when_unpaid": ("unpaid_rounds", "least_fees_micro_usdc"), "flip_terms": ("flip_rounds",),
+           "set_terms": ("reward_cut_millionths", "fee_kept_millionths")}
 # Each validator strategy's options, the same way: required ones, then optional ones.
 VALIDATOR_OPTIONS = {"late": (("late_rounds",), ()), "colluding": ((), ("validator_group",))}
 
@@ -149,10 +149,15 @@ class Delegator:
     lpt: int
     strategy: str
     start_on: str
-    chance_millionths: int = 0  # wander's chance of moving, a round
-    fee_rounds: int = 0  # follow_fees: the ended rounds whose fees it sums
-    yield_rounds: int = 0  # follow_yield: the ended rounds whose paid fees it sums
+    options: tuple[tuple[str, int | str], ...] = ()  # its strategy's options, each the entry's value or the default
+    member: int = 1  # its place in its entry, from 1: an entry without count is one member
     owner: str | None = None  # the actor whose accounts it is among, for the report only; in no view
+
+    def option(self, key: str) -> int | str:
+        """The value of one of its strategy's options (strategies.STRATEGIES):
+        the entry's, else the option's default."""
+        import strategies
+        return dict(self.options).get(key, strategies.STRATEGIES[self.strategy].options[key].default)
 
 
 @dataclass(frozen=True)
@@ -334,17 +339,17 @@ NOTICE_ROUNDS = 7  # a change announced in round r counts from r + 7 (R-25)
 # R-25's group numbers, by the names lp2-params spells them.
 GROUP_NUMBERS = {"fee": 1, "emission": 2, "reward-delay": 4, "set-size": 5, "unbonding": 7}
 UINT112 = 2**112 - 1  # the pool's reserves are v2's 112-bit numbers
-DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str, "chance_millionths": int,
-             "fee_rounds": int, "yield_rounds": int, "owner": str}
-OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from", "strategy", "chance_millionths",
-            "fee_rounds", "hold_ms", "send", "first_route", "buys", "may_offer", "enter_round",
+# A delegator entry's keys; its strategy's options are strategies.STRATEGIES' (delegator_options()).
+DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str, "owner": str}
+OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from", "strategy", "hold_ms", "send",
+            "first_route", "buys", "may_offer", "enter_round",
             "switch_cost_micro_usdc", "patience_rounds", "step_millionths", "unpaid_rounds", "least_fees_micro_usdc",
-            "validator", "late_rounds", "validator_group", "fail_millionths", "yield_rounds", "flip_rounds", "owner",
+            "validator", "late_rounds", "validator_group", "fail_millionths", "flip_rounds", "owner",
             "reward_cut_millionths", "fee_kept_millionths", "via", "steps"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
-POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "fee_rounds", "pool_usdc_micro_usdc", "pool_lpt",
+POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "pool_usdc_micro_usdc", "pool_lpt",
             "usdc_in_micro_usdc", "lpt_in", "add_usdc_micro_usdc", "add_lpt", "enter_round", "patience_rounds",
-            "step_millionths", "unpaid_rounds", "late_rounds", "yield_rounds", "flip_rounds", "steps"}
+            "step_millionths", "unpaid_rounds", "late_rounds", "flip_rounds", "steps"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -471,24 +476,24 @@ def parse(text: str) -> Scenario:
         raise ScenarioError(SCENARIO_UNREADABLE, "the file", "apps fund their deposit toward a node there from the start:"
                             " at least one orchestrator enters in round 1")
     delegators = []
+    every_option = {k: o.kind for x in strategies.STRATEGIES.values() for k, o in x.options.items()}
     for raw in table_list(top, "delegators"):
-        entry(raw, DELEGATOR, raw.get("name"), required=("name", "lpt", "strategy", "start_on"))
+        entry(raw, {**DELEGATOR, **every_option}, raw.get("name"), required=("name", "lpt", "strategy", "start_on"))
         known(raw["strategy"], strategies.STRATEGIES, raw["name"], "strategy")
         known(raw["start_on"], [*nodes, *counted], raw["name"], "node")
         for on_node in counted.get(raw["start_on"], [raw["start_on"]]):
             if next(o for o in orchestrators if o.name == on_node).enter_round > 1:
                 raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{on_node} enters later: a starting bond is"
                                     " on a node there from the start")
-        options(raw, raw["strategy"])
+        chosen = delegator_options(raw, strategies.STRATEGIES[raw["strategy"]].options)
         count = raw.get("count")
         valid(raw["name"])
         expanded = [raw["name"]] if count is None else numbered(raw["name"], count)
         # start_on naming a counted entry: member i starts on its member (i - 1) mod n.
         on = counted.get(raw["start_on"], [raw["start_on"]])
         for i, name in enumerate(expanded):
-            delegators.append(Delegator(claim(name), raw["lpt"], raw["strategy"], on[i % len(on)],
-                                        raw.get("chance_millionths", 0), raw.get("fee_rounds", 0),
-                                        raw.get("yield_rounds", 0), owner(raw, name)))
+            delegators.append(Delegator(claim(name), raw["lpt"], raw["strategy"], on[i % len(on)], chosen, i + 1,
+                                        owner(raw, name)))
 
     pool = buyback(top["buyback"]) if "buyback" in top else None
     traders = []
@@ -805,9 +810,37 @@ def options(raw: dict, strategy: str) -> None:
             raise ScenarioError(UNKNOWN_FIELD, raw["name"], f"{option} is not an option of {strategy}")
         if option in takes and option not in raw:
             raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{strategy} needs {option}")
-    for option in ("chance_millionths", "step_millionths", "reward_cut_millionths", "fee_kept_millionths"):
+    for option in ("step_millionths", "reward_cut_millionths", "fee_kept_millionths"):
         if raw.get(option, 0) > MILLION:
             raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{option} is at most 1000000")
+
+
+def delegator_options(raw: dict, takes: dict) -> tuple[tuple[str, int | str], ...]:
+    """A delegator entry's options: each its strategy takes (`takes`,
+    strategies.STRATEGIES'), the entry's value in its range or among its
+    names, else its default; one with no default is required. A key another
+    delegator strategy takes is not given with this one."""
+    import strategies
+    name, strategy = raw["name"], raw["strategy"]
+    for key in raw:
+        if key not in takes and any(key in x.options for x in strategies.STRATEGIES.values()):
+            raise ScenarioError(UNKNOWN_FIELD, name, f"{key} is not an option of {strategy}")
+    chosen = []
+    for key, option in takes.items():
+        if key not in raw:
+            if option.default is None:
+                raise ScenarioError(SCENARIO_UNREADABLE, name, f"{strategy} needs {key}")
+            chosen.append((key, option.default))
+            continue
+        value = raw[key]
+        if option.kind is int:
+            whole(value, name, key, positive=option.least >= 1)
+            if option.most is not None and value > option.most:
+                raise ScenarioError(SCENARIO_UNREADABLE, name, f"{key} is at most {option.most}")
+        else:
+            known(value, option.among, name, key)
+        chosen.append((key, value))
+    return tuple(chosen)
 
 
 def validator_options(raw: dict, validator: str | None) -> None:

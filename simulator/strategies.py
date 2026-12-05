@@ -6,6 +6,9 @@ Standard library only; it reads nothing but the view and the draw.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Callable
+
 import scenario
 from world import Job, StakeAct, View
 
@@ -128,8 +131,10 @@ def follow_fees(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
     stake due), floored to whole LPT, when that is not zero. Were every
     holder at that node to do the same, the node would lose at most its
     excess, so a crowd seeing the same view does not overshoot; stake due
-    counts the moves in flight, so a move is not made twice."""
-    fees = {n: sum(v.fees_by_round_micro_usdc[-d.fee_rounds:]) for n, v in view.nodes.items()}
+    counts the moves in flight, so a move is not made twice. A move is made
+    only when it gains least_gain_millionths, and placing says where it goes
+    (toward())."""
+    fees = {n: sum(v.fees_by_round_micro_usdc[-d.option("fee_rounds"):]) for n, v in view.nodes.items()}
     return parts(d, view) + toward(d, view, fees)
 
 
@@ -140,7 +145,7 @@ def wander(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
     node: of the others in byte order, the one at draw("wander/to") mod
     their number."""
     acts = parts(d, view)
-    if draw("wander") % scenario.MILLION >= d.chance_millionths:
+    if draw("wander") % scenario.MILLION >= d.option("chance_millionths"):
         return acts
     bonds = {n: b for n, b in view.me.get("bonds_wei", {}).items() if b}
     if not bonds:
@@ -163,7 +168,7 @@ def follow_yield(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
     staked LPT is paid most (R-08, R-11, R-24). It reads no fee share: what a
     holder gets in USDC is not weighed against LPT."""
     acts = parts(d, view)
-    k = d.yield_rounds
+    k = d.option("yield_rounds")
     weight = {n: sum(f * s for f, s in zip(v.fees_by_round_micro_usdc[-k:], v.scores_by_round_millionths[-k:]))
               * (scenario.MILLION - v.cut_millionths) for n, v in view.nodes.items()}
     return acts + toward(d, view, weight)
@@ -172,27 +177,83 @@ def follow_yield(d: scenario.Delegator, view: View, draw) -> list[StakeAct]:
 def toward(d: scenario.Delegator, view: View, weight: dict[str, int]) -> list[StakeAct]:
     """follow_fees' moves for any weights: each node's target is floor(weight
     x S / W), with W the weights together and S the stakes due together, and
-    its gap the target less its stake due; nothing when W or S is 0."""
+    its gap the target less its stake due; nothing when W or S is 0.
+
+    A move from node f to node t is made only when t pays at least
+    least_gain_millionths more per staked LPT than f: weight[t] x due[f] x
+    10^6 >= weight[f] x due[t] x (10^6 + least gain). At 0 every move below
+    passes, since t's gap is above 0 and f's below.
+
+    placing `largest_gap`: to the node of largest gap, of equal gaps the name
+    first in byte order, from each node f of gap below 0 where it has a bond
+    b, floor(b x min(-gap f, gap t) / due f). placing `spread`: from each
+    such f to each node t of gap above 0, in byte order, floor(b x (-gap f)
+    x gap t / (due f x E)), E the negative gaps' sizes summed. Each is floored
+    to whole LPT and made when not 0. Under spread a crowd at f that looks
+    together sends t at most its gap and takes from f at most its excess;
+    under largest_gap several sources may each send the one node its gap."""
     due = {n: v.stake_due_wei for n, v in view.nodes.items()}
     total, total_stake = sum(weight.values()), sum(due.values())
     if not total or not total_stake:
         return []
     gap = {n: weight[n] * total_stake // total - due[n] for n in view.nodes}
-    to = min(view.nodes, key=lambda n: (-gap[n], n.encode()))
-    if gap[to] <= 0:
-        return []
-    acts = []
+    least_gain = scenario.MILLION + d.option("least_gain_millionths")
+
+    def gains(frm: str, to: str) -> bool:
+        return weight[to] * due[frm] * scenario.MILLION >= weight[frm] * due[to] * least_gain
+
     bonds = view.me.get("bonds_wei", {})
-    for frm in by_name(bonds):
-        if frm == to or gap.get(frm, 0) >= 0 or not bonds[frm]:
-            continue
-        amount = bonds[frm] * min(-gap[frm], gap[to]) // due[frm] // scenario.LPT_WEI * scenario.LPT_WEI
-        if amount:
+    sources = [f for f in by_name(bonds) if gap.get(f, 0) < 0 and bonds[f]]
+    if d.option("placing") == SPREAD:
+        excess = sum(-g for g in gap.values() if g < 0)
+        pairs = [(f, t, bonds[f] * -gap[f] * gap[t] // (due[f] * excess))
+                 for f in sources for t in by_name(view.nodes) if gap[t] > 0]
+    else:
+        to = min(view.nodes, key=lambda n: (-gap[n], n.encode()))
+        if gap[to] <= 0:
+            return []
+        pairs = [(f, to, bonds[f] * min(-gap[f], gap[to]) // due[f]) for f in sources if f != to]
+    acts = []
+    for frm, to, amount in pairs:
+        amount = amount // scenario.LPT_WEI * scenario.LPT_WEI
+        if amount and gains(frm, to):
             acts.append(StakeAct(d.name, "transfer", {"from": frm, "to": to, "amount_wei": amount}))
     return acts
 
 
-STRATEGIES = {"hold": hold, "follow_fees": follow_fees, "wander": wander, "follow_yield": follow_yield}
+@dataclass(frozen=True)
+class Option:
+    """One key a delegator's strategy takes: its kind (int or str), its
+    default (None: the entry must give it), and the values it may have: a
+    whole number from least (0 or 1) to most (None: no top), a string among
+    names."""
+    kind: type
+    default: int | str | None = None
+    least: int = 0
+    most: int | None = None
+    among: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Strategy:
+    """A delegator's strategy: what it decides, and the options it takes.
+    The scenario reader reads a delegator entry's options from here."""
+    decide: Callable
+    options: dict[str, Option]
+
+
+LARGEST_GAP, SPREAD = "largest_gap", "spread"
+# How often it looks: member i of its entry acts only in file rounds r with (r - 1) mod n = (i - 1) mod n (delegate()).
+LOOKING = {"look_every_rounds": Option(int, 1, least=1)}
+# Which moves it makes and where they go (toward()).
+CHOOSING = {"least_gain_millionths": Option(int, 0), "placing": Option(str, LARGEST_GAP, among=(LARGEST_GAP, SPREAD))}
+
+STRATEGIES = {
+    "hold": Strategy(hold, {}),
+    "follow_fees": Strategy(follow_fees, {"fee_rounds": Option(int, least=1), **LOOKING, **CHOOSING}),
+    "wander": Strategy(wander, {"chance_millionths": Option(int, least=0, most=scenario.MILLION), **LOOKING}),
+    "follow_yield": Strategy(follow_yield, {"yield_rounds": Option(int, least=1), **LOOKING, **CHOOSING}),
+}
 
 
 def claim_due(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
@@ -376,8 +437,14 @@ ORCHESTRATOR_STRATEGIES = {"hold": hold, "claim_due": claim_due, "undercut": und
 
 
 def delegate(delegator: scenario.Delegator, view: View, draw) -> list:
-    """A delegator's acts for the round, by the strategy the file names."""
-    return STRATEGIES[delegator.strategy](delegator, view, draw)
+    """A delegator's acts for the round, by the strategy the file names: none
+    in a round it does not look in, before anything is read or drawn."""
+    strategy = STRATEGIES[delegator.strategy]
+    if "look_every_rounds" in strategy.options:
+        every = delegator.option("look_every_rounds")
+        if (view.round - 1) % every != (delegator.member - 1) % every:
+            return []
+    return strategy.decide(delegator, view, draw)
 
 
 def operate(orchestrator: scenario.Orchestrator, view: View, draw) -> list:

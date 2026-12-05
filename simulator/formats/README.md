@@ -23,7 +23,7 @@ never renamed.
 | `round-2.jsonl` | `first-loop.toml`'s round 2 without `newsroom`, as a run without a chain records it in `rounds.jsonl` and `acts.jsonl`: one line per job, then the round's line |
 | `refused.jsonl` | Job lines of `acts.jsonl` that did not succeed: a job paid and then failed, one the node could not take, and demand no node offers |
 | `run.json` | A live run's `run.json`: what ran, under what, the explorer's figures for each chain round, and the outcome |
-| `moving-stake.toml` | A scenario with `[deployment]`, orchestrator strategies and delegators that move stake: every key below |
+| `moving-stake.toml` | A scenario with `[deployment]`, orchestrator strategies and delegators that move stake: every key below but a delegator's choices (`look_every_rounds`, `least_gain_millionths`, `placing`), which `../weekly-fifth.toml` writes |
 | `decisions.json` | One round's view of `moving-stake.toml` and the acts each kind of strategy decides from it, with its draws |
 | `stake-acts.jsonl` | Lines of `acts.jsonl` for every act on stake and rewards, succeeded and refused |
 | `claim-round.jsonl` | Two rounds of `moving-stake.toml` in `acts.jsonl` and `rounds.jsonl`: the second holds the nodes' claims of the first and what they minted |
@@ -351,7 +351,9 @@ round runs steps 1 and 6 only.
 
 **Strategies.** A strategy is a name; its options are keys of the entry
 that no other strategy takes, each required with it (`UNKNOWN_FIELD` on
-another strategy, `SCENARIO_UNREADABLE` missing). It decides only from the
+another strategy, `SCENARIO_UNREADABLE` missing), but for a delegator's
+choices, which several of its strategies take, each with a default
+("A delegator's choices"). It decides only from the
 view and its draws. The view gives, per node, beside its offers, last
 ended round's fees and its stake: `fees_by_round_micro_usdc`, its fees in
 each ended round of the run, oldest first; `stake_due_wei`, its stake once every
@@ -587,6 +589,55 @@ A delegator's `strategy` is one of:
   reward. At every score 10^6 and every cut 0 it moves as `follow_fees`
   does. It reads no fee share: what a holder gets in USDC is not weighed
   against LPT.
+
+**A delegator's choices.** `follow_fees` and `follow_yield` may also give
+three keys, and `wander` the first; `hold` takes none, and a key a strategy
+does not take is `UNKNOWN_FIELD`. A file that gives none moves as before.
+
+| Key | Values | Default |
+|---|---|---|
+| `look_every_rounds` | whole, 1 or more (else `SCENARIO_UNREADABLE`) | 1 |
+| `least_gain_millionths` | whole, 0 or more | 0 |
+| `placing` | `"largest_gap"` or `"spread"` (else `UNKNOWN_NAME`) | `"largest_gap"` |
+
+- **Looking.** Member i of its entry (1 to `count`; an entry without
+  `count` is member 1) with `look_every_rounds = n` acts only in the file's
+  rounds r with (r − 1) mod n = (i − 1) mod n. In another round it does
+  nothing at all, not even `withdraw-parts`, and takes no draw: its parts
+  wait for its next look, since a part never expires. With `count = 7` and
+  n = 7, member 1 looks in rounds 1, 8, 15, member 2 in 2, 9, 16, and so
+  on: one member a round.
+- **Least gain.** With w the weights it moves by (fees for `follow_fees`,
+  paid fees for `follow_yield`) and d each node's stake due, a move from
+  node f to node t is made only when t pays at least
+  `least_gain_millionths` more per staked LPT than f:
+  w[t] × d[f] × 10^6 ≥ w[f] × d[t] × (10^6 + least gain). At 0 every move
+  passes (t's gap above 0 and f's below give w[t] × d[f] > w[f] × d[t]). A
+  destination of gap above 0 with no stake due passes any least gain, as
+  does any destination against a source of weight 0. Under `largest_gap` a
+  pair that fails does not move, even when another destination would pass.
+- **Placing.** `largest_gap` is the move above: to the one node of largest
+  gap. `spread`: with E the sizes of the gaps below 0 summed, from each
+  node f of gap below 0 where it has a bond b, in byte order, to each node
+  t of gap above 0, in byte order, floor(b × (−gap f) × gap t / (d[f] × E)),
+  floored to whole LPT, when not 0 and the pair passes least gain. What is
+  left over stays at f. The targets are floored, so the gaps above 0 sum
+  to at most E: summed over every holder at f (whose bonds are at most
+  d[f]) and over every f, what enters t is at most its gap and what leaves
+  f at most its excess. A crowd that looks together never overshoots,
+  where under `largest_gap` several sources may each send the one node its
+  gap.
+
+Worked numbers (`follow_fees`, stake due in LPT): a 600, b 300, c 100
+(S = 1,000); fees a 30, b 40, c 30 (F = 100). Targets 300, 400, 300; gaps
+a −300, b +100, c +200; E = 300. A holder of 60 LPT on a: `largest_gap`
+sends 60 × min(300, 200) / 600 = 20 LPT to c; `spread` sends
+60 × 300 × 100 / (600 × 300) = 10 to b and 20 to c, 30 in all. A staked LPT
+pays 30 / 600 = 0.05 at a, 0.133 at b and 0.3 at c: at
+`least_gain_millionths = 500000` (half as much again) both pass; at
+2000000 (three times) b fails, 0.133 < 0.15, and only c's 20 moves.
+`../weekly-fifth.toml` writes all three: a fifth of all stake bonded at the
+start in seven holders that each look once in seven rounds and spread.
 
 **Owners.** An entry of `[[orchestrators]]`, `[[apps]]` or `[[delegators]]`
 may give `owner`, a name (not empty, holding no `/`, else
