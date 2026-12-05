@@ -1,0 +1,378 @@
+"""A study folder as formats/README.md writes it: its study.toml, its settings'
+scenario files and its notes, read and checked without running anything.
+
+`read(folder)` returns the Study, every cell of its grid with the scenario
+text it runs, or raises Refused carrying the code. A value set is placed by
+the sweep's own paths (simulator/sweep.py, path_of) and the scenario text's
+own rewrite (simulator/scenario_text.py), so there is one parser of a path
+and one way a value is set. What the reader does not do is the run's: the
+scenario reader reading each cell, a candidate this checkout holds, the
+clock, the outcome and the scorecard.
+
+Standard library and the simulator's modules only.
+"""
+from __future__ import annotations
+
+import dataclasses
+import datetime
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+SIMULATOR = Path(__file__).resolve().parent.parent / "simulator"
+if str(SIMULATOR) not in sys.path:
+    sys.path.insert(0, str(SIMULATOR))
+
+import scenario_text  # noqa: E402
+import sweep  # noqa: E402
+
+STUDY = "study.toml"
+SETTINGS = "settings"
+NOTES = "notes"
+BASELINE = "baseline"  # the baseline's name where a cell is named in text; no variant takes it
+
+STUDY_UNREADABLE = "STUDY_UNREADABLE"
+TOO_FEW_RUNS = "TOO_FEW_RUNS"
+SETTING_REFUSED = "SETTING_REFUSED"
+NOTE_UNREADABLE = "NOTE_UNREADABLE"
+NO_FINDING = "NO_FINDING"
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+MODEL = re.compile(r"[^/\s]+/[^/\s]+")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+NOTE_FILE = re.compile(r"([1-9][0-9]*)-([a-z]+)-([a-z0-9]+(?:-[a-z0-9]+)*)\.toml")
+KINDS = ("finding", "context", "challenge", "rerun", "review", "acceptance")
+VERDICTS = ("holds", "holds-if", "does-not-hold")
+
+TOP = {"question": str, "decision": str, "by": str, "model": str, "seeds": list, "settings": list, "variants": list}
+TOP_REQUIRED = ("question", "decision", "by", "model", "seeds", "settings")
+SETTING = {"name": str, "scenario": str, "says": str, "set": dict}
+SETTING_REQUIRED = ("name", "scenario", "says")
+VARIANT = {"name": str, "says": str, "set": dict, "candidate": str}
+VARIANT_REQUIRED = ("name", "says")
+
+NOTE_COMMON = {"kind": str, "by": str, "model": str, "written": str, "about": str}
+NOTE_KEYS = {
+    "finding": {"assumes": str, "text": str},
+    "context": {"text": str},
+    "challenge": {"text": str},
+    "rerun": {"same": bool, "commit": str, "differed": list},
+    "review": {"verdict": str, "finding": int, "text": str},
+    "acceptance": {"text": str},
+}
+DIFFERED = {"cell": str, "figure": str, "scorecard": str, "rerun": str}
+
+
+class Refused(Exception):
+    """A study folder the reader does not take: its code and what it found."""
+
+    def __init__(self, code: str, detail: str):
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+@dataclasses.dataclass(frozen=True)
+class Setting:
+    name: str
+    scenario: str  # its path in the folder, as study.toml writes it
+    says: str
+    set: tuple[tuple[str, object], ...]  # (dotted path, value) in the file's order
+
+
+@dataclasses.dataclass(frozen=True)
+class Variant:
+    name: str
+    says: str
+    set: tuple[tuple[str, object], ...]
+    candidate: str | None
+
+
+@dataclasses.dataclass(frozen=True)
+class Placed:
+    """One value a cell's text sets: its path, the value it replaced and the value run."""
+    path: str
+    by: str  # "setting" or "variant"
+    baseline: object
+    value: object
+
+
+@dataclasses.dataclass(frozen=True)
+class Cell:
+    setting: str
+    variant: str | None  # None for the baseline
+    seed: int
+    candidate: str | None
+    text: str  # the setting's scenario text with every value set and the seed replaced
+    set: tuple[Placed, ...]
+
+    @property
+    def name(self) -> str:
+        return f"{self.setting}/{self.variant or BASELINE}/{self.seed}"
+
+
+@dataclasses.dataclass(frozen=True)
+class Note:
+    n: int
+    file: str
+    kind: str
+    by: str
+    model: str
+    written: str
+    about: str
+    fields: dict  # the kind's own keys, as the file holds them
+
+
+@dataclasses.dataclass(frozen=True)
+class Study:
+    folder: Path
+    question: str
+    decision: str
+    by: str
+    model: str
+    seeds: tuple[int, ...]
+    settings: tuple[Setting, ...]
+    variants: tuple[Variant, ...]
+    cells: tuple[Cell, ...]  # by setting, then the baseline and each variant, then seed, in the file's order
+    notes: tuple[Note, ...]  # by number
+
+
+def slug(name: str) -> str:
+    """A name as a note's file name writes it: lower case, each run of other
+    characters than a to z and 0 to 9 one hyphen, none at either end."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def read(folder: Path | str) -> Study:
+    """The study in folder, or Refused. The first refusal that applies, in
+    this order: STUDY_UNREADABLE, SETTING_REFUSED, TOO_FEW_RUNS,
+    NOTE_UNREADABLE, NO_FINDING."""
+    folder = Path(folder)
+    doc = toml(folder / STUDY, STUDY_UNREADABLE, STUDY)
+    table(doc, TOP, TOP_REQUIRED, "study.toml", STUDY_UNREADABLE)
+    for key in ("question", "decision"):
+        words(doc[key], f"study.toml: {key}", STUDY_UNREADABLE)
+    who(doc, "study.toml", STUDY_UNREADABLE)
+    seeds = doc["seeds"]
+    if not seeds or not all(type(x) is int and x >= 0 for x in seeds):
+        raise Refused(STUDY_UNREADABLE, "study.toml: seeds is a list of one or more whole numbers from 0")
+    twice(seeds, "study.toml: seed", STUDY_UNREADABLE)
+    settings = tuple(setting(folder, i, item) for i, item in enumerate(entries(doc, "settings", 1)))
+    variants = tuple(variant(i, item) for i, item in enumerate(entries(doc, "variants", 0)))
+    twice([s.name for s in settings], "study.toml: setting name", STUDY_UNREADABLE)
+    twice([v.name for v in variants], "study.toml: variant name", STUDY_UNREADABLE)
+    cells = tuple(c for s in settings for c in cells_of(folder, s, variants, seeds))
+    runs = {(c.text, c.candidate) for c in cells}
+    if len(runs) < 2:
+        raise Refused(TOO_FEW_RUNS, f"{len(cells)} cell(s) are {len(runs)} different run(s): a study compares two"
+                      " or more, a run being a scenario text, with its values set and its seed, under one rule set")
+    return Study(folder, doc["question"], doc["decision"], doc["by"], doc["model"], tuple(seeds), settings, variants,
+                 cells, notes(folder))
+
+
+# --- study.toml -------------------------------------------------------------------------
+
+
+def toml(path: Path, code: str, shown: str) -> dict:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise Refused(code, f"{shown}: there is no such file") from None
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as error:
+        raise Refused(code, f"{shown}: not TOML: {error}") from None
+
+
+def table(doc: dict, keys: dict, required: tuple, where: str, code: str) -> None:
+    """Every key one the table may hold, of its kind, and every required one there."""
+    for key, value in doc.items():
+        if key not in keys:
+            raise Refused(code, f"{where}: no key {key} is known here")
+        kind = keys[key]
+        if type(value) is not kind:  # a bool is not a whole number
+            raise Refused(code, f"{where}: {key} is a {kind.__name__}")
+    for key in required:
+        if key not in doc:
+            raise Refused(code, f"{where}: {key} is missing")
+
+
+def words(value: str, where: str, code: str) -> None:
+    if not value.strip():
+        raise Refused(code, f"{where} is empty")
+
+
+def who(doc: dict, where: str, code: str) -> None:
+    """by is a name with a letter or digit; model is <provider>/<model> or person."""
+    if not slug(doc["by"]):
+        raise Refused(code, f"{where}: by names no one: it holds no letter or digit")
+    if doc["model"] != "person" and not MODEL.fullmatch(doc["model"]):
+        raise Refused(code, f"{where}: model is <provider>/<model> or person, not {doc['model']!r}")
+
+
+def twice(values: list, what: str, code: str) -> None:
+    seen = set()
+    for value in values:
+        if value in seen:
+            raise Refused(code, f"{what} {value} is given twice")
+        seen.add(value)
+
+
+def entries(doc: dict, key: str, least: int) -> list[dict]:
+    items = doc.get(key, [])
+    if len(items) < least or not all(type(item) is dict for item in items):
+        raise Refused(STUDY_UNREADABLE, f"study.toml: {key} is a list of tables"
+                      + (f", {least} or more" if least else ""))
+    return items
+
+
+def named(item: dict, keys: dict, required: tuple, where: str) -> str:
+    table(item, keys, required, where, STUDY_UNREADABLE)
+    if not NAME.fullmatch(item["name"]):
+        raise Refused(STUDY_UNREADABLE, f"{where}: name is letters, digits, '.', '_' and '-', starting with a"
+                      f" letter or digit, not {item['name']!r}")
+    words(item["says"], f"{where} {item['name']}: says", STUDY_UNREADABLE)
+    return f"{where} {item['name']}"
+
+
+def setting(folder: Path, i: int, item: dict) -> Setting:
+    where = named(item, SETTING, SETTING_REQUIRED, f"study.toml: settings[{i}]")
+    path = item["scenario"]
+    inside = (folder / SETTINGS).resolve()
+    try:
+        file = (folder / path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        file = None
+    if Path(path).is_absolute() or file is None or inside not in file.parents:
+        raise Refused(STUDY_UNREADABLE, f"{where}: scenario {path} is not a file in the study's {SETTINGS}/ folder:"
+                      " a study names no file outside itself")
+    if not file.is_file():
+        raise Refused(STUDY_UNREADABLE, f"{where}: scenario {path}: there is no such file")
+    return Setting(item["name"], path, item["says"], values(item.get("set"), where))
+
+
+def variant(i: int, item: dict) -> Variant:
+    where = named(item, VARIANT, VARIANT_REQUIRED, f"study.toml: variants[{i}]")
+    if item["name"] == BASELINE:
+        raise Refused(STUDY_UNREADABLE, f"{where}: {BASELINE} is each setting as written, not a variant")
+    if not item.get("set") and "candidate" not in item:
+        raise Refused(STUDY_UNREADABLE, f"{where}: a variant gives set, candidate or both")
+    candidate = item.get("candidate")
+    if candidate is not None and not NAME.fullmatch(candidate):
+        raise Refused(STUDY_UNREADABLE, f"{where}: candidate {candidate!r} is not a name")
+    return Variant(item["name"], item["says"], values(item.get("set"), where), candidate)
+
+
+def values(set_: dict | None, where: str) -> tuple[tuple[str, object], ...]:
+    """A set table's (path, value) pairs: a value a scenario text can hold, never the seed."""
+    out = []
+    for path, value in (set_ or {}).items():
+        if path == "seed" or path == '["seed"]':
+            raise Refused(STUDY_UNREADABLE, f"{where}: set seed: a cell's seed is one of seeds, not a value to set")
+        if isinstance(value, bool) or scenario_text.literal(value) is None:
+            raise Refused(STUDY_UNREADABLE, f"{where}: set {path}: a value set is a whole number, a string or a"
+                          " list of them")
+        out.append((path, value))
+    return tuple(out)
+
+
+# --- the grid ---------------------------------------------------------------------------
+
+
+def cells_of(folder: Path, s: Setting, variants: tuple[Variant, ...], seeds: list[int]) -> list[Cell]:
+    """The setting's cells: its baseline and each variant, at each seed."""
+    text = (folder / s.scenario).read_text(encoding="utf-8", errors="replace")
+    out = []
+    for v in (None, *variants):
+        for seed in seeds:
+            name = f"{s.name}/{v.name if v else BASELINE}/{seed}"
+            sets = [("setting", p, x) for p, x in s.set] + [("variant", p, x) for p, x in (v.set if v else ())]
+            out.append(cell(name, s, v, seed, text, sets))
+    return out
+
+
+def cell(name: str, s: Setting, v: Variant | None, seed: int, text: str, sets: list) -> Cell:
+    """One cell's text: the setting's sets, then the variant's, then the seed,
+    each placed as the sweep places a value. A value the file does not hold, or
+    a file that is not TOML, is SETTING_REFUSED."""
+    placed = []
+    try:
+        now = text
+        for by, path, value in sets:
+            key = sweep.path_of(path, now)
+            old = scenario_text.at(tomllib.loads(now), key)
+            now = scenario_text.rewrite(now, [(key, scenario_text.literal(value, plain=True))])
+            placed.append(Placed(path, by, old, scenario_text.at(tomllib.loads(now), key)))
+        now = scenario_text.rewrite(now, [(["seed"], str(seed))])
+    except scenario_text.Unplaced as error:
+        raise Refused(SETTING_REFUSED, f"{name}: not set: {error}") from None
+    except (tomllib.TOMLDecodeError, ValueError) as error:
+        raise Refused(SETTING_REFUSED, f"{name}: SCENARIO_UNREADABLE: {s.scenario} is not TOML: {error}") from None
+    return Cell(s.name, v.name if v else None, seed, v.candidate if v else None, now, tuple(placed))
+
+
+# --- notes ------------------------------------------------------------------------------
+
+
+def notes(folder: Path) -> tuple[Note, ...]:
+    """Every note, by number, each as its kind holds it; a review names a
+    finding about its digest written before it (else NO_FINDING)."""
+    where = folder / NOTES
+    if not where.exists():
+        return ()
+    if not where.is_dir():
+        raise Refused(NOTE_UNREADABLE, f"{NOTES} is not a folder")
+    out = sorted((note(path) for path in where.iterdir()), key=lambda n: n.n)
+    twice([n.n for n in out], "notes: number", NOTE_UNREADABLE)
+    findings = {n.n: n for n in out if n.kind == "finding"}
+    for n in out:
+        if n.kind != "review":
+            continue
+        of = findings.get(n.fields["finding"])
+        if of is None or of.n > n.n or of.about != n.about:
+            raise Refused(NO_FINDING, f"notes/{n.file}: finding {n.fields['finding']} is no finding about"
+                          f" {n.about} written before it")
+    return tuple(out)
+
+
+def note(path: Path) -> Note:
+    name = path.name
+    m = NOTE_FILE.fullmatch(name)
+    if not path.is_file() or m is None or m.group(2) not in KINDS:
+        raise Refused(NOTE_UNREADABLE, f"notes/{name}: a note is a file <n>-<kind>-<by>.toml, its kind one of"
+                      f" {', '.join(KINDS)}")
+    shown = f"notes/{name}"
+    doc = toml(path, NOTE_UNREADABLE, shown)
+    kind = doc.get("kind")
+    if kind != m.group(2):
+        raise Refused(NOTE_UNREADABLE, f"{shown}: kind is {kind!r}, and its file name says {m.group(2)}")
+    table(doc, NOTE_COMMON | NOTE_KEYS[kind], tuple(NOTE_COMMON) + tuple(NOTE_KEYS[kind]), shown, NOTE_UNREADABLE)
+    who(doc, shown, NOTE_UNREADABLE)
+    if slug(doc["by"]) != m.group(3):
+        raise Refused(NOTE_UNREADABLE, f"{shown}: by is {doc['by']!r}, which its file name writes {slug(doc['by'])}")
+    try:
+        if datetime.date.fromisoformat(doc["written"]).isoformat() != doc["written"]:
+            raise ValueError
+    except ValueError:
+        raise Refused(NOTE_UNREADABLE, f"{shown}: written is a date, YYYY-MM-DD") from None
+    if not DIGEST.fullmatch(doc["about"]):
+        raise Refused(NOTE_UNREADABLE, f"{shown}: about is a scorecard's digest, 64 lower-case hex digits")
+    for key in ("text", "assumes"):
+        if key in doc:
+            words(doc[key], f"{shown}: {key}", NOTE_UNREADABLE)
+    if kind == "review":
+        if doc["verdict"] not in VERDICTS:
+            raise Refused(NOTE_UNREADABLE, f"{shown}: verdict is one of {', '.join(VERDICTS)}")
+        if doc["finding"] < 1:
+            raise Refused(NOTE_UNREADABLE, f"{shown}: finding is a note's number, from 1")
+    if kind == "rerun":
+        if not COMMIT.fullmatch(doc["commit"]):
+            raise Refused(NOTE_UNREADABLE, f"{shown}: commit is 40 lower-case hex digits")
+        for i, item in enumerate(doc["differed"]):
+            if type(item) is not dict:
+                raise Refused(NOTE_UNREADABLE, f"{shown}: differed is a list of tables")
+            table(item, DIFFERED, tuple(DIFFERED), f"{shown}: differed[{i}]", NOTE_UNREADABLE)
+        if doc["same"] != (not doc["differed"]):
+            raise Refused(NOTE_UNREADABLE, f"{shown}: same is true exactly when no figure differed")
+    fields = {k: v for k, v in doc.items() if k not in NOTE_COMMON}
+    return Note(int(m.group(1)), name, kind, doc["by"], doc["model"], doc["written"], doc["about"], fields)
