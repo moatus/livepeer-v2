@@ -324,13 +324,16 @@ def rewrite(text: str, sets: list[tuple[list, str]]) -> str:
     doc = tomllib.loads(text)
     places = [where(doc, path) + (typed_text,) for path, typed_text in sets]  # before any change renames an item
     for path, default, typed_text in places:
-        old = at(doc, path) if default is None else default
+        # Whether it is added or replaced is read from the file as the sets before it left it: an option an
+        # earlier set added is replaced as any written value is.
+        adding = default is not None and path[-1] not in walk(doc, path[:-1])
+        old = default if adding else at(doc, path)
         value = typed(old, typed_text)
         if value == old and type(value) is type(old):
             continue
         expected = copy.deepcopy(doc)
         walk(expected, path[:-1])[path[-1]] = value
-        text = placed(text, path, old, value, expected) if default is None else added(text, path, value, expected)
+        text = added(text, path, value, expected) if adding else placed(text, path, old, value, expected)
         doc = expected
     return text
 

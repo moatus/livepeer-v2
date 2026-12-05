@@ -1509,6 +1509,22 @@ def check_scenario_text(_: scenario.Scenario) -> None:
                 wrong.append(f"{path.name} {f['path']}: set, it changed {lines}")
     expect("each field of each shipped file changes that value alone", wrong, [])
     expect("the shipped files offer options they do not write", offered > 0, True)
+    # One option the file does not write, set twice in one edit: the last value is the one written, on one added
+    # line, also when it is the default.
+    text = (HERE / "stake-follows-fees.toml").read_text()
+    follower = ["delegators", {"name": "follower"}]
+    twice = []
+    for key, first, last in (("look_every_rounds", "7", "1"), ("look_every_rounds", "7", "3"),
+                             ("placing", "spread", "largest_gap")):
+        try:
+            out = scenario_text.rewrite(text, [([*follower, key], first), ([*follower, key], last)])
+        except scenario_text.Unplaced as error:
+            twice.append((key, str(error)))
+            continue
+        got = scenario_text.walk(tomllib.loads(out), follower)
+        twice.append((key, got.get(key), out.count("\n") - text.count("\n")))
+    expect("an option not written, set twice in one edit: the last value, on one added line", twice,
+           [("look_every_rounds", 1, 1), ("look_every_rounds", 3, 1), ("placing", "largest_gap", 1)])
 
 
 def run_module() -> types.ModuleType:
