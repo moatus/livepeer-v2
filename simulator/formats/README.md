@@ -270,12 +270,16 @@ N(R) of the round it is bought in, where the claims of that round and the
 mint of its validator shares pay them; what nodes do not earn stays in
 Claims after the run, which does not close it. `run.json`'s
 `split_millionths` is the split in force for the run. Each buy that took
-effect and did not burn all it took holds, after `bought`, `credited`: the
+effect and did not burn all it took holds, as its last key (after `bought`,
+and with buys on schedule after `tickets_before`), `credited`: the
 `treasury_wei`, `validators_wei` and `nodes_wei` it credited, each a whole
 number of wei as a string, summing to `lpt_out_wei` less `burned_wei`.
 A buy that burned all it took has no `credited`, as a record from before
-the key has none; the reader refuses `credited` on any other step, or one
-that does not sum to what was not burned.
+the key has none; the reader refuses `credited` on a poke, on a refused
+buy, in another place or shape, or not summing to what was not burned.
+So far this is the format alone: a file that sets the cuts is read, but
+the fast way refuses to run it, and no run yet records or checks
+`credited`.
 
 **Traders.** `[[traders]]` names a trader (`count` as for any entry) with
 `strategy = "path"` (another is `UNKNOWN_NAME`) and that strategy's one
@@ -902,7 +906,7 @@ run's `split_millionths` of what is bought (`burn`, `treasury`, `validator`), th
 the Broker held before and after (`held_before_micro_usdc`, `held_after_micro_usdc`), and each `step`
 (`seed`, `poke`, `buy`) with its `chain_round`, its block's `time`, its `refused` code and arguments or
 null, and for a buy that took effect `bought`, the `Bought` event's `usdc_in_micro_usdc`,
-`lpt_out_wei`, `burned_wei`, `max_in_micro_usdc` and `twap_x112`, then `credited` where the
+`lpt_out_wei`, `burned_wei`, `max_in_micro_usdc` and `twap_x112`, and last `credited` where the
 buyback's cuts say (above); with buys on schedule, every
 step, the seed and the poke at setup, then each buy and each poke after a refused one, also holds its
 file `round` (null at setup and in the round after the last), `block` and transaction `index` (null

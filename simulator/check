@@ -2504,34 +2504,67 @@ def check_buyback_cuts(_: scenario.Scenario) -> None:
     later = text.replace("rounds = 6", "rounds = 9", 1) + "\n[[announcements]]\nround = 1\nvalues = { buyback_treasury_ppm = 1 }\n"
     refused(("an announcement of a cut", later),
             code=scenario.UNKNOWN_NAME)
-    s, run, _, _ = record.read(FORMATS / "live-buyback")
-    expect("live-buyback's buy has no credit", [x for x in run["buyback"]["steps"] if "credited" in x], [])
-    bought = copy.deepcopy(run)
-    buy = next(x for x in bought["buyback"]["steps"] if x["action"] == "buy")
-    lpt = int(buy["bought"]["lpt_out_wei"])
-    buy["bought"]["burned_wei"] = str(lpt * 6 // 10)
-    rest = lpt - lpt * 6 // 10
-    buy["credited"] = {"treasury_wei": str(rest // 4), "validators_wei": str(rest // 4),
-                       "nodes_wei": str(rest - 2 * (rest // 4))}
-    try:
-        record.check_run(bought)
-    except record.RecordError as error:
-        FAILURES.append(f"a buy credited with what it did not burn: {error}")
-    for what, change in (("credited one wei more than the rest", lambda b, c: c.update(nodes_wei=str(int(c["nodes_wei"]) + 1))),
-                         ("credited a key short", lambda b, c: c.pop("nodes_wei")),
-                         ("credited out of order", lambda b, c: c.update(treasury_wei=c.pop("treasury_wei"))),
-                         ("credited as a number", lambda b, c: c.update(treasury_wei=int(c["treasury_wei"]))),
-                         ("credited when all was burned", lambda b, c: (b["bought"].update(burned_wei=b["bought"]["lpt_out_wei"]),
-                                                                       c.update(treasury_wei="0", validators_wei="0", nodes_wei="0"))),
-                         ("credited when it bought nothing", lambda b, c: b.update(bought=None))):
-        forged = copy.deepcopy(bought)
-        step = next(x for x in forged["buyback"]["steps"] if x["action"] == "buy")
-        change(step, step["credited"])
+    def credit(step: dict) -> None:
+        """The step's buy made to burn 6/10 of what it bought and credit the rest."""
+        lpt = int(step["bought"]["lpt_out_wei"])
+        step["bought"]["burned_wei"] = str(lpt * 6 // 10)
+        rest = lpt - lpt * 6 // 10
+        step["credited"] = {"treasury_wei": str(rest // 4), "validators_wei": str(rest // 4),
+                            "nodes_wei": str(rest - 2 * (rest // 4))}
+
+    def poke_credited(steps: list[dict], buy: dict) -> None:
+        poke = next(x for x in steps if x["action"] == "poke")
+        poke.update(bought=copy.deepcopy(buy["bought"]), credited=copy.deepcopy(buy["credited"]))
+    changes = {"one wei more than the rest": lambda b, c, _: c.update(nodes_wei=str(int(c["nodes_wei"]) + 1)),
+               "a key short": lambda b, c, _: c.pop("nodes_wei"),
+               "out of order": lambda b, c, _: c.update(treasury_wei=c.pop("treasury_wei")),
+               "as a number": lambda b, c, _: c.update(treasury_wei=int(c["treasury_wei"])),
+               "as a digit that is not 0 to 9": lambda b, c, _: c.update(treasury_wei="\u00b2"),
+               "as more digits than a uint256 has": lambda b, c, _: c.update(treasury_wei="1" * 5000),
+               "when all was burned": lambda b, c, _: (b["bought"].update(burned_wei=b["bought"]["lpt_out_wei"]),
+                                                       c.update(treasury_wei="0", validators_wei="0", nodes_wei="0")),
+               "when it bought nothing": lambda b, c, _: b.update(bought=None),
+               "on a refused buy that has a receipt": lambda b, c, _: b.update(refused={"code": "SLIPPAGE", "args": ["1", "2"]}),
+               "on a poke that has a receipt": lambda b, c, steps: poke_credited(steps, b)}
+    for name in ("live-buyback", "live-market"):  # one buy after the drain, buys on schedule
+        _, run, _, _ = record.read(FORMATS / name)
+        expect(f"{name}'s buys have no credit", [x for x in run["buyback"]["steps"] if "credited" in x], [])
+        bought = copy.deepcopy(run)
+        credit(next(x for x in bought["buyback"]["steps"] if x["action"] == "buy" and x["bought"]))
         try:
-            record.check_run(forged)
-            FAILURES.append(f"a run.json with a buy {what} was read")
+            record.check_run(bought)
+        except record.RecordError as error:
+            FAILURES.append(f"{name}: a buy credited with what it did not burn, credited its last key: {error}")
+        cases = dict(changes)
+        if name == "live-market":
+            cases["before tickets_before"] = lambda b, c, _: b.update(tickets_before=b.pop("tickets_before"))
+        for what, change in cases.items():
+            forged = copy.deepcopy(bought)
+            step = next(x for x in forged["buyback"]["steps"] if "credited" in x)
+            change(step, step["credited"], forged["buyback"]["steps"])
+            try:
+                record.check_run(forged)
+                FAILURES.append(f"{name}: a run.json with a buy credited {what} was read")
+            except record.RecordError:
+                pass
+            except Exception as error:  # noqa: BLE001 - an escape is the failure being checked
+                FAILURES.append(f"{name}: a buy credited {what} escaped the reader as {type(error).__name__}")
+    # Through the reader of a run folder: a malformed amount is a refusal of the record.
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / "run"
+        shutil.copytree(FORMATS / "live-buyback", folder)
+        run = json.loads((folder / "run.json").read_text())
+        buy = next(x for x in run["buyback"]["steps"] if x["action"] == "buy")
+        credit(buy)
+        buy["credited"]["nodes_wei"] = "\u00b2"
+        (folder / "run.json").write_text(json.dumps(run))
+        try:
+            record.read(folder)
+            FAILURES.append("a run folder whose buy credited a malformed amount was read")
         except record.RecordError:
             pass
+        except Exception as error:  # noqa: BLE001 - an escape is the failure being checked
+            FAILURES.append(f"a run folder whose buy credited a malformed amount escaped as {type(error).__name__}")
 
 
 def deployment_stand_ins(run: dict) -> list[str]:

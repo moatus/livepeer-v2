@@ -9,6 +9,7 @@ module reads no chain, demo or running process.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import figures
@@ -82,9 +83,11 @@ RECEIVED = {"usdc_micro_usdc": "lpt_out_wei", "lpt_wei": "usdc_out_micro_usdc"}
 ANNOUNCE = ("round", "who", "act", "group", "values", "counts_from_round", "outcome")
 BUYBACK_ACTIONS = ("seed", "poke", "buy")  # what a live run's buyback holds, in order
 BOUGHT = ("usdc_in_micro_usdc", "lpt_out_wei", "burned_wei", "max_in_micro_usdc", "twap_x112")
-# After a buy's `bought`, where what it bought and did not burn went (R-28):
-# present only when that is above 0; a record from before it has no key.
+# A buy's last key, after `bought` (and with buys on schedule, `tickets_before`):
+# where what it bought and did not burn went (R-28), present only when that is
+# above 0; a record from before it has no key.
 CREDITED = ("treasury_wei", "validators_wei", "nodes_wei")
+WEI = re.compile(r"[0-9]{1,78}")  # a uint256 in decimal
 EXPLORER = ("block", "chain_block", "names", "rounds")
 EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei", "fee_share_ppm", "stake_share_ppm")
 CHANGED = ("name", "value", "rulebook", "counts_from_chain_round")
@@ -583,20 +586,19 @@ def check_run(run: dict) -> None:
 
 
 def check_credited(step: dict) -> None:
-    """A buy's `credited`: on a buy that took effect, each amount in wei, and
+    """A buy's `credited`, the step's last key: on a buy that took effect
+    (not refused, with a receipt), each amount a whole number of wei, and
     together what it bought less what it burned, which is above 0."""
     where = f"run.json buyback {step['action']} of chain round {step['chain_round']}: credited"
     keys(where, step["credited"], CREDITED)
-    if not all(isinstance(v, str) and v.isdigit() for v in step["credited"].values()):
-        raise RecordError(f"{where} {step['credited']!r}, each a whole number of wei")
-    if step["bought"] is None:
-        raise RecordError(f"{where} on a step that bought nothing")
-    try:
-        rest = int(step["bought"]["lpt_out_wei"]) - int(step["bought"]["burned_wei"])
-    except (TypeError, ValueError):
-        raise RecordError(f"{where}: its bought {step['bought']!r} is not in wei") from None
-    if rest <= 0 or sum(int(v) for v in step["credited"].values()) != rest:
-        raise RecordError(f"{where} sums to {sum(int(v) for v in step['credited'].values())}, what was bought and not"
+    if step["action"] != "buy" or step["refused"] is not None or step["bought"] is None:
+        raise RecordError(f"{where} on a step that is not a buy that took effect")
+    amounts = [step["credited"][k] for k in CREDITED] + [step["bought"].get(k) for k in ("lpt_out_wei", "burned_wei")]
+    if not all(isinstance(v, str) and WEI.fullmatch(v) for v in amounts):
+        raise RecordError(f"{where} {step['credited']!r} and bought {step['bought']!r}: each amount a whole number of wei")
+    rest = int(step["bought"]["lpt_out_wei"]) - int(step["bought"]["burned_wei"])
+    if rest <= 0 or sum(int(step["credited"][k]) for k in CREDITED) != rest:
+        raise RecordError(f"{where} sums to {sum(int(step['credited'][k]) for k in CREDITED)}, what was bought and not"
                           f" burned is {rest}")
 
 
