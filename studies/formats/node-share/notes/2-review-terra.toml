@@ -1,0 +1,8 @@
+kind = "review"
+by = "Terra"
+model = "openai/gpt-5"
+written = "2026-12-05"
+about = "0000000000000000000000000000000000000000000000000000000000000000"
+verdict = "holds-if"
+finding = 1
+text = """Holds where every job has one price and the node shares no fee with delegators. At one seed it says nothing of how far the margin spreads; a node whose cost is above 65% of its price does not cover its job at this split."""

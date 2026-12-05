@@ -1,0 +1,8 @@
+kind = "review"
+by = "Terra"
+model = "openai/gpt-5"
+written = "2026-12-05"
+about = "0000000000000000000000000000000000000000000000000000000000000000"
+verdict = "holds-if"
+finding = 1
+text = """Holds where every job has one price, of a finding nobody wrote."""

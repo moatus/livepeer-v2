@@ -1,0 +1,15 @@
+question = "How much of a job fee can the network take before a node with no stake cannot cover the job?"
+decision = "The node's share of a fee at deployment"
+by = "Sol"
+model = "anthropic/claude-opus-5-5"
+seeds = [41]
+
+[[settings]]
+name = "small"
+scenario = "settings/small.toml"
+says = "Nodes with no, 100 and 900 LPT. The entrant's job costs 0.32 of its 0.50 USDC price (assumed). One buy after the drain"
+
+[[variants]]
+name = "node-65"
+says = "The node keeps 65% of each fee"
+set = { "deployment.node_cut_millionths" = 650000 }

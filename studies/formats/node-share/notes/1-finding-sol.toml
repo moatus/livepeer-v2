@@ -1,0 +1,7 @@
+kind = "finding"
+by = "Sol"
+model = "anthropic/claude-opus-5-5"
+written = "2026-12-05"
+about = "0000000000000000000000000000000000000000000000000000000000000000"
+text = """At 65% the node with no stake still covers its jobs, by 5,000 micro-USDC a job: it served 51 jobs in both runs and kept 16,575,000 micro-USDC against 25,500,000, over an assumed cost of 16,320,000, so its margin fell from 9,180,000 to 255,000. The 32,865,000 micro-USDC the network took bought and burned 16.38 LPT, and the LPT minted did not change."""
+assumes = """The entrant's cost of 320,000 micro-USDC a job, which the setting assumes; one price for every job; one seed; and apps and nodes that do not change what they do when the split changes."""

@@ -1,0 +1,53 @@
+# Three nodes with no, 100 and 900 LPT of their own, one app that sends each
+# 4 jobs a round, and a holder on the largest. The entrant's job costs
+# 320,000 of its 500,000 micro-USDC price (assumed). The node keeps the whole
+# fee. One buy after the drain, from a pool of 2,000,000 micro-USDC per LPT.
+# The validator set size is 4, not the rulebook's, so that every cell
+# announces a [deployment] value and starts on the same chain round.
+name = "small"
+seed = 41
+rounds = 12
+
+[deployment]
+node_cut_millionths = 1000000
+validator_set_size = 4
+
+[buyback]
+pool_lpt = 1000000
+pool_usdc_micro_usdc = 2000000000000
+
+[capabilities]
+entrant = { runner = "hello-world" }
+little = { runner = "hello-world" }
+ample = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "entrant"
+self_stake_lpt = 0
+strategy = "claim_due"
+offers = [{ capability = "entrant", price_micro_usdc = 500000, capacity = 8, cost_micro_usdc = 320000 }]
+
+[[orchestrators]]
+name = "little"
+self_stake_lpt = 100
+strategy = "claim_due"
+offers = [{ capability = "little", price_micro_usdc = 600000, capacity = 8, cost_micro_usdc = 300000 }]
+
+[[orchestrators]]
+name = "ample"
+self_stake_lpt = 900
+strategy = "claim_due"
+offers = [{ capability = "ample", price_micro_usdc = 800000, capacity = 8, cost_micro_usdc = 400000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { entrant = 4, little = 4, ample = 4 }
+vary_millionths = 500000
+
+[[delegators]]
+name = "holder"
+lpt = 100
+start_on = "ample"
+strategy = "hold"
