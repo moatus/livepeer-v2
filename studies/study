@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Run a study and say where it stands (formats/README.md).
+
+    studies/study run <folder>
+    studies/study check <folder>
+
+`run`, with no current scorecard, runs every cell the fast way into
+<folder>/runs/ (emptied first, so every figure is this checkout's) and
+writes scorecard.json and page.html. With a current one, a scorecard of the
+folder's inputs whose digest is its figures', it runs every cell again in a
+scratch folder, compares every value and every null's reason, and says
+`same` or what differs; it never replaces a current scorecard (delete it to
+make a new one) and writes nothing. `check` reads the folder and its
+scorecard and gives its standing, `not run` or `draft`, with the facts; given a
+folder of studies, one entry each.
+
+One JSON object on standard output; lines for a person on standard error.
+Exit 0 done, 1 refused or differs, 2 could not run, 64 usage.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import folder  # noqa: E402
+import scorecard  # noqa: E402
+import sweep  # noqa: E402
+
+
+def say(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+def usage(why: str | None = None) -> int:
+    if why:
+        say(f"usage: {why}")
+    say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:4]))
+    return 64
+
+
+def printed(out: dict, code: int) -> int:
+    print(json.dumps(out))
+    return code
+
+
+def run(path: Path) -> int:
+    out = {"study": path.name, "digest": None, "cells": None, "same": None, "differs": None, "standing": None,
+           "refused": None}
+    try:
+        study = folder.read(path)
+        out["cells"] = len(study.cells)
+        scorecard.before_running(study)
+        card = scorecard.current(study)
+        if card is not None:
+            say(f"{path}: a current scorecard, {card['digest']}: every cell runs again in a scratch folder")
+            with tempfile.TemporaryDirectory(prefix="study-") as scratch:
+                again = scorecard.build(study, scorecard.run_cells(study, Path(scratch), say), card["core"])
+            out["differs"] = scorecard.compare(card, again)
+            out["same"] = not out["differs"]
+            out["digest"], out["standing"] = card["digest"], scorecard.DRAFT
+            say("same" if out["same"] else f"differs: {len(out['differs'])} figure(s)")
+            return printed(out, 0 if out["same"] else 1)
+        commit = scorecard.core()
+        shutil.rmtree(path / sweep.RUNS, ignore_errors=True)  # a run folder holds no commit: every cell is made anew
+        say(f"{path}: {len(study.cells)} cell(s), each run the fast way")
+        card = scorecard.build(study, scorecard.run_cells(study, path, say), commit)
+        sweep.write(path / scorecard.SCORECARD, json.dumps(card, indent=1, ensure_ascii=False) + "\n")
+        sweep.write(path / scorecard.PAGE, scorecard.page(study, card))
+        out["digest"], out["standing"] = card["digest"], scorecard.DRAFT
+        say(f"wrote {scorecard.SCORECARD} and {scorecard.PAGE}: {card['digest']}")
+        return printed(out, 0)
+    except folder.Refused as error:
+        out["refused"] = str(error)
+        say(str(error))
+        return printed(out, 1)
+    except (scorecard.CouldNotRun, KeyboardInterrupt) as error:
+        out["refused"] = f"could not run: {error or 'stopped'}"
+        say(out["refused"])
+        return printed(out, 2)
+
+
+def check_one(path: Path) -> dict:
+    out = {"standing": None, "facts": None, "candidate": None, "refused": None}
+    try:
+        study = folder.read(path)
+        card = scorecard.current(study)
+    except folder.Refused as error:
+        out["refused"] = str(error)
+        return out
+    if card is None:
+        out["standing"] = scorecard.NOT_RUN
+        return out
+    out["standing"], out["facts"], out["candidate"] = scorecard.DRAFT, scorecard.facts(study, card), \
+        scorecard.candidates(card)
+    return out
+
+
+def check(path: Path) -> int:
+    if (path / folder.STUDY).is_file():
+        out = check_one(path)
+        say(out["refused"] or out["standing"])
+        return printed(out, 1 if out["refused"] else 0)
+    studies = sorted(p for p in path.iterdir() if (p / folder.STUDY).is_file()) if path.is_dir() else []
+    if not studies:
+        return usage(f"{path} holds no {folder.STUDY} and no folder that does")
+    out = [{"study": p.name, **check_one(p)} for p in studies]
+    for x in out:
+        say(f"{x['study']}: {x['refused'] or x['standing']}")
+    return printed({"studies": out}, 1 if any(x["refused"] for x in out) else 0)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[0] not in ("run", "check"):
+        return usage("one command, run or check, and one folder" + (
+            "; --by and --model, and the rerun note, are not written yet" if any(a.startswith("--") for a in argv)
+            else ""))
+    path = Path(argv[1])
+    return run(path) if argv[0] == "run" else check(path)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

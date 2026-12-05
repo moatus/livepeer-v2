@@ -1,0 +1,41 @@
+# simulator/two-apps.toml with a [deployment] and a [buyback] added: two apps
+# pay one node with 1,000 LPT of its own for one capability at one price, for
+# three rounds, and the network's part of each fee buys LPT after the drain,
+# from a pool of 2,000,000 micro-USDC per LPT, and burns it. The node cut is
+# the rulebook's, written here so that a variant can set it. The validator
+# set size is 4, not the rulebook's, so that every cell announces a
+# [deployment] value and starts on the same chain round.
+name = "two-apps"
+seed = 7
+rounds = 3
+
+[deployment]
+node_cut_millionths = 500000
+validator_set_size = 4
+
+[buyback]
+pool_lpt = 1000000
+pool_usdc_micro_usdc = 2000000000000
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [
+  { capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }
+vary_millionths = 500000

@@ -1,0 +1,15 @@
+question = "When the node keeps 65% of each fee instead of 50%, how much less LPT does the buyback burn, and how much more USDC does the node keep?"
+decision = "The node's share of a fee at deployment"
+by = "Opus"
+model = "anthropic/claude-opus-5-5"
+seeds = [7, 8]
+
+[[settings]]
+name = "two-apps"
+scenario = "settings/two-apps.toml"
+says = "One node with 1,000 LPT, two apps, three rounds: simulator/two-apps.toml with the rulebook's node cut written out, a validator set size of 4 so that every cell starts on one chain round, and one buy after the drain. The job costs the node 0.06 USDC against its 0.25 USDC price (assumed); the pool's price is the file's, and nothing outside it moves it"
+
+[[variants]]
+name = "node-65"
+says = "The node keeps 65% of each fee"
+set = { "deployment.node_cut_millionths" = 650000 }

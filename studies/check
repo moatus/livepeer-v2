@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """The studies' fast check: the study formats in formats/ against the study
-folder's reader. Runs nothing; seconds.
+folder's reader; `study run` on the format's example, whose figures are the
+worked ones below, and on changes of it that it must refuse; and each study
+that ships run again, which must give its scorecard's figures. Every run is
+the fast way; seconds.
 
 Exit 0 passed, 1 failed, 2 could not run.
 """
 from __future__ import annotations
 
+import json
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -14,11 +20,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 FORMATS = HERE / "formats"
 EXAMPLE = FORMATS / "node-share"
+STUDY = HERE / "study"
 sys.path.insert(0, str(HERE))
 
 try:
     import folder
     import scenario
+    import scorecard
 except ImportError as error:
     print(f"could not run: {error}")
     sys.exit(2)
@@ -246,10 +254,214 @@ def check_cases() -> None:
                 FAILURES.append(f"{what} was refused: {error}")
 
 
+# --- running a study -------------------------------------------------------------
+
+# The example's two cells, small at seed 41, worked by hand from the records
+# of the fee-split study the example is cut from: every figure the scorecard
+# gives them. Two LPT amounts were worked to three decimals of an LPT; the
+# rest are exact. Their differences are the variant's less the baseline's.
+NULL_OWNERS = {"value": None, "why": "not_applicable", "note": "the scenario names no owner"}
+WORKED_BASELINE = {
+    "no_stake.jobs": 51, "no_stake.fees_micro_usdc": 25500000, "no_stake.kept_micro_usdc": 25500000,
+    "no_stake.cost_micro_usdc": 16320000, "no_stake.reward": "none_earned", "no_stake.cash_run_micro_usdc": 320000,
+    "no_stake.cash_to_delay_micro_usdc": 320000, "minted_wei": "2403870982179981269734", "burned_wei": "0",
+    "net_wei": "2403870982179981269734", "earned_unminted_wei": "2892021417064398638621", "buy.usdc_micro_usdc": 0,
+    "buy.lpt_wei": "0", "buy.held_after_micro_usdc": 0, "buy.bonded_wei": "0", "buy.free_wei": "0",
+    "capital_used_millionths": 474639, "largest_stake_share_end_millionths": 909090,
+    "largest_stake_share_max_millionths": 909090, "kinds.apps.usdc_micro_usdc": -93900000, "kinds.apps.lpt_wei": "0",
+    "kinds.operators.usdc_micro_usdc": 43380000, "kinds.operators.lpt_wei": "2205.860",
+    "kinds.delegators.usdc_micro_usdc": 0, "kinds.delegators.lpt_wei": "198.011", "kinds.unallocated_wei": "5",
+    "owners.usdc_micro_usdc": NULL_OWNERS, "owners.lpt_wei": NULL_OWNERS,
+    "self_pay.break_even_micro_usdc_per_lpt": "missing", "self_pay.k_millionths": "missing"}
+WORKED = {
+    "small/baseline/41": WORKED_BASELINE,
+    "small/node-65/41": {**WORKED_BASELINE, "no_stake.kept_micro_usdc": 16575000,
+                         "burned_wei": "16382934095073176261", "net_wei": "2387488048084908093473",
+                         "buy.usdc_micro_usdc": 32865000, "buy.lpt_wei": "16382934095073176261",
+                         "kinds.operators.usdc_micro_usdc": 10515000},
+}
+TO_THREE = {"kinds.operators.lpt_wei", "kinds.delegators.lpt_wei"}  # worked to 0.001 LPT
+# With node-50 beside them, which keeps the rulebook's half, and at seeds 41 to 43.
+WORKED_NODE_50 = {"no_stake.cash_run_micro_usdc": 3820000, "no_stake.cash_to_delay_micro_usdc": 2210000}
+WORKED_SEEDS = {"node-65 less baseline, kinds.operators.usdc_micro_usdc": (-35070000, -32830000),
+                "node-65 less baseline, minted_wei": ("0", "0"),
+                "baseline minted_wei, in LPT to 0.01": ("2113.83", "2403.87")}
+NODE_50 = ('\n[[variants]]\nname = "node-50"\nsays = "The node keeps half of each fee, the rulebook\'s share"\n'
+           'set = { "deployment.node_cut_millionths" = 500000 }\n')
+ABSOLUTE = re.compile(r"(?<![\w<>/.:~-])/[\w.-]+/[\w.-]+|\b[A-Za-z]:\\|~/")
+
+
+def study(command: str, path: Path) -> tuple[int, dict]:
+    done = subprocess.run([sys.executable, str(STUDY), command, str(path)], capture_output=True, text=True,
+                          timeout=120)
+    try:
+        return done.returncode, json.loads(done.stdout)
+    except ValueError:
+        return done.returncode, {"printed": done.stdout, "said": done.stderr[-2000:]}
+
+
+def lpt(wei: str, places: int) -> str:
+    return f"{int(wei) / 10**18:.{places}f}"
+
+
+def worked(name: str, got: dict, want: dict) -> None:
+    for key, value in want.items():
+        x = got.get(key)
+        if key in TO_THREE and isinstance(x, str):
+            x = lpt(x, 3)
+        elif value == "missing" and isinstance(x, dict):
+            x = x.get("why")
+        expect(f"{name} {key}", x, value)
+    expect(f"{name}: the figures are the registry's, no more", list(got), list(want))
+
+
+def copied(tmp: str, name: str) -> Path:
+    at = Path(tmp) / name
+    shutil.copytree(EXAMPLE, at)
+    shutil.rmtree(at / "notes")
+    return at
+
+
+def check_worked() -> None:
+    """The example's pair gives the worked figures and their differences; run
+    again it is the same; a digit changed in its scorecard is refused, and a
+    figure changed with the digest made again differs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        at = copied(tmp, "pair")
+        code, out = study("run", at)
+        expect("the pair runs", (code, out.get("refused"), out.get("standing")), (0, None, "draft"))
+        card = json.loads((at / "scorecard.json").read_text())
+        cells = {scorecard.cell_name(c): c["figures"] for c in card["cells"]}
+        expect("the pair's cells", list(cells), list(WORKED))
+        for name, want in WORKED.items():
+            worked(name, cells.get(name, {}), want)
+        (diff,) = card["differences"] or [{}]
+        base, variant = cells["small/baseline/41"], cells["small/node-65/41"]
+        for key, b in base.items():
+            v = variant[key]
+            if key == "no_stake.reward":
+                want = {"baseline": b, "variant": v}
+            elif scorecard.null(v) or scorecard.null(b):
+                want = v if scorecard.null(v) else b
+            else:
+                want = int(v) - int(b)
+                want = str(want) if isinstance(v, str) else want
+            expect(f"the difference in {key}", diff.get("figures", {}).get(key), want)
+        expect("the margin's fall, kept less cost", [int(c["no_stake.kept_micro_usdc"]) - int(c["no_stake.cost_micro_usdc"])
+                                                    for c in (base, variant)], [9180000, 255000])
+        code, out = study("run", at)
+        expect("the pair run again", (code, out.get("same"), out.get("differs")), (0, True, []))
+        expect("a rerun leaves the scorecard as it was", json.loads((at / "scorecard.json").read_text()), card)
+        check_not_reconciled(at)
+        text = (at / "scorecard.json").read_text()
+        changed = text.replace('"no_stake.jobs": 51', '"no_stake.jobs": 52', 1)
+        expect("the scorecard holds the figure changed", changed != text, True)
+        (at / "scorecard.json").write_text(changed)
+        for command in ("check", "run"):
+            code, out = study(command, at)
+            expect(f"a digit changed in the scorecard, study {command}", (code, (out.get("refused") or "")[:18]),
+                   (1, "SCORECARD_DIFFERS:"))
+        card["cells"][0]["figures"]["no_stake.jobs"] = 52
+        card["digest"] = scorecard.digest(card)
+        (at / "scorecard.json").write_text(json.dumps(card))
+        code, out = study("run", at)
+        expect("a figure the rerun does not give", (code, out.get("same"), out.get("differs")),
+               (1, False, [{"cell": "small/baseline/41", "figure": "no_stake.jobs", "scorecard": "52", "rerun": "51"}]))
+
+
+def check_not_reconciled(at: Path) -> None:
+    """A run that ended other than RECONCILED, read where the scorecard reads
+    each cell's outcome, is refused and gives no scorecard."""
+    s = folder.read(at)
+    folders = [at / "runs" / c["run"] for c in json.loads((at / "scorecard.json").read_text())["cells"]]
+    run = folders[1] / "run.json"
+    record = json.loads(run.read_text())
+    record["outcome"] = {"code": "CALCULATOR_DIFFERS", "round": 3, "detail": "changed by the check"}
+    run.write_text(json.dumps(record))
+    try:
+        scorecard.build(s, folders, "0" * 40)
+    except folder.Refused as error:
+        expect("a cell not reconciled", (error.code, error.detail.split(":")[0]),
+               (scorecard.NOT_RECONCILED, "small/node-65/41"))
+    else:
+        FAILURES.append("a cell not reconciled was given a scorecard")
+
+
+def check_clock() -> None:
+    """With node-50 beside the pair, at seeds 41 to 43: node-50's cash and the
+    seed ranges are the worked ones; without the setting's set-size value,
+    node-50 starts on another chain round and the study is CLOCK_DIFFERS."""
+    with tempfile.TemporaryDirectory() as tmp:
+        at = copied(tmp, "three")
+        replace("seeds = [41]", "seeds = [41, 42, 43]")(at)
+        (at / "study.toml").write_text((at / "study.toml").read_text() + NODE_50)
+        code, out = study("run", at)
+        expect("node-50 beside the pair runs", (code, out.get("refused")), (0, None))
+        card = json.loads((at / "scorecard.json").read_text())
+        cells = {scorecard.cell_name(c): c["figures"] for c in card["cells"]}
+        for key, value in WORKED_NODE_50.items():
+            expect(f"small/node-50/41 {key}", cells.get("small/node-50/41", {}).get(key), value)
+        ranges = {r["variant"]: r for r in card["ranges"]}
+        got = {"node-65 less baseline, kinds.operators.usdc_micro_usdc":
+               ranges["node-65"]["differences"]["kinds.operators.usdc_micro_usdc"],
+               "node-65 less baseline, minted_wei": ranges["node-65"]["differences"]["minted_wei"],
+               "baseline minted_wei, in LPT to 0.01": {k: lpt(v, 2) for k, v in ranges[None]["figures"]["minted_wei"].items()}}
+        for key, (lo, hi) in WORKED_SEEDS.items():
+            expect(key, got[key], {"lowest": lo, "highest": hi})
+        replace("validator_set_size = 4\n", "", "settings/small.toml")(at)
+        code, out = study("run", at)
+        expect("without its set-size value", (code, (out.get("refused") or "").split(" starts")[0]),
+               (1, "CLOCK_DIFFERS: small/node-50/41"))
+        expect("the refusal names the fix", "validator_set_size" in (out.get("refused") or ""), True)
+
+
+def check_refused_before_running() -> None:
+    """A value the file does not hold, and a candidate, refuse the study before
+    anything runs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, old, new, why in (
+                ("no-value", "deployment.node_cut_millionths", "deployment.missing", folder.NOT_SET),
+                ("candidate", 'set = { "deployment.node_cut_millionths" = 650000 }', 'candidate = "bonded-buy"',
+                 scorecard.NO_CANDIDATE)):
+            at = copied(tmp, name)
+            replace(old, new)(at)
+            code, out = study("run", at)
+            expect(f"{name}: refused", (code, ":".join((out.get("refused") or "").split(":")[:3])),
+                   (1, f"{folder.SETTING_REFUSED}: small/node-65/41: {why}"))
+            expect(f"{name}: no run is left", (at / "runs").exists() or (at / "scorecard.json").exists(), False)
+
+
+def check_shipped() -> None:
+    """Each study that ships, run again: the same figures, a page that is its
+    scorecard's, no runs/ and no absolute path."""
+    shipped = sorted(p for p in HERE.iterdir() if (p / folder.STUDY).is_file())
+    expect("a study ships", len(shipped) >= 1, True)
+    for at in shipped:
+        for path in sorted(at.rglob("*")):
+            if path.is_file():
+                found = ABSOLUTE.search(path.read_text(encoding="utf-8", errors="replace"))
+                if found:
+                    FAILURES.append(f"{path.relative_to(HERE)} holds an absolute path: {found.group()}")
+        expect(f"{at.name} keeps no runs/", (at / "runs").exists(), False)
+        code, out = study("check", at)
+        expect(f"{at.name}'s standing", (code, out.get("standing")), (0, "draft"))
+        s = folder.read(at)
+        card = json.loads((at / "scorecard.json").read_text())
+        expect(f"{at.name}'s page is its scorecard's", (at / "page.html").read_text() == scorecard.page(s, card), True)
+        with tempfile.TemporaryDirectory() as tmp:  # a scorecard that is not current is written there, not here
+            code, out = study("run", shutil.copytree(at, Path(tmp) / at.name))
+        expect(f"{at.name} run again", (code, out.get("same"), out.get("differs"), out.get("refused")),
+               (0, True, [], None))
+
+
 def main() -> int:
     for name, step in (("the example reads", check_example), ("each wrong folder is refused", check_wrong),
                        ("what the reader takes and refuses", check_cases),
-                       ("a value set that renames an entry", check_renamed)):
+                       ("a value set that renames an entry", check_renamed),
+                       ("the example's pair gives the worked figures", check_worked),
+                       ("like with like", check_clock),
+                       ("refused before anything runs", check_refused_before_running),
+                       ("the studies that ship, run again", check_shipped)):
         before = len(FAILURES)
         print(name)
         try:
