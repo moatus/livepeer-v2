@@ -2473,6 +2473,67 @@ def check_moving(_: scenario.Scenario) -> None:
     expect("live-start's stand-ins for them", deployment_stand_ins(shown), record.stand_ins(s))
 
 
+def check_buyback_cuts(_: scenario.Scenario) -> None:
+    """[deployment] takes the buyback's cuts (R-25 group 8) in its ranges, the
+    two cuts together at most the whole; an announcement does not take them;
+    a buy's `credited` reads, and is refused unless it is the rest in wei."""
+    text = (FORMATS / "moving-stake.toml").read_text()
+    deploy = "reward_delay_rounds = 1 "
+
+    def cuts(burn: int, treasury: int | None = None, validator: int | None = None) -> str:
+        return text.replace(deploy, f"buyback_burn_ppm = {burn}\n"
+                            + (f"buyback_treasury_ppm = {treasury}\n" if treasury is not None else "")
+                            + (f"buyback_validator_ppm = {validator}\n" if validator is not None else "") + deploy)
+    changed = scenario.parse(cuts(600000, 250000, 250000)).deployment
+    expect("the buyback's cuts in [deployment]", (changed, dict(scenario.announcements(changed))["buyback-cuts"]),
+           ({"buyback_burn_ppm": 600000, "buyback_treasury_ppm": 250000, "buyback_validator_ppm": 250000,
+             "reward_delay_rounds": 1, "unbonding_period_rounds": 2}, [600000, 250000, 250000]))
+    expect("a burn alone, announced with the rulebook's cuts",
+           dict(scenario.announcements(scenario.parse(cuts(0)).deployment))["buyback-cuts"], [0, 0, 0])
+    expect("cuts that make the whole together",
+           dict(scenario.announcements(scenario.parse(cuts(900000, 400000, 600000)).deployment))["buyback-cuts"],
+           [900000, 400000, 600000])
+    expect("the rulebook's cuts are no change", scenario.parse(cuts(1000000, 0, 0)).deployment,
+           {"reward_delay_rounds": 1, "unbonding_period_rounds": 2})
+    refused(("cuts above the whole together", cuts(600000, 500001, 500000)),
+            ("a burn above the whole", cuts(1000001)), ("a negative burn", cuts(-1)),
+            ("a validators' cut above the whole", cuts(600000, 0, 1000001)),
+            ("cuts above the whole, and emission shares that are not", cuts(600000, 600000, 400001).replace(
+                deploy, "node_emission_share_millionths = 1\n" + deploy)),
+            code=scenario.VALUE_OUT_OF_RANGE)
+    later = text.replace("rounds = 6", "rounds = 9", 1) + "\n[[announcements]]\nround = 1\nvalues = { buyback_treasury_ppm = 1 }\n"
+    refused(("an announcement of a cut", later),
+            code=scenario.UNKNOWN_NAME)
+    s, run, _, _ = record.read(FORMATS / "live-buyback")
+    expect("live-buyback's buy has no credit", [x for x in run["buyback"]["steps"] if "credited" in x], [])
+    bought = copy.deepcopy(run)
+    buy = next(x for x in bought["buyback"]["steps"] if x["action"] == "buy")
+    lpt = int(buy["bought"]["lpt_out_wei"])
+    buy["bought"]["burned_wei"] = str(lpt * 6 // 10)
+    rest = lpt - lpt * 6 // 10
+    buy["credited"] = {"treasury_wei": str(rest // 4), "validators_wei": str(rest // 4),
+                       "nodes_wei": str(rest - 2 * (rest // 4))}
+    try:
+        record.check_run(bought)
+    except record.RecordError as error:
+        FAILURES.append(f"a buy credited with what it did not burn: {error}")
+    for what, change in (("credited one wei more than the rest", lambda b, c: c.update(nodes_wei=str(int(c["nodes_wei"]) + 1))),
+                         ("credited a key short", lambda b, c: c.pop("nodes_wei")),
+                         ("credited out of order", lambda b, c: c.update(treasury_wei=c.pop("treasury_wei"))),
+                         ("credited as a number", lambda b, c: c.update(treasury_wei=int(c["treasury_wei"]))),
+                         ("credited when all was burned", lambda b, c: (b["bought"].update(burned_wei=b["bought"]["lpt_out_wei"]),
+                                                                       c.update(treasury_wei="0", validators_wei="0", nodes_wei="0"))),
+                         ("credited when it bought nothing", lambda b, c: b.update(bought=None))):
+        forged = copy.deepcopy(bought)
+        step = next(x for x in forged["buyback"]["steps"] if x["action"] == "buy")
+        change(step, step["credited"])
+        try:
+            record.check_run(forged)
+            FAILURES.append(f"a run.json with a buy {what} was read")
+        except record.RecordError:
+            pass
+
+
 def deployment_stand_ins(run: dict) -> list[str]:
     """The stand-ins a run.json lists for its [deployment]'s changed values."""
     return [x for x in run["stand_ins"] if x.endswith("([deployment])")]
@@ -4840,7 +4901,8 @@ def main() -> int:
 
 def steps(s: scenario.Scenario) -> int:
     for name, step in (("first-loop.toml reads", check_scenario), ("each wrong file is refused", check_wrong),
-                       ("routes and demand steps", check_routes), ("decide", check_decide),
+                       ("routes and demand steps", check_routes),
+                       ("the buyback's cuts in [deployment], and a buy's credit", check_buyback_cuts), ("decide", check_decide),
                        ("jobs at once, and what a refused job books", check_at_once),
                        ("a gateway app's tasks and terms", check_gateway_app),
                        ("a gateway app's calls joined to what they paid", check_gateway_join),

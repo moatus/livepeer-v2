@@ -82,6 +82,9 @@ RECEIVED = {"usdc_micro_usdc": "lpt_out_wei", "lpt_wei": "usdc_out_micro_usdc"}
 ANNOUNCE = ("round", "who", "act", "group", "values", "counts_from_round", "outcome")
 BUYBACK_ACTIONS = ("seed", "poke", "buy")  # what a live run's buyback holds, in order
 BOUGHT = ("usdc_in_micro_usdc", "lpt_out_wei", "burned_wei", "max_in_micro_usdc", "twap_x112")
+# After a buy's `bought`, where what it bought and did not burn went (R-28):
+# present only when that is above 0; a record from before it has no key.
+CREDITED = ("treasury_wei", "validators_wei", "nodes_wei")
 EXPLORER = ("block", "chain_block", "names", "rounds")
 EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei", "fee_share_ppm", "stake_share_ppm")
 CHANGED = ("name", "value", "rulebook", "counts_from_chain_round")
@@ -565,16 +568,36 @@ def check_run(run: dict) -> None:
     if run.get("buyback") is not None:
         keys("run.json buyback", run["buyback"], BUYBACK)
         for step in run["buyback"]["steps"]:
-            keys("run.json buyback step", step, BUYBACK_STEP if "round" not in step else
-                 SCHEDULED_BUY if step["action"] == "buy" else SCHEDULED_STEP)
+            keys("run.json buyback step", step, (BUYBACK_STEP if "round" not in step else
+                 SCHEDULED_BUY if step["action"] == "buy" else SCHEDULED_STEP) + (("credited",) if "credited" in step else ()))
             if step["bought"] is not None:
                 keys("run.json buyback bought", step["bought"], BOUGHT)
+            if "credited" in step:
+                check_credited(step)
     keys("run.json explorer", run["explorer"], EXPLORER)
     for r, figs in run["explorer"]["rounds"].items():
         keys(f"run.json explorer round {r}", figs, EXPLORER_ROUND)
     for changed in run["changed_parameters"]:
         keys("run.json changed parameter", changed, ANNOUNCED if "announced_chain_round" in changed else CHANGED)
     keys("run.json outcome", run["outcome"], OUTCOME)
+
+
+def check_credited(step: dict) -> None:
+    """A buy's `credited`: on a buy that took effect, each amount in wei, and
+    together what it bought less what it burned, which is above 0."""
+    where = f"run.json buyback {step['action']} of chain round {step['chain_round']}: credited"
+    keys(where, step["credited"], CREDITED)
+    if not all(isinstance(v, str) and v.isdigit() for v in step["credited"].values()):
+        raise RecordError(f"{where} {step['credited']!r}, each a whole number of wei")
+    if step["bought"] is None:
+        raise RecordError(f"{where} on a step that bought nothing")
+    try:
+        rest = int(step["bought"]["lpt_out_wei"]) - int(step["bought"]["burned_wei"])
+    except (TypeError, ValueError):
+        raise RecordError(f"{where}: its bought {step['bought']!r} is not in wei") from None
+    if rest <= 0 or sum(int(v) for v in step["credited"].values()) != rest:
+        raise RecordError(f"{where} sums to {sum(int(v) for v in step['credited'].values())}, what was bought and not"
+                          f" burned is {rest}")
 
 
 def check_fault(f: dict) -> None:

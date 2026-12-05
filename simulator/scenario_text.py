@@ -193,6 +193,9 @@ WORDS = {
     "treasury_emission_share_millionths": "Treasury's share of new LPT, millionths",
     "reward_delay_rounds": "Reward delay, rounds", "validator_set_size": "Validator set size, nodes",
     "unbonding_period_rounds": "Unbonding period, rounds",
+    "buyback_burn_ppm": "Share of bought LPT burned, millionths",
+    "buyback_treasury_ppm": "Treasury's share of bought LPT not burned, millionths",
+    "buyback_validator_ppm": "Validators' share of bought LPT not burned, millionths",
 }
 # A gateway app's demand: it counts tasks, each `steps` calls (jobs) to one node.
 TASKS = "{} demand, tasks a round"

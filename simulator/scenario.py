@@ -47,8 +47,10 @@ VALIDATOR_OPTIONS = {"late": (("late_rounds",), ()), "colluding": ((), ("validat
 # names, with R-25's group and range for each. A changed value comes into force
 # by the authority's announcement, before the file's round 1. A group named in
 # part takes the rulebook's values for the rest. R-25 lets the schedule (group 3)
-# and the buyback groups (8 to 10) change too; the simulator does not change
-# them, and refuses them UNKNOWN_NAME.
+# and the buyback values (groups 9 and 10) change too; the simulator does not
+# change them, and refuses them UNKNOWN_NAME. The buyback's cuts (group 8) are
+# set for the whole run, in [deployment] only: an announcement of them during
+# the run is refused UNKNOWN_NAME, as the buyback case reads them fixed for the run.
 MOST_ROUNDS = 840
 ADJUSTABLE = {
     "node_cut_millionths": ("fee", 0, MILLION),
@@ -58,9 +60,15 @@ ADJUSTABLE = {
     "reward_delay_rounds": ("reward-delay", 1, MOST_ROUNDS),
     "validator_set_size": ("set-size", None, 33),  # from the size in force
     "unbonding_period_rounds": ("unbonding", 1, MOST_ROUNDS),
+    # Group 8 is not an identity (R-25): the burn is a share of what is bought,
+    # the two cuts shares of what is not burned, together at most the whole.
+    "buyback_burn_ppm": ("buyback-cuts", 0, MILLION),
+    "buyback_treasury_ppm": ("buyback-cuts", 0, MILLION),
+    "buyback_validator_ppm": ("buyback-cuts", 0, MILLION),
 }
-NOT_TAKEN = ("emission_half_life_rounds", "buyback_burn_ppm", "buyback_treasury_ppm", "buyback_validator_ppm",
-             "buyback_twap_seconds", "buyback_max_slippage_ppm", "buyback_every_rounds")
+CUTS = ("buyback_treasury_ppm", "buyback_validator_ppm")
+FIXED_FOR_RUN = ("buyback_burn_ppm",) + CUTS
+NOT_TAKEN = ("emission_half_life_rounds", "buyback_twap_seconds", "buyback_max_slippage_ppm", "buyback_every_rounds")
 
 
 class ScenarioError(Exception):
@@ -337,7 +345,7 @@ ROUND_BLOCKS = 50  # a round's length in blocks (R-18): a stopped keeper's round
 MOST_LATE_BLOCKS = 500
 NOTICE_ROUNDS = 7  # a change announced in round r counts from r + 7 (R-25)
 # R-25's group numbers, by the names lp2-params spells them.
-GROUP_NUMBERS = {"fee": 1, "emission": 2, "reward-delay": 4, "set-size": 5, "unbonding": 7}
+GROUP_NUMBERS = {"fee": 1, "emission": 2, "reward-delay": 4, "set-size": 5, "unbonding": 7, "buyback-cuts": 8}
 UINT112 = 2**112 - 1  # the pool's reserves are v2's 112-bit numbers
 # A delegator entry's keys; its strategy's options are strategies.STRATEGIES' (delegator_options()).
 DELEGATOR = {"name": str, "count": int, "lpt": int, "strategy": str, "start_on": str, "owner": str}
@@ -616,16 +624,19 @@ def path(raw: list, name: str, rounds: int) -> tuple[Trade, ...]:
     return tuple(out)
 
 
-def checked_value(where: str, key: str, value, in_force: dict[str, int], rulebook: dict[str, int]) -> None:
+def checked_value(where: str, key: str, value, in_force: dict[str, int], rulebook: dict[str, int],
+                  during_run: bool = False) -> None:
     """One named parameter, as R-25 checks an announcement of it: a name of
-    the shared examples, a whole number, one the simulator changes, of a
-    group, in its group's range (set-size from the size in force)."""
+    the shared examples, a whole number, one the simulator changes (the
+    buyback's cuts not during the run), of a group, in its group's range
+    (set-size from the size in force)."""
     if key not in rulebook:
         raise ScenarioError(UNKNOWN_FIELD, where, f"{key} is not a parameter of the shared examples")
     if not isinstance(value, int) or isinstance(value, bool):
         raise ScenarioError(SCENARIO_UNREADABLE, where, f"{key} is a whole number")
-    if key in NOT_TAKEN:
-        raise ScenarioError(UNKNOWN_NAME, where, f"the simulator does not change {key}")
+    if key in NOT_TAKEN or (during_run and key in FIXED_FOR_RUN):
+        raise ScenarioError(UNKNOWN_NAME, where, f"the simulator does not change {key}"
+                                                 + (" during a run" if key in FIXED_FOR_RUN else ""))
     if key not in ADJUSTABLE:
         raise ScenarioError(NOT_ADJUSTABLE, where, f"{key} has no group of R-25: it is fixed at deployment")
     _, least, most = ADJUSTABLE[key]
@@ -675,7 +686,7 @@ def calendar(raw: list[dict], changed: dict[str, int], rounds: int) -> tuple[Ann
                                                             f" last, {rounds}")
         now = {**rulebook, **in_force(changed, tuple(out), r)}
         for key, value in item["values"].items():
-            checked_value(where, key, value, now, rulebook)
+            checked_value(where, key, value, now, rulebook, during_run=True)
         values = {**now, **item["values"]}
         shares = [k for k, (group, _, _) in ADJUSTABLE.items() if group == "emission"]
         if sum(values[k] for k in shares) != MILLION:
@@ -877,6 +888,9 @@ def deployment(raw: dict) -> dict[str, int]:
     for key, value in raw.items():
         checked_value(where, key, value, rulebook, rulebook)
     values = {**rulebook, **raw}
+    if sum(values[k] for k in CUTS) > MILLION:  # R-25 names a value out of range before an identity
+        raise ScenarioError(VALUE_OUT_OF_RANGE, where, f"{' and '.join(CUTS)} sum to {sum(values[k] for k in CUTS)},"
+                                                       f" above {MILLION}")
     shares = [k for k, (group, _, _) in ADJUSTABLE.items() if group == "emission"]
     if sum(values[k] for k in shares) != MILLION:
         raise ScenarioError(IDENTITY_NOT_WHOLE, where, f"{', '.join(shares)} sum to {sum(values[k] for k in shares)},"

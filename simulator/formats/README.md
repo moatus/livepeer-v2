@@ -207,8 +207,9 @@ rulebook's for those not named do not sum to 10^6 are
 `node_emission_share_millionths`, `validator_emission_share_millionths`,
 `treasury_emission_share_millionths` (2), `reward_delay_rounds` (4, 1 to
 840), `validator_set_size` (5, 3 to 33) and `unbonding_period_rounds` (7,
-1 to 840). R-25 lets the half-life and the buyback values change too; the
-simulator does not change them, and refuses them `UNKNOWN_NAME`. No rule
+1 to 840), and the buyback's cuts (8, below). R-25 lets the half-life and
+the other buyback values change too; the simulator does not change them,
+and refuses them `UNKNOWN_NAME`. No rule
 changes. The deployment cannot take them: the Parameters contract holds
 each group's deployment value in its code and its constructor takes none.
 So a live run puts each changed group in force by the authority's
@@ -248,6 +249,33 @@ was refused. The run's own account calls both (anyone may, R-16). Whatever
 is held at the end is recorded. A run without blocks puts the seed at time
 0, the poke at 1, and its n-th round's step at 1 + n × 3,600, that round's
 tickets just before its buy.
+
+**The buyback's cuts.** `[deployment]` may name R-25's group 8,
+`buyback-cuts`: `buyback_burn_ppm`, the share of what a buy takes that is
+burned, 0 to 10^6; and `buyback_treasury_ppm` and `buyback_validator_ppm`,
+the treasury's and the validators' shares of what is not burned, each 0 to
+10^6 and together at most 10^6. A value outside its range, or two cuts
+that pass 10^6 together, is `VALUE_OUT_OF_RANGE`: the group is not an
+identity, so never `IDENTITY_NOT_WHOLE`, and a value out of range is named
+before emission shares that do not sum to the whole. The deployment's
+values are 1,000,000, 0 and 0, a buy burning all it takes; a group named
+in part takes them for the rest, and a file that names none, or names
+those, is the record it was before. The group is announced at setup like
+any other, and its values hold for the whole run: `[[announcements]]`
+refuses all three `UNKNOWN_NAME`, since the calculator's buyback case
+reads them as fixed for the run. The cuts move LPT only when `[buyback]`
+buys. What a buy takes and does not burn goes as R-28 says: the
+treasury's cut to the treasury, the validators' cut to V(R) and the rest to
+N(R) of the round it is bought in, where the claims of that round and the
+mint of its validator shares pay them; what nodes do not earn stays in
+Claims after the run, which does not close it. `run.json`'s
+`split_millionths` is the split in force for the run. Each buy that took
+effect and did not burn all it took holds, after `bought`, `credited`: the
+`treasury_wei`, `validators_wei` and `nodes_wei` it credited, each a whole
+number of wei as a string, summing to `lpt_out_wei` less `burned_wei`.
+A buy that burned all it took has no `credited`, as a record from before
+the key has none; the reader refuses `credited` on any other step, or one
+that does not sum to what was not burned.
 
 **Traders.** `[[traders]]` names a trader (`count` as for any entry) with
 `strategy = "path"` (another is `UNKNOWN_NAME`) and that strategy's one
@@ -870,11 +898,12 @@ reached beside the chain's last block, the name it shows for each account
 it lists, and for each chain round each node's fees, stake, eligible
 reward, fee share and stake share and the round's capped amount; `warnings`, below; `buyback`, null when no buy ran (a
 record from before it has no key), else the pool's seed (`pool_usdc_micro_usdc`, `pool_lpt_wei`), the
-deployment's `split_millionths` of what is bought (`burn`, `treasury`, `validator`), the network's USDC
+run's `split_millionths` of what is bought (`burn`, `treasury`, `validator`), the network's USDC
 the Broker held before and after (`held_before_micro_usdc`, `held_after_micro_usdc`), and each `step`
 (`seed`, `poke`, `buy`) with its `chain_round`, its block's `time`, its `refused` code and arguments or
 null, and for a buy that took effect `bought`, the `Bought` event's `usdc_in_micro_usdc`,
-`lpt_out_wei`, `burned_wei`, `max_in_micro_usdc` and `twap_x112`; with buys on schedule, every
+`lpt_out_wei`, `burned_wei`, `max_in_micro_usdc` and `twap_x112`, then `credited` where the
+buyback's cuts say (above); with buys on schedule, every
 step, the seed and the poke at setup, then each buy and each poke after a refused one, also holds its
 file `round` (null at setup and in the round after the last), `block` and transaction `index` (null
 without blocks), and a buy `tickets_before`, the tickets settled in its chain round at an earlier block
