@@ -28,7 +28,7 @@ MILLION = 1_000_000
 
 def integer(value: str) -> int:
     """Read the vectors' unsigned decimal strings without rounding or coercion."""
-    if not isinstance(value, str) or not value or any(c not in "0123456789" for c in value):
+    if not isinstance(value, str) or not value or not (value.isascii() and value.isdecimal()):
         raise ValueError(f"expected an unsigned decimal string, got {value!r}")
     return int(value)
 
@@ -105,6 +105,19 @@ def ceiling(base: int, half_life: int, round_number: int) -> int:
     # For integer c**half_life, comparison with this floored target is exact.
     target = (base ** half_life) >> residue
     low, high = 0, base + 1
+    # Decimal arithmetic only proposes a bracket; integer predicates prove it.
+    # Any unsuitable estimate leaves the original full search intact.
+    from decimal import Decimal, DecimalException, localcontext
+    try:
+        with localcontext() as ctx:
+            ctx.prec = max(40, base.bit_length() // 3 + 12)
+            estimate = int(Decimal(base) * Decimal(2) ** (-Decimal(residue) / half_life))
+        lower, upper = max(0, estimate - 1), min(base + 1, estimate + 2)
+        if (lower < upper and lower ** half_life <= target and
+                upper ** half_life > target):
+            low, high = lower, upper
+    except (DecimalException, ValueError, OverflowError):
+        pass
     while high - low > 1:
         middle = (low + high) // 2
         if middle ** half_life <= target:
@@ -448,7 +461,7 @@ def validator_pay(inputs: dict, parameters: Parameters, cap: int) -> dict:
     return result
 
 
-def claim(inputs: dict, earned: dict, parameters: Parameters, cap) -> dict:
+def claim(inputs: dict, earned: dict, parameters: Parameters, cap, context=None) -> dict:
     """R-12: one claim against its earning round's inputs; cap() is its ceiling."""
     earning_round = integer(earned["round"])
     claim_round = integer(inputs["claim_round"])
@@ -468,6 +481,11 @@ def claim(inputs: dict, earned: dict, parameters: Parameters, cap) -> dict:
         raise ValueError("R-12 does not order simultaneous refusals: " + ", ".join(refusals))
     if refusals:
         return {"code": refusals[0]}
+    if context is not None:
+        nodes, fees, stake = context
+        if inputs["node"] not in nodes:
+            raise ValueError("claim node is absent from earning round")
+        return {"paid_wei": reward(parameters, cap(), nodes[inputs["node"]], fees, stake, score)}
     nodes = read_nodes(earned)
     matching = [node for node in nodes if node.name == inputs["node"]]
     if len(matching) != 1:
@@ -743,6 +761,55 @@ class Ledger:
         return ({"step": s["step"], "code": code} if code else
                 deepcopy(self.observed[-1]) if len(self.observed) > observed_before else None)
 
+    def apply_funded_faces(self, face: dict, tickets: list[str]):
+        """Settle identical faces with distinct explicit IDs, flooring each face.
+
+        Every ID is retained in the ordinary ticket registry and used set.
+        The caller supplies IDs instead of face['ticket']; no synthetic ID can
+        collide with a later ordinary redemption. Invalid groups raise before
+        any state changes. This operation is not part of ledger input replay.
+        """
+        if face.get("action") != "redeem" or not tickets:
+            raise ValueError("counted settlement requires redemption faces")
+        if any(not isinstance(t, str) for t in tickets) or len(set(tickets)) != len(tickets):
+            raise ValueError("counted settlement requires distinct ticket IDs")
+        r = integer(face["round"])
+        created = integer(face["created_round"])
+        gross = integer(face["face_micro_usdc"])
+        payer, node = face["payer"], face["node"]
+        details = payer, node, gross, created
+        if (r < self.previous_round or created > r or
+                r > created + self.parameters.ticket_validity_rounds or
+                node not in self.payouts or not gross):
+            raise ValueError("counted settlement requires valid funded faces")
+        if any(t in self.used or (t in self.tickets and self.tickets[t] != details)
+               for t in tickets):
+            raise ValueError("counted settlement ticket already used or changed")
+        amount = gross * len(tickets)
+        deposit = self.deposits.get(payer, 0)
+        reserve = self.earmarks.get(payer, {}).get(node, 0)
+        if amount > deposit + reserve:
+            raise ValueError("counted settlement requires fully funded faces")
+        if (payer, None) in self.pending or (payer, node) in self.pending:
+            raise ValueError("counted settlement forbids pending releases")
+        # The first face uses the ordinary path to establish round snapshots.
+        self.apply({**face, "ticket": tickets[0]})
+        remaining = len(tickets) - 1
+        amount = gross * remaining
+        from_deposit = min(amount, self.deposits[payer])
+        self.debit(payer, None, from_deposit)
+        self.debit(payer, node, amount - from_deposit)
+        cut = gross * self.settings.values_at(1, r)[0] // MILLION
+        kept, pot = fee_kept_and_pot(
+            cut, self.fee_snapshots[r].get(node, self.parameters.default_fee_share_millionths))
+        self.fee_pots[face["round"]][node] += pot * remaining
+        self.paid[self.payouts[node]] += kept * remaining
+        self.network += (gross - cut) * remaining
+        self.fees[face["round"]][node] += amount
+        for ticket in tickets[1:]:
+            self.tickets[ticket] = details
+            self.used.add(ticket)
+
     def bond(self, holder: str, node: str) -> dict:
         """R-15 execution bond remaining at node."""
         return {"staying_wei": self.lpt.staying.get((holder, node), 0)}
@@ -756,6 +823,41 @@ class Ledger:
             return None
         return {"amount_wei": self.lpt.pots[key].get(holder, 0),
                 "withdrawn": (*key, holder) in self.lpt.drawn}
+
+    def staying_by_holder(self):
+        holders = {}
+        for (holder, node), amount in self.lpt.staying.items():
+            if amount:
+                holders.setdefault(holder, {})[node] = amount
+        return holders
+
+    def node_part_totals(self):
+        totals = {}
+        for (category, _, _), parts in self.lpt.pots.items():
+            if category == "node":
+                for holder, amount in parts.items():
+                    totals[holder] = totals.get(holder, 0) + amount
+        return totals
+
+    def part_holders(self, node, earned):
+        return tuple(h for h, part in self.lpt.pots.get(("node", earned, node), {}).items() if part)
+
+    def round_fees(self, round_number):
+        return self.fees.get(str(round_number), {}).copy()
+
+    def minted_total(self):
+        return sum(self.lpt.minted.values())
+
+    def future_stake(self, round_number):
+        if round_number <= self.lpt.round:
+            raise ValueError("projected stake requires a future round")
+        stakes = {}
+        for (_, node), amount in self.lpt.staying.items():
+            stakes[node] = stakes.get(node, 0) + amount
+        for _, old, new, due, amount in self.lpt.transfers:
+            node = new if due <= round_number else old
+            stakes[node] = stakes.get(node, 0) + amount
+        return stakes
 
     def result(self) -> dict:
         """Return a detached snapshot in the existing ledger output format."""
@@ -916,6 +1018,8 @@ class LptReplay:
         self.transfers, self.unbonded = [], []
         self.cuts, self.snapshots, self.cut_snapshots = {}, {}, {}
         self.shares, self.minted, self.pots = {}, {}, {}
+        self.node_bonds, self.node_stakes, self.total_stakes = {}, {}, {}
+        self.claim_contexts = {}
         self.drawn = set()
         self.round = 0
         self.enabled = False
@@ -938,6 +1042,13 @@ class LptReplay:
             for h, old, new, due, amount in self.transfers:
                 bonds[h, old] = bonds.get((h, old), 0) + amount
             self.snapshots[self.round] = bonds
+            indexed = {}
+            for (holder, node), amount in bonds.items():
+                indexed.setdefault(node, {})[holder] = amount
+            stakes = {node: sum(holders.values()) for node, holders in indexed.items()}
+            self.node_bonds[self.round] = indexed
+            self.node_stakes[self.round] = stakes
+            self.total_stakes[self.round] = sum(stakes.values())
             self.cut_snapshots[self.round] = self.cuts.copy()
 
     def unbonding(self, r):
@@ -946,7 +1057,7 @@ class LptReplay:
 
     def details(self, r, node):
         return {'cut_millionths': str(self.cut_snapshots[r].get(node, self.p.default_reward_cut_millionths)),
-                'bonds_wei': {h: str(b) for (h, n), b in self.snapshots[r].items() if n == node}}
+                'bonds_wei': {h: str(b) for h, b in self.node_bonds[r].get(node, {}).items()}}
 
     def pay(self, r, node, amount, category, payouts, bought=0):
         details = self.details(r, node)
@@ -1003,8 +1114,7 @@ class LptReplay:
                 return 'CUT_OUT_OF_RANGE'
             self.cuts[n] = cut
         elif a == 'observe_stake':
-            b = self.snapshots[r]
-            observed.append({'step': s['step'], 'stake_wei': sum(v for (holder, node), v in b.items() if node == n), 'total_stake_wei': sum(b.values())})
+            observed.append({'step': s['step'], 'stake_wei': self.node_stakes[r].get(n, 0), 'total_stake_wei': self.total_stakes[r]})
         elif a in ('bond', 'transfer', 'unbond', 'unbond_transfer', 'rebond'):
             old, new = s.get('from', n), s.get('to', n)
             if a in ('bond', 'transfer', 'rebond') and new not in payouts:
@@ -1064,7 +1174,7 @@ class LptReplay:
                 members = self.members.get(str(earned), [])
                 # R-07, R-10, R-05: the earning round's shares and ceiling.
                 values, cap = self.settings.for_round(earned), self.settings.ceiling_at(earned)
-                stakes = {m: sum(integer(b) for b in self.details(earned, m)['bonds_wei'].values()) for m in members}
+                stakes = {m: self.node_stakes[earned].get(m, 0) for m in members}
                 result = validator_pay({'members': [{'node': m, 'stake_wei': str(stakes[m])} for m in members]}, values, cap)
                 shares = fixed_shares(values, cap)
                 self.shares[str(earned)] = shares
@@ -1079,22 +1189,32 @@ class LptReplay:
                 for m, paid in result['paid_wei'].items():
                     self.pay(earned, m, paid, 'validator', payouts, portions[m])
             else:
-                nodes = set(payouts)
-                earned_input = {'round': str(earned - 1), 'nodes': [{'node': m, 'fees_micro_usdc': str(fees.get(str(earned), {}).get(m, 0)), 'stake_wei': str(sum(integer(b) for b in self.details(earned, m)['bonds_wei'].values())), 'score': str(MILLION)} for m in nodes]} if earned < r else {'round': str(earned - 1)}
+                earned_input = {'round': str(earned - 1)}
+                context = None
+                if earned < r:
+                    # Registration only adds nodes; payout changes do not change inputs.
+                    key = earned, len(payouts)
+                    context = self.claim_contexts.get(key)
+                    if context is None:
+                        fees_in_round = fees.get(str(earned), {})
+                        stakes = self.node_stakes[earned]
+                        nodes = {m: Node(m, fees_in_round.get(m, 0), stakes.get(m, 0), MILLION)
+                                 for m in payouts}
+                        context = nodes, sum(m.fees for m in nodes.values()), sum(m.stake for m in nodes.values())
+                        self.claim_contexts[key] = context
                 # R-12, R-20: the score source in force when the claim runs; a
                 # source a step's scores do not name answers 10^6.
                 source = self.settings.values_at(6, r)[0]
                 score = s['score'] if 'score' in s else s['scores'].get(source, str(MILLION))
                 result = claim({'claim_round': str(r - 1), 'node': n, 'score': score, 'already_paid': ('node', earned, n) in self.pots},
-                               earned_input, self.settings.for_round(earned), lambda: self.settings.ceiling_at(earned))
+                               earned_input, self.settings.for_round(earned), lambda: self.settings.ceiling_at(earned), context)
                 if 'code' in result:
                     return result['code']
                 value = result['paid_wei']
-                nodes = read_nodes(earned_input)
+                nodes, total_fees, total_stake = context
                 bought = reward(replace(self.p, node_emission_share_millionths=MILLION),
                                 self.bought.get(str(earned), {}).get('nodes_wei', 0),
-                                next(m for m in nodes if m.name == n),
-                                sum(m.fees for m in nodes), sum(m.stake for m in nodes), integer(score))
+                                nodes[n], total_fees, total_stake, integer(score))
                 if str(earned) in self.bought:
                     self.bought[str(earned)]['paid_wei'] += bought
                 self.pay(earned, n, value, 'node', payouts, bought)

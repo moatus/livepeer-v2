@@ -142,3 +142,23 @@ From v9, ledger service URI publications maintain an ordered listing. Changes
 keep a node’s place; clearing removes it and republishing appends it. Listing
 observations include size and optional active reads based on permanent registration.
 Operator authorization precedes registration checks, as R-01 requires.
+
+Incremental ledger consumers can use detached narrow reads instead of copying
+`result()`: `round_fees(round_number)` returns node fees in micro-USDC;
+`minted_total()` returns minted wei; `future_stake(round_number)` projects
+node stake in wei, routing transfers by their due round;
+`staying_by_holder()` returns holder-to-node staying wei;
+`node_part_totals()` includes withdrawn node parts; and
+`part_holders(node, earned)` returns holders with positive stored node parts.
+Projection accepts a future round and includes no future acts.
+
+`apply_funded_faces(face, tickets)` settles identical redemption faces with
+explicit distinct ticket IDs. It requires full funding for every face and no
+pending deposit or node-reserve release. Each ID is recorded normally, so
+ordinary redemption still detects reuse. Per-face floors precede multiplication.
+Invalid groups raise `ValueError`; this operation adds no ledger input fields.
+Claim inputs are shared across attempts for each ended earning round, and
+registration invalidates the cached node set. Snapshot bonds and stakes are
+indexed once per round. The ceiling search may use a decimal estimate only
+when exact integer predicates verify both bounds, otherwise it searches the
+original interval.
