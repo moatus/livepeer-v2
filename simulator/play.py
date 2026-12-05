@@ -37,7 +37,12 @@ import scenario
 import strategies
 
 QUIET_AFTER = 20  # a longer run prints every tenth of its rounds
-SCORES: list = [None, 0, {}]  # the record's round lines, how many there were, and the scores by node read from them
+# The record's round lines, how many there were, the scores by node read
+# from them, and the last nodes the world showed with those scores added.
+SCORES: list = [None, 0, {}, None, None]
+# Each operator's own record of the rounds the record has a line for, as
+# operator_view gives it: the record it was read from, and by node its entries.
+OWN: list = [None, {}]
 
 
 def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> None:
@@ -161,10 +166,11 @@ def seen(world, rec: record.Record, name: str):
     view = world.view(name)
     if SCORES[0] is not rec.rounds or SCORES[1] != len(rec.rounds):  # read once a round
         SCORES[:] = [rec.rounds, len(rec.rounds), {n: tuple(line["orchestrators"][n].get("score", scenario.MILLION) for line in rec.rounds)
-                           for n in (rec.rounds[0]["orchestrators"] if rec.rounds else ())}]
-    scores = {n: SCORES[2].get(n, ()) for n in view.nodes}
-    return dataclasses.replace(view, nodes={n: dataclasses.replace(v, scores_by_round_millionths=scores[n])
-                                            for n, v in view.nodes.items()})
+                           for n in (rec.rounds[0]["orchestrators"] if rec.rounds else ())}, None, None]
+    if SCORES[3] is not view.nodes:  # the same nodes, shown to every participant of the round, are scored once
+        SCORES[3:] = [view.nodes, {n: dataclasses.replace(v, scores_by_round_millionths=SCORES[2].get(n, ()))
+                                   for n, v in view.nodes.items()}]
+    return dataclasses.replace(view, nodes=SCORES[4])
 
 
 def market(s: scenario.Scenario, world, rec: record.Record, r: int | None) -> None:
@@ -184,21 +190,36 @@ def operator_view(o: scenario.Orchestrator, world, rec: record.Record, r: int):
     its jobs served and booked by capability, its cost (the round line's, and
     for this round its jobs served at the file's cost) and its switches."""
     view = seen(world, rec, o.name)
-    costs = {x.capability: x.cost_micro_usdc for x in o.offers + o.may_offer}
-    lines = {line["round"]: line for line in rec.rounds}
-    own = []
-    for rr in range(o.enter_round, r + 1):
-        served, booked = {}, {}
-        for a in rec.by_round.get(rr, []):
-            if a["act"] == "job" and a["to"] == o.name:
-                booked[a["capability"]] = booked.get(a["capability"], 0) + a["booked_micro_usdc"]
-                if a["outcome"] == "succeeded":
-                    served[a["capability"]] = served.get(a["capability"], 0) + 1
-        node = lines[rr]["orchestrators"][o.name] if rr in lines else None
-        own.append({"round": rr, "served": served, "booked_micro_usdc": booked,
-                    "cost_micro_usdc": node["cost"] if node else sum(costs[c] * n for c, n in served.items()),
-                    "switches": len(node.get("switches", [])) if node else 0})
+    if OWN[0] is not rec:
+        OWN[:] = [rec, {}]
+    done = OWN[1].setdefault(o.name, [])  # its entries of the rounds with a line, which do not change
+    rr = done[-1]["round"] + 1 if done else o.enter_round
+    lines = {}
+    for line in reversed(rec.rounds):
+        if line["round"] < rr:
+            break
+        lines[line["round"]] = line
+    while rr < r and rr in lines:
+        done.append(own_round(o, rec, rr, lines[rr]["orchestrators"][o.name]))
+        rr += 1
+    own = done + [own_round(o, rec, x, lines[x]["orchestrators"][o.name] if x in lines else None) for x in range(rr, r + 1)]
     return dataclasses.replace(view, me={**view.me, "own_by_round": own})
+
+
+def own_round(o: scenario.Orchestrator, rec: record.Record, rr: int, node: dict | None) -> dict:
+    """An operator's entry of round rr in its own record: its jobs served and
+    booked by capability, its cost (the round line's, `node`, else its jobs
+    served at the file's cost) and its switches."""
+    served, booked = {}, {}
+    for a in rec.by_round.get(rr, []):
+        if a["act"] == "job" and a["to"] == o.name:
+            booked[a["capability"]] = booked.get(a["capability"], 0) + a["booked_micro_usdc"]
+            if a["outcome"] == "succeeded":
+                served[a["capability"]] = served.get(a["capability"], 0) + 1
+    costs = {x.capability: x.cost_micro_usdc for x in o.offers + o.may_offer}
+    return {"round": rr, "served": served, "booked_micro_usdc": booked,
+            "cost_micro_usdc": node["cost"] if node else sum(costs[c] * n for c, n in served.items()),
+            "switches": len(node.get("switches", [])) if node else 0}
 
 
 def offer_summary(acts: list[dict], line: dict) -> str:

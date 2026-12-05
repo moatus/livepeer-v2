@@ -417,13 +417,23 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
     at the node's switch_cost_micro_usdc."""
     calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei, s.in_force(round_),
                                  read.tickets_micro_usdc)
-    mine = [a for a in jobs_of(acts) if a["round"] == round_]
+    jobs_by_app: dict[str, list[dict]] = {}  # the round's jobs by app, its served jobs by node, its acts by who
+    served_by_node: dict[str, list[dict]] = {}
+    by_who: dict[str, list[dict]] = {}
+    for a in acts:
+        if a["round"] != round_:
+            continue
+        by_who.setdefault(a["who"], []).append(a)
+        if a["act"] == "job":
+            jobs_by_app.setdefault(a["who"], []).append(a)
+            if a["outcome"] == "succeeded":
+                served_by_node.setdefault(a["to"], []).append(a)
     total_fees, total_stake = sum(read.fees_micro_usdc.values()), sum(read.stake_wei.values())
     orchestrators = {}
     for o in s.orchestrators:
-        served = [a for a in mine if a["to"] == o.name and a["outcome"] == "succeeded"]
+        served = served_by_node.get(o.name, ())
         costs = {x.capability: x.cost_micro_usdc for x in o.offers + o.may_offer}
-        moved = switches([a for a in acts if a["round"] == round_], o.name)
+        moved = switches(by_who.get(o.name, ()), o.name)
         orchestrators[o.name] = {"fees": read.fees_micro_usdc.get(o.name, 0), "kept": calc["nodes"][o.name]["kept"],
                                  "stake_wei": str(read.stake_wei[o.name]),
                                  "eligible_wei": calc["nodes"][o.name]["eligible_wei"],
@@ -440,12 +450,12 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
     apps = {}
     for app in s.apps:
         booked = {}
+        mine = jobs_by_app.get(app.name, ())
         for a in mine:
-            if a["who"] == app.name:
-                booked[a["capability"]] = booked.get(a["capability"], 0) + a["booked_micro_usdc"]
+            booked[a["capability"]] = booked.get(a["capability"], 0) + a["booked_micro_usdc"]
         settled = {n: v for n, v in read.settled_micro_usdc.get(app.name, {}).items() if v}
         apps[app.name] = {"booked": booked, "settled": settled,
-                          "unserved": sum(1 for a in mine if a["who"] == app.name and a["outcome"] != "succeeded")}
+                          "unserved": sum(1 for a in mine if a["outcome"] != "succeeded")}
     line = {"round": round_, "chain_round": read.chain_round,
             "fees_micro_usdc": sum(o["fees"] for o in orchestrators.values()),
             "stake_wei": str(sum(read.stake_wei.values())), "capped_wei": calc["capped_wei"],
@@ -975,7 +985,7 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
     changed_parameters and stand_ins; a record with offers in some round,
     or with offer acts, missing them for a node in another round; and
     offers in force that are not the file's with its offer acts applied."""
-    claims = any(a["act"] == "claim" for a in acts)
+    default_delay = scenario.rulebook_parameters()["reward_delay_rounds"] if any(a["act"] == "claim" for a in acts) else 0
     executed = {line["round"]: line["chain_round"] for line in rounds}
     for a in acts:
         if a["act"] != "claim" or a["outcome"] != "succeeded" or a["round"] not in executed:
@@ -983,7 +993,7 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
         at, earned = executed[a["round"]], a["earned_round"]
         # the reward delay in force for the earning round (R-25)
         changed = s.in_force(earned - (run["first_chain_round"] or 1) + 1)
-        delay = changed.get("reward_delay_rounds") or (scenario.rulebook_parameters()["reward_delay_rounds"] if claims else 0)
+        delay = changed.get("reward_delay_rounds") or default_delay
         if not earned + delay <= at <= earned + delay + CLAIM_WINDOW:
             return (f"{a['who']}'s claim of chain round {earned} succeeded in chain round {at}, outside its claim"
                     f" window, rounds {earned + delay} to {earned + delay + CLAIM_WINDOW}")
@@ -992,8 +1002,9 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
                           or any(a["act"] in ("offer", "withdraw-offer") for a in acts)):
         return (f"round {rounds[held.index(False)]['round']} has a node without offers and switches; a record holds them"
                 " for every node of every round, or, from before them, for none and with no offers or withdrawals")
+    offered = [a for a in acts if a["act"] in ("offer", "withdraw-offer")]
     for line in rounds if all(held) else ():
-        want = offers_in_force(s, acts, line["round"])
+        want = offers_in_force(s, offered, line["round"])
         got = {n: o["offers"] for n, o in line["orchestrators"].items() if o["offers"] or n in want}
         if got != want:
             return (f"round {line['round']}: the offers in force are {got}, the file's with the offers and withdrawals"
@@ -1054,12 +1065,16 @@ def credited_buys(run: dict) -> list[dict]:
             and x["bought"] and int(x["bought"]["lpt_out_wei"]) > int(x["bought"]["burned_wei"])]
 
 
+FACES = "faces"  # a redeem step's count of identical tickets, when more than one
+
+
 def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = ()
                  ) -> tuple[list[dict], str | None]:
     """The record as the calculator's ledger steps: the nodes there from the
     start and the starting bonds the round before the file's first, one payer
     funded with every fee; then in each round, a node entering registers and
-    is granted its own stake, the round's tickets are redeems, each act that
+    is granted its own stake, the round's tickets are redeems (a node's
+    identical tickets of the round one step, with their count), each act that
     succeeded is its step in the chain round of its file round (a later
     node's own bond among them, and the authority's announcements, R-25),
     each of `buys` (credited_buys) in its chain round is a `buy` of what it
@@ -1092,10 +1107,10 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buy
                 add(round=r, action="grant_lpt", to=own.name, amount_wei=own.self_stake_lpt * scenario.LPT_WEI)
         for n, o in line["orchestrators"].items():
             for gross, count in o["tickets_micro_usdc"].items():
-                for _ in range(count):
-                    ticket += 1
-                    add(round=r, action="redeem", ticket=f"t{ticket}", payer="apps", node=n, created_round=r,
-                        face_micro_usdc=int(gross))
+                if count:
+                    add(round=r, action="redeem", ticket=f"t{ticket + 1}", payer="apps", node=n, created_round=r,
+                        face_micro_usdc=int(gross), **({FACES: count} if count > 1 else {}))
+                    ticket += count
         for a in by_round.get(line["round"], []):
             if a["act"] in ("job", "register", *NO_LEDGER_STEP) or a["outcome"] != "succeeded":
                 continue
@@ -1140,14 +1155,38 @@ def ledger_inputs(steps: list[dict]) -> dict:
             **({"lpt_supply_wei": "0"} if any(x["action"] == "buy" for x in steps) else {})}
 
 
+def apply_step(replay, step: dict) -> list[dict | None]:
+    """One of ledger_steps' steps applied to the calculator's ledger: what
+    the ledger answered to each step it stands for. A redeem of `faces`
+    identical tickets (t<n> onwards) is that many redeem steps: the payer's
+    funds cover them all, so they settle together (the ledger's
+    apply_funded_faces); else each is its own step."""
+    count = int(step.get(FACES, 1))
+    if step["action"] != "redeem" or count == 1:
+        return [replay.apply(step)]
+    face = {k: v for k, v in step.items() if k != FACES}
+    first = int(face["ticket"][1:])
+    tickets = [f"t{first + i}" for i in range(count)]
+    try:
+        replay.apply_funded_faces(face, tickets)
+        return [None] * count
+    except ValueError:  # not funded in full, or not a valid face: the ordinary steps, which change nothing first
+        return [replay.apply(dict(face, ticket=x)) for x in tickets]
+
+
 def ledger(s: scenario.Scenario, steps: list[dict], members: dict | None = None) -> dict:
-    calculate, parameters, _ = figures.changed_calculator(tuple(sorted(s.deployment.items())))
+    """The calculator's ledger for these steps (ledger_steps'): its result."""
+    _, parameters, _ = figures.changed_calculator(tuple(sorted(s.deployment.items())))
+    from reference import Ledger  # on the path once the calculator is loaded
     steps = [dict(x, step=str(i)) for i, x in enumerate(steps, 1)]
-    return calculate("ledger", {"steps": steps, **ledger_inputs(steps), **({"members": members} if members else {})},
-                     parameters, {})
+    replay = Ledger({"steps": steps, **ledger_inputs(steps), **({"members": members} if members else {})}, parameters)
+    for x in steps:
+        apply_step(replay, x)
+    return replay.result()
 
 
-def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = ()
+def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = (),
+                  part_totals: dict | None = None
                   ) -> tuple[list[dict], str | None, tuple[int, str] | None]:
     """The record's acts replayed through the calculator's ledger, checked
     against what the record read from the chain: each node's stake in every
@@ -1157,7 +1196,10 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     which says nothing of the record's figures (an act the ledger has no
     step for or refuses); and the first difference, (file round, what
     differs), found before the ledger's first refusal: what comes after it
-    is not compared. A buy of `buys` is a step of it (ledger_steps)."""
+    is not compared. A buy of `buys` is a step of it (ledger_steps). Once
+    nothing is refused and nothing differs, `part_totals`, when given, takes
+    each holder's node parts stored in the replay, the withdrawn ones among
+    them, in wei."""
     steps, why = ledger_steps(s, acts, rounds, buys)
     if why:
         return steps, why, None
@@ -1175,9 +1217,10 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
                 a = next(withdrawals)
                 parts = [replay.part(x["holder"], x["node"], e) for e in x["rounds"]]
                 pays = sum(int(p["amount_wei"]) for p in parts if p and not p["withdrawn"])
-            got = replay.apply(dict(x, step=str(i)))
-            if got and "code" in got:
-                refused.append((x, got["code"]))
+            answers = apply_step(replay, dict(x, step=str(i)))
+            got, codes = answers[-1], [a["code"] for a in answers if a and "code" in a]
+            if codes:
+                refused += [(x, code) for code in codes]
             elif differs or refused:  # after the ledger's first refusal, nothing is compared
                 continue
             elif x["action"] == "observe_stake":
@@ -1197,6 +1240,8 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     if refused:
         return steps, (f"the calculator refuses {len(refused)} of the record's acts, the first"
                        f" {refused[0][0]['action']} with {refused[0][1]}"), None
+    if part_totals is not None:
+        part_totals.update(replay.node_part_totals())
     return steps, None, differs
 
 
@@ -1213,6 +1258,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                                          " cannot be checked against what the chain took")
     scored_differ = scored(s, acts, rounds, run)
     left: dict[tuple[str, str], int] = {}
+    by_chain = {x["chain_round"]: x for x in rounds}
     for i, line in enumerate(rounds):
         r = i + 1
         if line["round"] != r:
@@ -1235,7 +1281,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                                                           f" {calc['nodes'][n][figure]}")
         if line["capped_wei"] != calc["capped_wei"]:
             return outcome(CALCULATOR_DIFFERS, r, f"capped_wei is {line['capped_wei']}, the calculator's {calc['capped_wei']}")
-        found = minted(line, [a for a in acts if a["round"] == r], {x["chain_round"]: x for x in rounds}, s.in_force)
+        found = minted(line, by_round.get(r, []), by_chain, s.in_force)
         if found:
             return outcome(found[0], r, found[1])
         if r in scored_differ:
@@ -1328,7 +1374,7 @@ def buyback_steps(rounds: list[dict], buyback: dict, acts: list[dict] | tuple = 
             for gross, count in sorted(tickets_of(line["orchestrators"][node]).items()):
                 tickets.setdefault(line["chain_round"], []).extend([gross] * count)
     fee = [a for a in acts if a["act"] == "announce" and a["group"] == "fee" and a["outcome"] == "succeeded"]
-    announced = 0
+    announced = jobs = 0
     for c in sorted(set(tickets) | {first + a["round"] - 1 for a in fee}):
         for a in fee:
             if first + a["round"] - 1 == c:
@@ -1336,7 +1382,8 @@ def buyback_steps(rounds: list[dict], buyback: dict, acts: list[dict] | tuple = 
                 steps.append({"step": f"announce-{announced}", "round": str(c), "time": "0", "action": "announce",
                               "caller": "G", "group": "1", "values": [str(v) for v in a["values"]]})
         for gross in tickets.get(c, []):
-            steps.append({"step": f"job-{sum(1 for x in steps if x['action'] == 'job') + 1}", "round": str(c),
+            jobs += 1
+            steps.append({"step": f"job-{jobs}", "round": str(c),
                           "time": "0", "action": "job", "face_micro_usdc": str(gross)})
     for i, x in enumerate(buyback["steps"], 1):
         step = {"step": f"{x['action']}-{i}", "round": str(x["chain_round"]), "time": str(x["time"]), "action": x["action"]}

@@ -100,24 +100,17 @@ def holders_lpt(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys
                 ) -> tuple[dict | None, str | None]:
     """Each holder's LPT reward over the run, the calculator's: what its parts
     withdrawn in the run and those still to withdraw of the rounds claimed in
-    it come to, as the ledger with every part withdrawn after the last round
-    less the ledger with none. It is checked against the record first: the
-    ledger refuses none of the record's acts, each node's stake is the
-    record's in every round, and each withdrawal of parts is what the chain
-    paid (record.ledger_replay). The buys that credited Claims, `buys`,
-    are steps of the ledger, so a part holds what R-28 adds. Or None and the
-    reason."""
-    steps, why, differs = record.ledger_replay(s, acts, rounds, buys)
+    it come to, the node parts the calculator's ledger stores for it. It is
+    checked against the record first: the ledger refuses none of the
+    record's acts, each node's stake is the record's in every round, and
+    each withdrawal of parts is what the chain paid (record.ledger_replay).
+    The buys that credited Claims, `buys`, are steps of the ledger, so a part
+    holds what R-28 adds. Or None and the reason."""
+    parts: dict[str, int] = {}
+    _, why, differs = record.ledger_replay(s, acts, rounds, buys, parts)
     if why or differs:
         return None, why or differs[1]
-    without = record.ledger(s, [x for x in steps if x["action"] != "withdraw_parts"])
-    holders = [o.name for o in s.orchestrators] + [d.name for d in s.delegators]
-    claimed = sorted({(a["node"], a["earned_round"]) for a in acts if a["act"] == "claim" and a["outcome"] == "succeeded"})
-    after = max(rounds[-1]["chain_round"] + 1, int(steps[-1]["round"]))  # a buy after the drain may be later
-    end = [{"round": str(after), "action": "withdraw_parts", "holder": h, "node": n, "rounds": [str(e)]}
-           for h in holders for n, e in claimed]
-    every = record.ledger(s, steps + end)
-    return {h: int(every["lpt_wei"].get(h, 0)) - int(without["lpt_wei"].get(h, 0)) for h in holders}, None
+    return {h: parts.get(h, 0) for h in [o.name for o in s.orchestrators] + [d.name for d in s.delegators]}, None
 
 
 def accounts(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = ()
@@ -288,6 +281,7 @@ def figures_of(folder: Path) -> dict:
     total["minted_unchecked_wei"] = str(sum(int(x["minted_wei"]) for r in per for x in r["nodes"].values()
                                             if not x["mint_checked"]))
     played = [r for r in per if not r["drain"]]
+    stake_summed = sum(int(x["stake_wei"]) for r in per for x in r["nodes"].values())
     for n in nodes:
         total["nodes"][n]["eligible_wei"] = str(sum(int(r["nodes"][n]["eligible_wei"]) for r in per))
         total["nodes"][n]["minted_wei"] = str(sum(int(r["nodes"][n]["minted_wei"]) for r in per
@@ -296,7 +290,7 @@ def figures_of(folder: Path) -> dict:
         # Over every recorded round: the node's fees over all fees, and its round-start stake summed over all stake summed.
         total["nodes"][n]["fee_share"] = record.share(total["nodes"][n]["fees"], total["fees"])
         total["nodes"][n]["stake_share"] = record.share(sum(int(r["nodes"][n]["stake_wei"]) for r in per),
-                                                 sum(int(x["stake_wei"]) for r in per for x in r["nodes"].values()))
+                                                 stake_summed)
     total["played_rounds"] = len(played)
     out["run"] = total
     out["buyback"] = buyback(s, run, acts, rounds, total["network"])
@@ -307,8 +301,8 @@ def figures_of(folder: Path) -> dict:
         out["unsettled"] = [{"app": app, "node": node, "micro_usdc": v}
                             for (app, node), v in sorted(record.balance(acts, rounds).items()) if v > 0]
     # the reward delay in force in each round (R-25)
-    delays = [(s.in_force(r["round"]) if s is not None else {}).get("reward_delay_rounds")
-              or scenario.rulebook_parameters()["reward_delay_rounds"] for r in per]
+    default_delay = scenario.rulebook_parameters()["reward_delay_rounds"]
+    delays = [(s.in_force(r["round"]) if s is not None else {}).get("reward_delay_rounds") or default_delay for r in per]
     delay = delays[0]
     last = per[-1]["chain_round"]
     closes = [r["chain_round"] + d + record.CLAIM_WINDOW for r, d in zip(per, delays)]
@@ -334,8 +328,12 @@ def apps_of(s, acts: list[dict], rounds: list[dict]) -> list[dict]:
     succeeded (a gateway app's in steps, with its tasks), what it booked and
     what it settled at each node."""
     out = []
+    jobs_by_app: dict[str, list[dict]] = {}
+    for x in acts:
+        if x["act"] == "job":
+            jobs_by_app.setdefault(x["who"], []).append(x)
     for a in s.apps if s is not None else ():
-        jobs = [x for x in acts if x["act"] == "job" and x["who"] == a.name]
+        jobs = jobs_by_app.get(a.name, [])
         settled: dict[str, int] = {}
         for line in rounds:
             for n, v in line["apps"].get(a.name, {}).get("settled", {}).items():
@@ -355,13 +353,14 @@ def offers_by_round(s, acts: list[dict], rounds: list[dict]) -> list[dict] | Non
     if not rounds or not all("offers" in o for line in rounds for o in line["orchestrators"].values()):
         return None
     switch_cost = {o.name: o.switch_cost_micro_usdc for o in s.orchestrators} if s is not None else {}
+    refused_by_round: dict[int, dict[str, dict[str, int]]] = {}  # the jobs refused, by round, node and code
+    for a in acts:
+        if a["act"] == "job" and a["outcome"] != "succeeded":
+            mine = refused_by_round.setdefault(a["round"], {}).setdefault(a["to"] or "no node", {})
+            mine[a["code"]] = mine.get(a["code"], 0) + 1
     out = []
     for line in rounds:
-        refused: dict[str, dict[str, int]] = {}
-        for a in acts:
-            if a["round"] == line["round"] and a["act"] == "job" and a["outcome"] != "succeeded":
-                mine = refused.setdefault(a["to"] or "no node", {})
-                mine[a["code"]] = mine.get(a["code"], 0) + 1
+        refused = refused_by_round.get(line["round"], {})
         out.append({"round": line["round"],
                     "offers": {n: {c: x["price_micro_usdc"] for c, x in o["offers"].items()}
                                for n, o in line["orchestrators"].items()},
@@ -773,7 +772,7 @@ def delegators(out: dict, s, run: dict, acts: list[dict], rounds: list[dict], cl
         return
     # Bonded stake is sampled at the start of each of the file's rounds the record holds, the drain left out.
     sampled = min(s.rounds, out["run"]["played_rounds"]) or 1
-    by_round = record.by_round_of(acts)
+    by_round = record.by_round_of([a for a in acts if a["act"] in ("bond", "rebond", "unbond")])
     holders = []
     strategies_of = run.get("strategies", {})
     for d in s.delegators:
