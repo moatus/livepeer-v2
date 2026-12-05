@@ -12,9 +12,11 @@ run's refusal, and nothing runs for it.
 A run's folder is <into>/runs/seed-<seed>-<the first 12 hex digits of the
 SHA-256 of its text>, so the same run is the same folder whenever it is
 asked for. It is written as .<name>.part beside it and renamed only once its
-run.json holds the run's outcome: a folder without the suffix is a finished
-run, and is never run again; a .part folder left by a stop is removed and
-its run made again from the start. Two sweeps into one folder at once are
+run.json holds an outcome other than INCOMPLETE: a run is finished when its
+folder has its own name and such an outcome, and is never run again. A run
+that ends INCOMPLETE (stopped, or unable to go on) stays a .part folder and
+is that run's refusal; a .part folder is removed and its run made again from
+the start when the sweep runs again. Two sweeps into one folder at once are
 not supported.
 """
 from __future__ import annotations
@@ -36,6 +38,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import measures
+import record
 import scenario
 import scenario_text
 
@@ -116,34 +119,53 @@ def quiet() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
-def one(job: tuple[str, str]) -> tuple[str, str | None, str | None]:
-    """Make one run into its .part folder, then rename it to its own name:
-    (its name, a refusal or None, an error or None)."""
-    text, final = job
+def ended(folder: Path) -> dict | None:
+    """The outcome in a run's run.json, or None while it is INCOMPLETE: as a
+    run is from its start, and stays when it is stopped or cannot go on."""
+    outcome = json.loads((folder / "run.json").read_text())["outcome"]
+    return None if outcome["code"] == record.INCOMPLETE else outcome
+
+
+def finished(folder: Path) -> bool:
+    try:
+        return ended(folder) is not None
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def one(job: tuple[str, str, bool]) -> tuple[str, str | None, str | None]:
+    """Make one run into its .part folder and, once it has ended, rename it to
+    its own name: (its name, why it was not made or None, an error or None).
+    A run that ends INCOMPLETE is left as a .part folder, made again next time."""
+    text, final, reports = job
     final = Path(final)
     part = final.with_name(f".{final.name}{PART}")
-    shutil.rmtree(part, ignore_errors=True)
-    said = io.StringIO()
     try:
+        shutil.rmtree(part, ignore_errors=True)
+        said = io.StringIO()
         with contextlib.redirect_stdout(said):
-            run_command().fast(None, scenario.parse(text), folder=part, text=text)
+            run_command().fast(None, scenario.parse(text), folder=part, text=text, report=reports)
+        if not part.is_dir():  # the fast world refused the file before it began
+            lines = said.getvalue().strip().splitlines()
+            return final.name, lines[-1] if lines else "refused", None
+        if ended(part) is None:
+            detail = json.loads((part / "run.json").read_text())["outcome"]["detail"]
+            return final.name, f"{record.INCOMPLETE}: {detail}", None
+        shutil.rmtree(final, ignore_errors=True)  # a folder of the name that holds no ended run
+        os.rename(part, final)
     except Exception as error:  # noqa: BLE001 - the sweep says it and ends "could not run"
         return final.name, None, f"{type(error).__name__}: {error}"
-    if not part.is_dir():  # the fast world refused the file before it began
-        lines = said.getvalue().strip().splitlines()
-        return final.name, lines[-1] if lines else "refused", None
-    if json.loads((part / "run.json").read_text())["outcome"]["detail"] == "the run has not ended":
-        return final.name, None, "the run ended without its outcome"
-    os.rename(part, final)
     return final.name, None, None
 
 
 def run_all(runs: list[tuple[str | Path, list[tuple[list, str]], int | None]], into: Path,
-            workers: int | None = None, said=print) -> list[Made]:
+            workers: int | None = None, said=print, reports: bool = False) -> list[Made]:
     """Each (scenario text or file, [(path, value as typed)], seed or None
     for the file's own) run the fast way into <into>/runs/, those finished
     before skipped, in parallel on up to `workers` processes (the machine's
-    cores by default). One Made per run asked for, in the order asked.
+    cores by default). Each run folder is as `run --fast` leaves it, but for
+    report.html, drawn only with `reports`: on a large cast drawing it takes
+    longer than the run. One Made per run asked for, in the order asked.
     Ctrl-C stops every run under way and raises KeyboardInterrupt; a run
     that fails for a reason of the machine raises CouldNotRun."""
     where = Path(into) / RUNS
@@ -156,6 +178,9 @@ def run_all(runs: list[tuple[str | Path, list[tuple[list, str]], int | None]], i
         made.append(m)
         text = Path(source).read_text() if isinstance(source, Path) else source
         sets = list(overrides) + ([(["seed"], str(seed))] if seed is not None else [])
+        if seed is not None and any(list(path) == ["seed"] for path, _ in overrides):
+            m.refused = "not set: the seed is the run's seed, not a value to set beside it"
+            continue
         try:
             m.text = scenario_text.rewrite(text, sets)
             s = scenario.parse(m.text)
@@ -166,7 +191,7 @@ def run_all(runs: list[tuple[str | Path, list[tuple[list, str]], int | None]], i
             m.refused = f"not set: {error}"
             continue
         m.folder = where / folder_name(s, m.text)
-        if not m.folder.is_dir():
+        if not finished(m.folder):
             todo[m.folder.name] = m.text
     before = len({m.folder for m in made if m.folder}) - len(todo)
     said(f"  {len(todo)} run(s) to make, {before} finished before and not made again")
@@ -177,17 +202,14 @@ def run_all(runs: list[tuple[str | Path, list[tuple[list, str]], int | None]], i
         pool = context.Pool(min(workers or os.cpu_count() or 1, len(todo)), initializer=quiet)
         try:
             for n, (name, refusal, error) in enumerate(pool.imap_unordered(
-                    one, [(text, str(where / name)) for name, text in sorted(todo.items())]), 1):
+                    one, [(text, str(where / name), reports) for name, text in sorted(todo.items())]), 1):
                 if refusal:
                     refusals[name] = refusal
                 if error:
                     errors.append(f"{name}: {error}")
                 said(f"  {n} of {len(todo)} made")
-            pool.close()
-        except KeyboardInterrupt:
+        finally:  # on every path the runs under way stop, and what stopped them is raised as it was
             pool.terminate()
-            raise
-        finally:
             pool.join()
     if errors:
         raise CouldNotRun("; ".join(errors))

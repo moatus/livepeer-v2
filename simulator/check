@@ -4434,14 +4434,17 @@ def check_measures(_: scenario.Scenario) -> None:
     expect("capital used by round", got["capital_used"]["by_round"],
            [Fraction(875373, 10**6), Fraction(455205, 10**6), Fraction(455205, 10**6), Fraction(725423, 10**6)])
     expect("capital used over the run", got["capital_used"]["capital_used"], Fraction(2511206, 4 * 10**6))
+    expect("the largest stake share by round", got["largest_stake_share"]["by_round"],
+           [Fraction(830508, 10**6)] * 3 + [Fraction(681355, 10**6)])
     expect("the largest stake share, its largest and at the end",
            (got["largest_stake_share"]["largest_stake_share_max"], got["largest_stake_share"]["largest_stake_share_end"]),
            (Fraction(830508, 10**6), Fraction(681355, 10**6)))
-    earned = 659163613613145569346 + 266584250294295785193 + 266364362313789147067 + 378917814901396436776
-    expect("borealis' earned", earned, 1571030041122626938382)
-    possible = (Fraction((933815119285289556575 + 933044876030035248178 + 932275268098262014737) * 4900, 5900)
-                + Fraction(931506294965932907076 * 4020, 5900))
-    expect("borealis' share of its possible reward", got["reward_share"]["reward_share"], earned / possible)
+    earned = [659163613613145569346, 266584250294295785193, 266364362313789147067, 378917814901396436776]
+    possible = [Fraction(933815119285289556575 * 4900, 5900), Fraction(933044876030035248178 * 4900, 5900),
+                Fraction(932275268098262014737 * 4900, 5900), Fraction(931506294965932907076 * 4020, 5900)]
+    expect("borealis' share of its possible reward by round", got["reward_share"]["by_round"],
+           [e / p for e, p in zip(earned, possible)])
+    expect("borealis' share of its possible reward", got["reward_share"]["reward_share"], sum(earned) / sum(possible))
     expect("borealis' share, as the table shows it", measures.shown(got["reward_share"]["reward_share"]), "0.530862")
     try:
         measures.measured(FORMATS / "live-start", ["reward_share"])
@@ -4460,8 +4463,11 @@ def check_sweep(_: scenario.Scenario) -> None:
     table's columns and rows, reward_share left out and said so without
     --node; then, with one run taken away and a half-written one left, the
     same command again makes that one alone, removes the half-written one,
-    leaves the others' files as they were and gives the same table. A value
-    the reader refuses is that point's refusal, and makes no run."""
+    leaves the others' files as they were and gives the same table. Each
+    row's seeds are its runs' own. The seed is not a key --vary takes. A
+    value the reader refuses is that point's refusal, and makes no run; a
+    run that ends INCOMPLETE is not finished, and is made again by the next
+    sweep; a worker's error reaches the caller as it was."""
     import sweep
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -4477,9 +4483,9 @@ def check_sweep(_: scenario.Scenario) -> None:
         expect("the table's rows: each point, its seeds and outcomes",
                [line.split(",")[:3] for line in lines[1:]], [["2", "7 8", "RECONCILED 2"], ["3", "7 8", "RECONCILED 2"]])
         runs = sorted(p for p in (out / "runs").iterdir()) if (out / "runs").is_dir() else []
-        expect("a run folder per run, each as run --fast leaves it",
+        expect("a run folder per run, each as run --fast leaves it but for its report, not drawn by default",
                [sorted(f.name for f in p.iterdir()) for p in runs],
-               [["acts.jsonl", "report.html", "rounds.jsonl", "run.json", "scenario.toml"]] * 4)
+               [["acts.jsonl", "rounds.jsonl", "run.json", "scenario.toml"]] * 4)
         if len(runs) != 4:
             return
         shutil.rmtree(runs[0])
@@ -4495,6 +4501,49 @@ def check_sweep(_: scenario.Scenario) -> None:
         expect("the run taken away made again, the half-written one removed",
                sorted(p.name for p in (out / "runs").iterdir()), sorted(p.name for p in runs))
         expect("the table again", (out / "table.csv").read_text(), table)
+        expect("each row's seeds, its runs' own",
+               [line.split(",")[1] for line in lines[1:]],
+               [" ".join(str(json.loads((out / "runs" / r / "run.json").read_text())["seed"])
+                         for r in line.split(",")[-1].split()) for line in lines[1:]])
+        varied = subprocess.run([*command[:4], "--vary", "seed", "100", "200"], capture_output=True, text=True,
+                                timeout=FAST_DEADLINE)
+        expect("--vary seed", (varied.returncode, "the seed is not varied" in varied.stdout), (64, True))
+        two = (HERE / "two-apps.toml").read_text()
+        made = sweep.run_all([(two, [(["seed"], "100")], 7)], Path(tmp) / "seeded", said=lambda _: None)
+        expect("a seed set beside the run's seed", [m.folder for m in made], [None])
+        with mock.patch.object(play, "play", side_effect=KeyboardInterrupt):
+            made = sweep.run_all([(two, [], None)], Path(tmp) / "stopped", 1, said=lambda _: None)
+        expect("a run that ends INCOMPLETE: not finished", ([m.refused for m in made], [m.folder for m in made],
+               [p.name for p in (Path(tmp) / "stopped" / "runs").iterdir() if not p.name.startswith(".")]),
+               (["INCOMPLETE: the run was stopped"], [None], []))
+        made = sweep.run_all([(two, [], None)], Path(tmp) / "stopped", 1, said=lambda _: None, reports=True)
+        expect("a run that ended INCOMPLETE, made again, its report drawn with reports",
+               ([m.ran for m in made], [m.refused for m in made],
+                [m.folder is not None and sweep.finished(m.folder) for m in made],
+                [m.folder is not None and (m.folder / "report.html").is_file() for m in made]),
+               ([True], [None], [True], [True]))
+        if made[0].folder is not None:  # a folder of the run's own name whose run did not end: not finished
+            page = made[0].folder / "run.json"
+            page.write_text(json.dumps({**json.loads(page.read_text()),
+                                        "outcome": record.outcome(record.INCOMPLETE, 2, "the run was stopped")}))
+            again = sweep.run_all([(two, [], None)], Path(tmp) / "stopped", 1, said=lambda _: None)
+            expect("a run folder holding INCOMPLETE, made again", ([m.ran for m in again], sweep.finished(page.parent)),
+                   ([True], True))
+
+        def said(line: str) -> None:
+            if " made" in line and " of " in line:
+                raise RuntimeError("said failed")
+        try:
+            sweep.run_all([(two, [(["rounds"], "2")], None)], Path(tmp) / "said", 1, said=said)
+            FAILURES.append("an error while the runs were under way was not raised")
+        except RuntimeError as error:
+            expect("an error while the runs were under way, as it was", str(error), "said failed")
+        try:
+            with mock.patch("os.rename", side_effect=OSError("no room to rename")):
+                sweep.run_all([(two, [(["rounds"], "2")], None)], Path(tmp) / "broken", 1, said=lambda _: None)
+            FAILURES.append("a worker's error was not raised")
+        except sweep.CouldNotRun as error:
+            expect("a worker's error, as it was", "OSError: no room to rename" in str(error), True)
         made = sweep.run_all([((HERE / "two-apps.toml").read_text(), [(["rounds"], "0")], None)], Path(tmp) / "refused",
                              said=lambda _: None)
         expect("a refused value", ([m.refused for m in made], [m.folder for m in made]),

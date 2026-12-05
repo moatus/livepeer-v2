@@ -180,10 +180,11 @@ def write_status(status: Path | None, folder: Path) -> bool:
 
 
 def fast(path: Path | None, s: scenario.Scenario, status: Path | None = None, folder: Path | None = None,
-         text: str | None = None) -> int:
+         text: str | None = None, report: bool = True) -> int:
     """The run the fast way. `folder`, when given, is where the record goes in
-    place of RUNS/<name>-<UTC time>/, and `text` the scenario's text as run in
-    place of <path>'s: simulator/sweep runs each of its runs so."""
+    place of RUNS/<name>-<UTC time>/, `text` the scenario's text as run in
+    place of <path>'s, and without `report` no report.html is drawn beside the
+    record: simulator/sweep runs each of its runs so."""
     import fast as world_module
 
     try:
@@ -230,7 +231,8 @@ def fast(path: Path | None, s: scenario.Scenario, status: Path | None = None, fo
         rec.write_run()
     seconds = time.monotonic() - began
     say(f"  {len(rec.rounds)} round(s) in {seconds:.1f} s, {len(rec.rounds) / max(seconds, 1e-9):,.1f} a second")
-    leave_report(folder)
+    if report:
+        leave_report(folder)
     return show(run["outcome"], run)
 
 

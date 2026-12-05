@@ -2,7 +2,7 @@
 """Run a scenario the fast way over a grid of values and seeds, and measure each run.
 
     simulator/sweep <scenario.toml> --out <folder> [--vary <key> <value>...]...
-                    [--seeds <n>] [--measure <name>]... [--node <name>] [--workers <n>]
+                    [--seeds <n>] [--measure <name>]... [--node <name>] [--workers <n>] [--reports]
 
 Each --vary names a key of the file and the values it takes, as a person
 types them: <key> is a JSON list as simulator/edit takes it, such as
@@ -13,18 +13,21 @@ the values, the first --vary slowest; with none it is the file as it is.
 Each grid point runs at --seeds seeds (1 by default): the file's own seed
 and the next n-1, so its first seed is the file's own run. Every run is made
 the fast way, as `run --fast` makes it, in parallel on the machine's cores,
-or on --workers of them. A value the scenario reader refuses is that grid
-point's refusal; the others run.
+or on --workers of them. The seed is not a key --vary takes. A value the
+scenario reader refuses is that grid point's refusal, and so is a run that
+ends INCOMPLETE; the others run.
 
-<folder> holds runs/, one run folder per run, as `run --fast` leaves it,
-named by its seed and its text (sweep.py); table.csv, a row per grid point
+<folder> holds runs/, one run folder per run, as `run --fast` leaves it
+but without report.html, which --reports draws (on a large cast drawing
+it takes longer than the run), named by its seed and its text (sweep.py); table.csv, a row per grid point
 with each figure's mean, min and max over its seeds (the spread is min to
 max); table.html, the same table to read; and chart.html, the first figure
 by grid point, a page with its chart inline, no script and no network.
 Nothing in the table or chart depends on the clock or the order runs
 finish in. Stopped (Ctrl-C) and run again with the same arguments into the
-same folder, the sweep makes only the runs not finished: a finished run is
-never made again, and a half-written one is made again from the start.
+same folder, the sweep makes only the runs not finished: a finished run,
+one whose run.json holds an outcome other than INCOMPLETE, is never made
+again, and any other is made again from the start.
 
 The measures (measures.py) are capital_used, largest_stake_share and
 reward_share, all by default; --measure names some. reward_share measures
@@ -70,10 +73,12 @@ def main(argv: list[str]) -> int:
     if not argv or argv[0].startswith("-"):
         return usage()
     file, rest = Path(argv[0]), argv[1:]
-    out, seeds, workers, node, names, vary = None, 1, None, None, [], []
+    out, seeds, workers, node, names, vary, reports = None, 1, None, None, [], [], False
     while rest:
         flag = rest.pop(0)
-        if flag == "--vary" and rest:
+        if flag == "--reports":
+            reports = True
+        elif flag == "--vary" and rest:
             key, values = rest.pop(0), []
             while rest and not rest[0].startswith("--"):
                 values.append(rest.pop(0))
@@ -114,6 +119,8 @@ def main(argv: list[str]) -> int:
         paths = [sweep.path_of(key, text) for key, _ in vary]
     except scenario_text.Unplaced as error:
         return usage(str(error))
+    if ["seed"] in paths:
+        return usage("the seed is not varied with --vary: --seeds gives each grid point its seeds")
     nodes = [o.name for o in s.orchestrators]
     if node is not None and node not in nodes:
         return usage(f"--node {node} is not a node of {s.name}: it has {', '.join(nodes)}")
@@ -134,7 +141,7 @@ def main(argv: list[str]) -> int:
     say(f"Sweep of {s.name}: {len(points)} grid point(s), {seeds} seed(s) each ({s.seed} to {s.seed + seeds - 1}),"
         f" fast, into {out}")
     try:
-        made = sweep.run_all(asked, out, workers, say)
+        made = sweep.run_all(asked, out, workers, say, reports)
     except KeyboardInterrupt:
         say("stopped: the runs not finished are made when the sweep is run again with the same arguments")
         return 1
