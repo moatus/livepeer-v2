@@ -58,7 +58,8 @@ work of its own. --shock, a node's fees cut by --shock-share from
 --shock-round, the others' unchanged; --drift, the share of fee share that
 changes hands each month of 30 rounds among the nodes paid, drawn from the
 seed. Each is written as demand steps on the apps, with a comment line,
-and every share asked within 0.01 of all fees, or refused (64). The same
+and every share asked within 0.01 of all fees and every node's jobs within
+its capacity, or refused (64). The same
 snapshot and arguments write the same bytes.
 
 It prints the cast's starting capital used as written, the stake and fee

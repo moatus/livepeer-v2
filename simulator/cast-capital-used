@@ -53,7 +53,8 @@ holder can start on a node that enters later; --shock, a node's fees cut
 by --shock-share from --shock-round, the others' unchanged; --drift, the
 share of fee share that changes hands each month of 30 rounds, drawn from
 the seed. Each is written as demand steps on the apps, with a comment
-line, and every share asked within 0.01 of all fees, or refused (64). The
+line, and every share asked within 0.01 of all fees and every node's jobs within
+its capacity, or refused (64). The
 starting capital used is round 1's, which no condition changes. The same
 arguments write the same bytes.
 

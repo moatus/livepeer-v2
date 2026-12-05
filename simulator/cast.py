@@ -33,7 +33,9 @@ jobs may be the other whole number next to its target, where that brings
 the share asked nearer (whole_jobs). Each share asked is written within
 SHARE_TOLERANCE, 0.01 of all fees (about one job at a dollar a job in
 casts of about 100 USDC a round), in every round, or the command refuses
-it (64); the file says the largest miss it holds.
+it (64); the file says the largest miss it holds. A node is sent at most
+its capacity, CAPACITY jobs a round: a condition that needs more, at a
+price too low for the share asked, is refused (64).
 
 - ramp: a node's share of all fees moves in even steps from its share in
   the ramp's first round (round 1 by default) to the share asked, reached
@@ -48,6 +50,8 @@ it (64); the file says the largest miss it holds.
   and the others' stay as they were, so the round's total falls with it:
   the fees lost leave the network. Its share asked is
   s (1 - x) / (1 - s x), of its share s before and the loss x.
+  A loss of all the fees of the one node paid leaves rounds that pay
+  nothing, written as no jobs.
 - drift: in each month of 30 rounds (an assumption of the cast's: the
   rulebook leaves a round's length open), the share asked of fee share
   changes hands among the nodes paid in round 1, the round's total held.
@@ -318,6 +322,8 @@ def holders(name: str, lpt: int, on: str, h: Holders, count: int | None = None, 
 def capital_used(fees: list[int], stakes: list[int]) -> Fraction:
     """Sum over nodes of min(fee share, stake share), exactly."""
     f, s = sum(fees), sum(stakes)
+    if not f or not s:
+        return Fraction(0)
     return sum((min(Fraction(a, f), Fraction(b, s)) for a, b in zip(fees, stakes)), Fraction(0))
 
 
@@ -329,7 +335,6 @@ class Plan:
     jobs: list[list[int]]  # each node's jobs in each round, 1 on
     enters: int  # the round the newcomer enters, 1 when there is none
     said: list[str]  # what was asked, for the file's comment
-    worst: Fraction  # the largest miss of a share asked, as written
 
     def steps(self, i: int) -> list[tuple[int, int]]:
         """Node i's app's demand steps: each round its jobs change."""
@@ -426,7 +431,7 @@ def plan(names: list[str], paid: list[tuple[int, int] | None], h: Holders, c: Co
                     f" so each round's total falls with it.")
     jobs = [[0] * len(prices) for _ in range(rounds)]
     worst = Fraction(0)
-    for r in range(rounds):
+    for r in range(rounds):  # a round whose fees all go is written with no jobs
         jobs[r], miss = whole_jobs(target[r], prices, checked)
         if miss > SHARE_TOLERANCE:
             i = max(checked, key=lambda i: (share_miss(jobs[r], prices, target[r], i), -i))
@@ -434,11 +439,16 @@ def plan(names: list[str], paid: list[tuple[int, int] | None], h: Holders, c: Co
                         f" cannot be written in whole jobs at the prices within {decimal(SHARE_TOLERANCE)}:"
                         f" {float(miss):.6f} off at best")
         worst = max(worst, miss)
+        busy = [i for i, j in enumerate(jobs[r]) if j > CAPACITY]
+        if said and busy:
+            i = busy[0]
+            raise Usage(f"{names[i]} would be sent {jobs[r][i]} jobs in round {r + 1}, above its capacity of"
+                        f" {CAPACITY}: its price, {prices[i]} micro-USDC, is too low for the share asked")
     jobs = [[jobs[r][i] for r in range(rounds)] for i in range(len(prices))]
     if said:
         said.append(f"Each node's fees are whole jobs at its price: each share asked is written within"
                     f" {decimal(SHARE_TOLERANCE)} of all fees in every round, {float(worst):.6f} at most here.")
-    return Plan(names, prices, jobs, enters, said, worst)
+    return Plan(names, prices, jobs, enters, said)
 
 
 def share_miss(jobs: list[int], prices: list[int | None], target: list[Fraction], i: int) -> Fraction:
@@ -456,8 +466,9 @@ def whole_jobs(target: list[Fraction], prices: list[int | None], checked: set[in
     largest miss, one node at a time, the node first in the cast's order
     of those that lower it most."""
     jobs = [int(t / p + Fraction(1, 2)) if p else 0 for t, p in zip(target, prices)]
-
     total = sum(target)
+    if not total:  # a round no node is paid in: no share is asked
+        return jobs, Fraction(0)
 
     def worst(j: list[int]) -> Fraction:
         paid = sum(n * (p or 0) for n, p in zip(j, prices)) or 1
@@ -473,8 +484,9 @@ def whole_jobs(target: list[Fraction], prices: list[int | None], checked: set[in
             other = list(jobs)
             low = int(target[i] / p)
             other[i] = low + 1 if jobs[i] == low else low
-            if best is None or worst(other) < best[0]:
-                best = (worst(other), other)
+            trial = worst(other)
+            if best is None or trial < best[0]:
+                best = (trial, other)
         if best is None or best[0] >= miss:
             break
         miss, jobs = best

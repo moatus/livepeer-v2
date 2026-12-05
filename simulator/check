@@ -5257,8 +5257,10 @@ def check_cast_conditions(_: scenario.Scenario) -> None:
     month's drawn weights by 0.1 of fee share, each share within 0.01,
     and half way at round 16; a newcomer enters the round after its
     ramp's first with no holder on it. A share that whole jobs cannot reach
-    within 0.01 is refused, and so is a holders' count below the rounds
-    between looks. The choices are in each active entry, a wallet stays
+    within 0.01 is refused, and so are jobs above a node's capacity and a
+    holders' count below the rounds between looks. A shock of all of the
+    one paid node's fees writes no jobs, and a snapshot of no fees with no
+    condition is written as before. The choices are in each active entry, a wallet stays
     one holder. The same arguments, the same bytes."""
     import hashlib
 
@@ -5337,6 +5339,33 @@ def check_cast_conditions(_: scenario.Scenario) -> None:
             refused = "cannot be written in whole jobs" in str(error)
         expect("a share whole jobs cannot reach within 0.01 is refused", refused, True)
         few = wrote(*used, "--look-every-rounds", "7")[0]
+        def snapshot(fees: list[str]) -> str:
+            """The made-up snapshot with these fees by stake rank in its first
+            round wholly in the window, and none in the others."""
+            known = json.loads((HERE / "made-up-network-snapshot.json").read_text())
+            rank = {o["address"]: o["stake_rank_at_capture"] - 1 for o in known["orchestrators"]}
+            window = [r for r in known["rounds"] if r["wholly_in_30d_window"]]
+            for r in window:
+                for pool in r["pools"]:
+                    pool["fees_eth"] = fees[rank[pool["address"]]] if r is window[0] and pool["address"] in rank else "0"
+            path = Path(tmp) / f"snapshot-{'-'.join(fees)}.json"
+            path.write_text(json.dumps(known))
+            return str(path)
+
+        low = wrote("cast-network", snapshot(["1", "0.00011", "1", "1"]), "--ramp", "node-002", "--ramp-share", "0.3",
+                    "--ramp-rounds", "1")[0]
+        expect("a ramp that would send a node more jobs than its capacity is refused",
+               (low.returncode, "above its capacity of 1000" in low.stdout), (64, True))
+        done, text = wrote("cast-network", snapshot(["1", "0", "0", "0"]), "--shock", "node-001", "--shock-share", "1",
+                           "--shock-round", "2", "--rounds", "3")
+        expect("a shock of all the fees of the one node paid: no jobs from its round",
+               (done.returncode, [a.demand_at(r) for a in scenario.parse(text).apps for r in (1, 2, 3)] if text else None),
+               (0, [{"work-node-001": 94}, {"work-node-001": 0}, {"work-node-001": 0}]))
+        done, text = wrote("cast-network", snapshot(["0", "0", "0", "0"]))
+        s = scenario.parse(text) if text else None
+        expect("a snapshot of no fees, with no condition, is written as before: every node idle, no app",
+               (done.returncode, s and [f.capability for o in s.orchestrators for f in o.offers], s and s.apps),
+               (0, ["idle"] * 4, ()))
         expect("holders fewer than the rounds between looks are refused", (few.returncode, "--holders 3 is fewer than"
                " --look-every-rounds 7" in few.stdout), (64, True))
 
