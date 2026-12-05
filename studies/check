@@ -35,11 +35,14 @@ def expect(what: str, got, want) -> None:
         FAILURES.append(f"{what}: got {got!r}, expected {want!r}")
 
 
-def refused(what: str, path: Path, code: str) -> None:
+def refused(what: str, path: Path, want) -> None:
+    """want is a code, or (code, the cell it names, why) for SETTING_REFUSED."""
+    code = want[0] if isinstance(want, tuple) else want
     try:
         folder.read(path)
     except folder.Refused as error:
-        expect(f"{what} refused", error.code, code)
+        expect(f"{what} refused", (error.code, error.cell, error.cause) if isinstance(want, tuple) else error.code,
+               want)
     except Exception as error:  # noqa: BLE001 - an escape is the failure being checked
         FAILURES.append(f"{what} escaped as {type(error).__name__}: {error}, expected {code}")
     else:
@@ -52,10 +55,10 @@ def check_example() -> None:
     expect("the example's variant sets one value, from the baseline's",
            [(p.path, p.by, p.baseline, p.value) for c in s.cells for p in c.set],
            [("deployment.node_cut_millionths", "variant", 1000000, 650000)])
-    base, variant = (c.text.splitlines() for c in s.cells)
+    base, variant = (c.text for c in s.cells)
     expect("the variant's text is the baseline's but for the value set",
-           [(a, b) for a, b in zip(base, variant) if a != b],
-           [("node_cut_millionths = 1000000", "node_cut_millionths = 650000")])
+           variant, base.replace("\nnode_cut_millionths = 1000000\n", "\nnode_cut_millionths = 650000\n", 1))
+    expect("the baseline's text is its file's", base, (EXAMPLE / "settings" / "small.toml").read_text())
     for c in s.cells:
         parsed = scenario.parse(c.text)  # what a run will read: the scenario reader takes every cell
         expect(f"{c.name} runs its own seed", parsed.seed, c.seed)
@@ -67,7 +70,11 @@ def check_wrong() -> None:
     wrong = sorted(p for p in (FORMATS / "wrong").iterdir() if p.is_dir())
     expect("a wrong folder for each code the reader gives", {code(p) for p in wrong}, CODES)
     for path in wrong:
-        refused(f"wrong/{path.name}", path, code(path))
+        refused(f"wrong/{path.name}", path, WRONG.get(path.name, code(path)))
+
+
+# What a wrong folder's refusal names beside its code, where it names more.
+WRONG = {"SETTING_REFUSED-no-value": (folder.SETTING_REFUSED, "small/node-65/41", folder.NOT_SET)}
 
 
 def code(path: Path) -> str:
@@ -81,6 +88,16 @@ def replace(old: str, new: str, file: str = "study.toml"):
         if old not in text:
             raise AssertionError(f"{file} holds no {old!r}")
         (at / file).write_text(text.replace(old, new, 1))
+    return change
+
+
+def outside(name: str):
+    """name in the study moved out of it, and a link to it left in its place."""
+    def change(at: Path) -> None:
+        away = at.with_name(f"{at.name}-outside") / Path(name).name
+        away.parent.mkdir()
+        shutil.move(at / name, away)
+        (at / name).symlink_to(away)
     return change
 
 
@@ -125,13 +142,20 @@ CASES = [
     ("a scenario that is not there", [replace('"settings/small.toml"', '"settings/large.toml"')],
      folder.STUDY_UNREADABLE),
     ("the seed set", [replace("= 650000 }", '= 650000, seed = 7 }')], folder.STUDY_UNREADABLE),
+    ("the seed set by a JSON path", [replace("= 650000 }", """= 650000, '["seed"]' = 7 }""")], folder.STUDY_UNREADABLE),
+    ("the seed set by a JSON path with spaces", [replace("= 650000 }", """= 650000, '[ "seed" ]' = 7 }""")],
+     folder.STUDY_UNREADABLE),
+    ("the seed set by a setting", [replace(SETTING, f'{SETTING}\nset = {{ seed = 7 }}')], folder.STUDY_UNREADABLE),
     ("a value set that is true or false", [replace("= 650000 }", "= true }")], folder.STUDY_UNREADABLE),
     ("a path the file holds no value at", [replace("deployment.node_cut_millionths", "deployment.missing")],
-     folder.SETTING_REFUSED),
+     (folder.SETTING_REFUSED, "small/node-65/41", folder.NOT_SET)),
     ("a setting's path the file holds no value at",
-     [replace(SETTING, f'{SETTING}\nset = {{ "buyback.missing" = 1 }}')], folder.SETTING_REFUSED),
+     [replace(SETTING, f'{SETTING}\nset = {{ "buyback.missing" = 1 }}')],
+     (folder.SETTING_REFUSED, "small/baseline/41", folder.NOT_SET)),
     ("a scenario that is not TOML", [replace("rounds = 12", "rounds = = 12", "settings/small.toml")],
-     folder.SETTING_REFUSED),
+     (folder.SETTING_REFUSED, "small/baseline/41", "SCENARIO_UNREADABLE")),
+    ("a settings folder outside the study", [outside("settings")], folder.STUDY_UNREADABLE),
+    ("a scenario file outside the study", [outside("settings/small.toml")], folder.STUDY_UNREADABLE),
     ("one setting, no variant, one seed", [replace(f"[[variants]]\n{VARIANT}", "")], folder.TOO_FEW_RUNS),
     ("two settings that set one file alike", [replace(VARIANT, VARIANT.replace("650000", "1000000")),
                                               replace(SETTING, f'{SETTING}\nsays = "Again"\n\n[[settings]]\n'
@@ -176,10 +200,34 @@ CASES = [
      [note("3-review-terra.toml", common("review", about=OTHER) + REVIEW)], folder.NO_FINDING),
     ("a review of a note that is no finding", [note("3-review-terra.toml", common("review")
                                                     + REVIEW.replace("finding = 1", "finding = 2"))], folder.NO_FINDING),
+    ("a review of an older finding, a newer one about its digest before it",
+     [note("3-finding-sol.toml", common("finding", "Sol") + 'text = "x"\nassumes = "y"\n'),
+      note("4-review-terra.toml", common("review") + REVIEW)], folder.NO_FINDING),
+    ("a review of the newest finding, a newer one written after it",
+     [note("3-finding-sol.toml", common("finding", "Sol") + 'text = "x"\nassumes = "y"\n')], None),
+    ("a review of the newest finding about its digest, a finding about another between",
+     [note("3-finding-sol.toml", common("finding", "Sol", OTHER) + 'text = "x"\nassumes = "y"\n'),
+      note("4-review-terra.toml", common("review") + REVIEW)], None),
     ("a review of a finding written after it",
      [note("3-review-terra.toml", common("review") + REVIEW.replace("finding = 1", "finding = 4")),
       note("4-finding-sol.toml", common("finding", "Sol") + 'text = "x"\nassumes = "y"\n')], folder.NO_FINDING),
 ]
+
+
+def check_renamed() -> None:
+    """A value set that renames an entry, beside another set on that entry:
+    each found where it was before either was set."""
+    with tempfile.TemporaryDirectory() as tmp:
+        at = Path(tmp) / "renamed"
+        shutil.copytree(EXAMPLE, at)
+        replace('set = { "deployment.node_cut_millionths" = 650000 }',
+                'set = { "orchestrators.entrant.name" = "newcomer", "orchestrators.entrant.self_stake_lpt" = 5 }')(at)
+        s = folder.read(at)
+        expect("a rename's values set", [(p.path, p.baseline, p.value) for p in s.cells[1].set],
+               [("orchestrators.entrant.name", "entrant", "newcomer"),
+                ("orchestrators.entrant.self_stake_lpt", 0, 5)])
+        o = {o.name: o.self_stake_lpt for o in scenario.parse(s.cells[1].text).orchestrators}
+        expect("the renamed entry, as the scenario reader reads it", (o.get("newcomer"), "entrant" in o), (5, False))
 
 
 def check_cases() -> None:
@@ -200,7 +248,8 @@ def check_cases() -> None:
 
 def main() -> int:
     for name, step in (("the example reads", check_example), ("each wrong folder is refused", check_wrong),
-                       ("what the reader takes and refuses", check_cases)):
+                       ("what the reader takes and refuses", check_cases),
+                       ("a value set that renames an entry", check_renamed)):
         before = len(FAILURES)
         print(name)
         try:

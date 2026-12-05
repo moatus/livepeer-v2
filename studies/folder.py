@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import json
 import re
 import sys
 import tomllib
@@ -37,6 +38,7 @@ TOO_FEW_RUNS = "TOO_FEW_RUNS"
 SETTING_REFUSED = "SETTING_REFUSED"
 NOTE_UNREADABLE = "NOTE_UNREADABLE"
 NO_FINDING = "NO_FINDING"
+NOT_SET = "NOT_SET"  # why a cell is SETTING_REFUSED when a value set is not in its file
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MODEL = re.compile(r"[^/\s]+/[^/\s]+")
@@ -66,12 +68,16 @@ DIFFERED = {"cell": str, "figure": str, "scorecard": str, "rerun": str}
 
 
 class Refused(Exception):
-    """A study folder the reader does not take: its code and what it found."""
+    """A study folder the reader does not take: its code and what it found.
+    A SETTING_REFUSED also carries the cell it names and why: NOT_SET for a
+    value the file does not hold, else the scenario reader's code."""
 
-    def __init__(self, code: str, detail: str):
+    def __init__(self, code: str, detail: str, cell: str | None = None, cause: str | None = None):
         super().__init__(f"{code}: {detail}")
         self.code = code
         self.detail = detail
+        self.cell = cell
+        self.cause = cause
 
 
 @dataclasses.dataclass(frozen=True)
@@ -238,12 +244,14 @@ def named(item: dict, keys: dict, required: tuple, where: str) -> str:
 def setting(folder: Path, i: int, item: dict) -> Setting:
     where = named(item, SETTING, SETTING_REQUIRED, f"study.toml: settings[{i}]")
     path = item["scenario"]
-    inside = (folder / SETTINGS).resolve()
     try:
+        root = folder.resolve()
+        inside = (folder / SETTINGS).resolve()
         file = (folder / path).resolve()
     except (OSError, RuntimeError, ValueError):
         file = None
-    if Path(path).is_absolute() or file is None or inside not in file.parents:
+    if (Path(path).is_absolute() or file is None or root not in inside.parents or inside not in file.parents
+            or root not in file.parents):
         raise Refused(STUDY_UNREADABLE, f"{where}: scenario {path} is not a file in the study's {SETTINGS}/ folder:"
                       " a study names no file outside itself")
     if not file.is_file():
@@ -267,7 +275,7 @@ def values(set_: dict | None, where: str) -> tuple[tuple[str, object], ...]:
     """A set table's (path, value) pairs: a value a scenario text can hold, never the seed."""
     out = []
     for path, value in (set_ or {}).items():
-        if path == "seed" or path == '["seed"]':
+        if seed_path(path):
             raise Refused(STUDY_UNREADABLE, f"{where}: set seed: a cell's seed is one of seeds, not a value to set")
         if isinstance(value, bool) or scenario_text.literal(value) is None:
             raise Refused(STUDY_UNREADABLE, f"{where}: set {path}: a value set is a whole number, a string or a"
@@ -276,47 +284,66 @@ def values(set_: dict | None, where: str) -> tuple[tuple[str, object], ...]:
     return tuple(out)
 
 
+def seed_path(path: str) -> bool:
+    """Whether a path, in either of the sweep's spellings, is the scenario's seed."""
+    if path.startswith("["):
+        try:
+            return json.loads(path) == ["seed"]
+        except json.JSONDecodeError:
+            return False
+    return path == "seed"
+
+
 # --- the grid ---------------------------------------------------------------------------
 
 
 def cells_of(folder: Path, s: Setting, variants: tuple[Variant, ...], seeds: list[int]) -> list[Cell]:
-    """The setting's cells: its baseline and each variant, at each seed."""
-    text = (folder / s.scenario).read_text(encoding="utf-8", errors="replace")
+    """The setting's cells: its baseline and each variant, at each seed. The
+    setting's values are set once in its file, each variant's once in that
+    text, and each seed last."""
+    first = f"{s.name}/{BASELINE}/{seeds[0]}"
+    text, base = placed((folder / s.scenario).read_text(encoding="utf-8", errors="replace"), s.set, "setting",
+                        first, s.scenario)
     out = []
     for v in (None, *variants):
+        name = v.name if v else BASELINE
+        now, sets = (text, base) if v is None else placed(text, v.set, "variant", f"{s.name}/{name}/{seeds[0]}",
+                                                          s.scenario)
         for seed in seeds:
-            name = f"{s.name}/{v.name if v else BASELINE}/{seed}"
-            sets = [("setting", p, x) for p, x in s.set] + [("variant", p, x) for p, x in (v.set if v else ())]
-            out.append(cell(name, s, v, seed, text, sets))
+            cell = f"{s.name}/{name}/{seed}"
+            seeded, _ = placed(now, (('["seed"]', seed),), "seed", cell, s.scenario)
+            out.append(Cell(s.name, v.name if v else None, seed, v.candidate if v else None, seeded,
+                            sets if v is None else base + sets))
     return out
 
 
-def cell(name: str, s: Setting, v: Variant | None, seed: int, text: str, sets: list) -> Cell:
-    """One cell's text: the setting's sets, then the variant's, then the seed,
-    each placed as the sweep places a value. A value the file does not hold, or
-    a file that is not TOML, is SETTING_REFUSED."""
-    placed = []
+def placed(text: str, sets: tuple, by: str, cell: str, scenario: str) -> tuple[str, tuple[Placed, ...]]:
+    """text with every value set placed as the sweep places a value: each path
+    is found in text as it is before any is set, so a value set that renames
+    an entry does not move another set's place. A value the file does not
+    hold, or a file that is not TOML, is SETTING_REFUSED naming the cell."""
     try:
-        now = text
-        for by, path, value in sets:
-            key = sweep.path_of(path, now)
-            old = scenario_text.at(tomllib.loads(now), key)
-            now = scenario_text.rewrite(now, [(key, scenario_text.literal(value, plain=True))])
-            placed.append(Placed(path, by, old, scenario_text.at(tomllib.loads(now), key)))
-        now = scenario_text.rewrite(now, [(["seed"], str(seed))])
+        doc = tomllib.loads(text)
+        places = [scenario_text.concrete(doc, sweep.path_of(path, text)) for path, _ in sets]
+        olds = [scenario_text.at(doc, place) for place in places]
+        now = scenario_text.rewrite(text, [(place, scenario_text.literal(value, plain=True))
+                                           for place, (_, value) in zip(places, sets)])
+        after = tomllib.loads(now)
+        news = [scenario_text.at(after, place) for place in places]
     except scenario_text.Unplaced as error:
-        raise Refused(SETTING_REFUSED, f"{name}: not set: {error}") from None
+        raise Refused(SETTING_REFUSED, f"{cell}: {NOT_SET}: {error}", cell, NOT_SET) from None
     except (tomllib.TOMLDecodeError, ValueError) as error:
-        raise Refused(SETTING_REFUSED, f"{name}: SCENARIO_UNREADABLE: {s.scenario} is not TOML: {error}") from None
-    return Cell(s.name, v.name if v else None, seed, v.candidate if v else None, now, tuple(placed))
+        raise Refused(SETTING_REFUSED, f"{cell}: SCENARIO_UNREADABLE: {scenario} is not TOML: {error}", cell,
+                      "SCENARIO_UNREADABLE") from None
+    return now, tuple(Placed(path, by, old, new) for (path, _), old, new in zip(sets, olds, news))
 
 
 # --- notes ------------------------------------------------------------------------------
 
 
 def notes(folder: Path) -> tuple[Note, ...]:
-    """Every note, by number, each as its kind holds it; a review names a
-    finding about its digest written before it (else NO_FINDING)."""
+    """Every note, by number, each as its kind holds it; a review names the
+    newest finding about its digest written before it (else NO_FINDING)."""
     where = folder / NOTES
     if not where.exists():
         return ()
@@ -324,14 +351,13 @@ def notes(folder: Path) -> tuple[Note, ...]:
         raise Refused(NOTE_UNREADABLE, f"{NOTES} is not a folder")
     out = sorted((note(path) for path in where.iterdir()), key=lambda n: n.n)
     twice([n.n for n in out], "notes: number", NOTE_UNREADABLE)
-    findings = {n.n: n for n in out if n.kind == "finding"}
     for n in out:
         if n.kind != "review":
             continue
-        of = findings.get(n.fields["finding"])
-        if of is None or of.n > n.n or of.about != n.about:
-            raise Refused(NO_FINDING, f"notes/{n.file}: finding {n.fields['finding']} is no finding about"
-                          f" {n.about} written before it")
+        newest = max((f.n for f in out if f.kind == "finding" and f.about == n.about and f.n < n.n), default=None)
+        if n.fields["finding"] != newest:
+            raise Refused(NO_FINDING, f"notes/{n.file}: finding {n.fields['finding']} is not the newest finding"
+                          f" about {n.about} written before it" + (f", {newest}" if newest else ", which is none"))
     return tuple(out)
 
 
