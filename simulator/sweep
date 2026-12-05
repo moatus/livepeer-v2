@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a scenario the fast way over a grid of values and seeds, and measure each run.
 
-    simulator/sweep <scenario.toml> --out <folder> [--vary <key> <value>...]...
+    simulator/sweep <scenario.toml>... --out <folder> [--vary <key> <value>...]...
                     [--seeds <n>] [--measure <name>]... [--node <name>] [--workers <n>] [--reports]
 
 Each --vary names a key of the file and the values it takes, as a person
@@ -10,8 +10,11 @@ types them: <key> is a JSON list as simulator/edit takes it, such as
 shorthand orchestrators.atlas.self_stake_lpt, in which a list's entry is
 named by its name, capability or round. The grid is every combination of
 the values, the first --vary slowest; with none it is the file as it is.
-Each grid point runs at --seeds seeds (1 by default): the file's own seed
-and the next n-1, so its first seed is the file's own run. Every run is made
+Several files, named first, are one more axis, slowest of all, named
+`scenario` in the table, each file a value of it as typed: each --vary key
+is then one every file holds, and so is a node --node names. Each grid
+point runs at --seeds seeds (1 by default): its file's own seed and the
+next n-1, so its first seed is the file's own run. Every run is made
 the fast way, as `run --fast` makes it, in parallel on the machine's cores,
 or on --workers of them. The seed is not a key --vary takes. A value the
 scenario reader refuses is that grid point's refusal, and so is a run that
@@ -72,7 +75,10 @@ def whole(text: str) -> int | None:
 def main(argv: list[str]) -> int:
     if not argv or argv[0].startswith("-"):
         return usage()
-    file, rest = Path(argv[0]), argv[1:]
+    files = []
+    while argv and not argv[0].startswith("-"):
+        files.append(argv.pop(0))
+    rest = argv
     out, seeds, workers, node, names, vary, reports = None, 1, None, None, [], [], False
     while rest:
         flag = rest.pop(0)
@@ -105,25 +111,31 @@ def main(argv: list[str]) -> int:
             return usage(f"{flag} is not understood here")
     if out is None:
         return usage("--out names the folder the sweep writes")
-    try:
-        text = file.read_text()
-    except (OSError, UnicodeDecodeError) as error:
-        say(f"could not run: {file} cannot be read: {error}")
-        return 2
-    try:
-        s = scenario.parse(text)
-    except scenario.ScenarioError as error:
-        say(f"refused: {error}")
-        return 1
-    try:
-        paths = [sweep.path_of(key, text) for key, _ in vary]
-    except scenario_text.Unplaced as error:
-        return usage(str(error))
-    if ["seed"] in paths:
-        return usage("the seed is not varied with --vary: --seeds gives each grid point its seeds")
-    nodes = [o.name for o in s.orchestrators]
-    if node is not None and node not in nodes:
-        return usage(f"--node {node} is not a node of {s.name}: it has {', '.join(nodes)}")
+    if len(set(files)) < len(files):
+        return usage("a file is named twice")
+    texts, read, paths = [], [], []
+    for file in files:
+        try:
+            texts.append(Path(file).read_text())
+        except (OSError, UnicodeDecodeError) as error:
+            say(f"could not run: {file} cannot be read: {error}")
+            return 2
+        try:
+            read.append(scenario.parse(texts[-1]))
+        except scenario.ScenarioError as error:
+            say(f"refused: {file}: {error}" if len(files) > 1 else f"refused: {error}")
+            return 1
+        try:
+            paths.append([sweep.path_of(key, texts[-1]) for key, _ in vary])
+        except scenario_text.Unplaced as error:
+            return usage(f"{file}: {error}" if len(files) > 1 else str(error))
+        if ["seed"] in paths[-1]:
+            return usage("the seed is not varied with --vary: --seeds gives each grid point its seeds")
+        nodes = [o.name for o in read[-1].orchestrators]
+        if node is not None and node not in nodes:
+            return usage(f"--node {node} is not a node of {read[-1].name}: it has {', '.join(nodes)}")
+    s = read[0]
+    name = s.name if len(files) == 1 else ", ".join(r.name for r in read)
     if node is None and any(measures.MEASURES[n].needs_node for n in names):
         return usage("reward_share measures one node: name it with --node <name>")
     names = names or [n for n in measures.MEASURES if node is not None or not measures.MEASURES[n].needs_node]
@@ -136,10 +148,14 @@ def main(argv: list[str]) -> int:
         say(f"could not run: {error}")
         return 2
 
-    points = list(itertools.product(*(values for _, values in vary)))
-    asked = [(text, list(zip(paths, point)), s.seed + i) for point in points for i in range(seeds)]
-    say(f"Sweep of {s.name}: {len(points)} grid point(s), {seeds} seed(s) each ({s.seed} to {s.seed + seeds - 1}),"
-        f" fast, into {out}")
+    grid = list(itertools.product(*(values for _, values in vary)))
+    points, asked = [], []
+    for file, text, r, at in zip(files, texts, read, paths):
+        for point in grid:
+            points.append(((file,) if len(files) > 1 else ()) + point)
+            asked += [(text, list(zip(at, point)), r.seed + i) for i in range(seeds)]
+    first = f"{s.seed} to {s.seed + seeds - 1}" if len(files) == 1 else "from each file's own seed"
+    say(f"Sweep of {name}: {len(points)} grid point(s), {seeds} seed(s) each ({first}), fast, into {out}")
     try:
         made = sweep.run_all(asked, out, workers, say, reports)
     except KeyboardInterrupt:
@@ -154,12 +170,12 @@ def main(argv: list[str]) -> int:
     except (record.RecordError, scenario.ScenarioError, measures.MeasureError) as error:
         say(f"could not run: a run's record could not be measured: {error}")
         return 2
-    keys = [key for key, _ in vary]
+    keys = (["scenario"] if len(files) > 1 else []) + [key for key, _ in vary]
     sweep.write(out / sweep.TABLE, sweep.table_csv(keys, names, table))
-    sweep.write(out / sweep.PAGE, sweep.table_html(s.name, keys, names, table, node))
-    sweep.write(out / sweep.CHART, sweep.chart_html(s.name, keys, names, table))
+    sweep.write(out / sweep.PAGE, sweep.table_html(name, keys, names, table, node))
+    sweep.write(out / sweep.CHART, sweep.chart_html(name, keys, names, table))
     for row in table:
-        say(f"  {', '.join(f'{k} {v}' for k, v in zip(keys, row['values'])) or s.name}: {row['outcomes']}")
+        say(f"  {', '.join(f'{k} {v}' for k, v in zip(keys, row['values'])) or name}: {row['outcomes']}")
     say(f"  the table: {out / sweep.TABLE}, {out / sweep.PAGE}")
     say(f"  the chart: {out / sweep.CHART}")
     good = all(not row["refused"] and set(row["codes"]) <= {record.RECONCILED} for row in table)

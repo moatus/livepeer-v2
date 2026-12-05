@@ -4678,6 +4678,108 @@ def check_sweep(_: scenario.Scenario) -> None:
                (["refused: SCENARIO_UNREADABLE: the file: rounds is a whole number of at least one"], [None]))
 
 
+def starting_capital_used(text: str) -> Fraction:
+    """Round 1's capital used as a fast run's round line gives it, worked from
+    the file alone: each node's fees (its app's jobs at its price) and stake
+    (its own bond and its holders'), each share floored to millionths."""
+    s = scenario.parse(text)
+    offers = {f.capability: (n.name, f.price_micro_usdc) for n in s.orchestrators for f in n.offers}
+    fees = {o.name: 0 for o in s.orchestrators}
+    for a in s.apps:
+        for capability, jobs in a.demand.items():
+            node, price = offers[capability]
+            fees[node] += jobs * price
+    stake = {o.name: o.self_stake_lpt for o in s.orchestrators}
+    for d in s.delegators:
+        stake[d.start_on] += d.lpt
+    f, t = sum(fees.values()), sum(stake.values())
+    return Fraction(sum(min(fees[n] * 10**6 // f, stake[n] * 10**6 // t) for n in fees), 10**6)
+
+
+def check_casts(_: scenario.Scenario) -> None:
+    """cast-network on made-up-network-snapshot.json, a made-up network of
+    four active nodes, 3 wallets and a fifth node inactive at capture, worked
+    by hand: in the two rounds wholly in its window the active nodes' stake
+    shares are 0.4, 0.3, 0.2, 0.1 (the first round's taken over the active
+    nodes alone), so of their 10,000 LPT live stake 4,000, 3,000, 2,000 and
+    1,000; their fees 0.2, 0, 0.6 and 0.2 of the active nodes' 1.0 ETH (the
+    inactive node's and the round outside the window left out), so of 94
+    USDC a round 20 jobs at 0.94 USDC, none, 60 and 20. Capital used is
+    0.2 + 0 + 0.2 + 0.1 = 0.5. The wallets by bond, operator links left out:
+    2,000 on node-004, capped at its 950 delegated; 1,500 on node-002; 800 on
+    node-001 and 400 on node-003: 3,650 LPT. The same arguments write the
+    same bytes, and nothing of the snapshot's addresses or names is written.
+    cast-capital-used writes the same bytes for the same arguments, and the
+    starting capital used a fast run's round 1 gives is the file's own, and
+    within 0.001 of the one asked (whole cents a job). simulator/sweep takes
+    both files as one axis, `scenario`, in one table."""
+    import measures
+    import sweep
+
+    snapshot = HERE / "made-up-network-snapshot.json"
+    with tempfile.TemporaryDirectory() as tmp:
+        def wrote(command: str, *args: str) -> tuple[subprocess.CompletedProcess, str]:
+            out = Path(tmp) / f"{command}-{len(list(Path(tmp).iterdir()))}.toml"
+            done = subprocess.run([str(HERE / command), *args, "--out", str(out)], capture_output=True, text=True,
+                                  timeout=FAST_DEADLINE)
+            return done, out.read_text() if out.exists() else ""
+
+        network = ("cast-network", str(snapshot), "--wallets", "3", "--active", "0.5", "--rounds", "1")
+        first, text = wrote(*network)
+        expect("cast-network's exit", (first.returncode, first.stdout.splitlines()[:2]), (0, [
+            f"{Path(tmp) / 'cast-network-0.toml'}: 4 nodes, 10,000 LPT, 94,000,000 micro-USDC a round;"
+            " starting capital used 0.500000 as written",
+            "  the 3 largest wallets hold 3,650 LPT, 0.3650 of stake"]))
+        expect("cast-network: the same arguments, the same bytes", wrote(*network)[1], text)
+        expect("cast-network: another active share, other bytes", wrote(*network[:4], "0.25", "--rounds", "1")[1] != text,
+               True)
+        known = json.loads(snapshot.read_text())
+        leaked = sorted({v for o in known["orchestrators"] for v in (o["address"], o["ens_name_observed_unpinned"])
+                         if v and v in text} | {d["delegator_address"] for d in known["delegations"]
+                                                if d["delegator_address"] in text} | ({"0x"} if "0x" in text else set()))
+        expect("cast-network: no address or name of the snapshot written", leaked, [])
+        s = scenario.parse(text)
+        expect("cast-network: each node's own bond and holders",
+               {o.name: (o.self_stake_lpt, sum(d.lpt for d in s.delegators if d.start_on == o.name))
+                for o in s.orchestrators},
+               {"node-001": (11, 3989), "node-002": (3, 2997), "node-003": (100, 1900), "node-004": (50, 950)})
+        expect("cast-network: the wallets, by owner",
+               {w: sum(d.lpt for d in s.delegators if d.owner == w) for w in ("wallet-01", "wallet-02", "wallet-03")},
+               {"wallet-01": 950, "wallet-02": 1500, "wallet-03": 1200})
+
+        balanced = ("cast-capital-used", "--capital-used", "0.7", "--nodes", "12", "--active", "0.3", "--rounds", "1",
+                    "--seed", "5")
+        done, chosen = wrote(*balanced)
+        expect("cast-capital-used's exit", done.returncode, 0)
+        expect("cast-capital-used: the same arguments, the same bytes", wrote(*balanced)[1], chosen)
+        below = wrote("cast-capital-used", "--capital-used", "0.01", "--nodes", "12")[0]
+        expect("cast-capital-used: a share below the layout's least", (below.returncode,
+               "below what this layout reaches" in below.stdout), (64, True))
+        runs = sweep.run_all([(text, [], None), (chosen, [], None)], Path(tmp) / "runs", said=lambda _: None)
+        got = [measures.measured(m.folder, ["capital_used"])["capital_used"]["by_round"][0] if m.folder else m.refused
+               for m in runs]
+        expect("round 1's capital used: the network cast's, and the chosen cast's from its file",
+               got, [Fraction(1, 2), starting_capital_used(chosen)])
+        expect("round 1's capital used within 0.001 of the one asked", abs(got[1] - Fraction(7, 10)) < Fraction(1, 1000)
+               if isinstance(got[1], Fraction) else got[1], True)
+
+        files = [Path(tmp) / "cast-network-0.toml", Path(tmp) / "cast-capital-used-3.toml"]
+        out = Path(tmp) / "sweep"
+        swept = subprocess.run([str(HERE / "sweep"), *map(str, files), "--out", str(out), "--vary", "rounds", "1"],
+                               capture_output=True, text=True, timeout=FAST_DEADLINE)
+        lines = (out / "table.csv").read_text().splitlines() if (out / "table.csv").exists() else []
+        expect("simulator/sweep over two files: its exit, columns and rows",
+               (swept.returncode, lines[0].split(",")[:4] if lines else None,
+                [line.split(",")[:5] for line in lines[1:]]),
+               (0, ["scenario", "rounds", "seeds", "outcomes"],
+                [[str(files[0]), "1", "1", "RECONCILED 1", "0.500000"],
+                 [str(files[1]), "1", "5", "RECONCILED 1", measures.shown(got[1])]]))
+        missing = subprocess.run([str(HERE / "sweep"), *map(str, files), "--out", str(out), "--vary",
+                                  "delegators.wallet-01-node-004-active.lpt", "1"], capture_output=True, text=True,
+                                 timeout=FAST_DEADLINE)
+        expect("a key one of the files lacks", (missing.returncode, f"{files[1]}:" in missing.stdout), (64, True))
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -4746,7 +4848,8 @@ def steps(s: scenario.Scenario) -> int:
                        ("owners, and the strategies of attack profiles", check_owners),
                        ("each owner's account, at its scores, terms, entry and announced cut", check_owner_accounts),
                        ("the measures of a run, against live-start worked by hand", check_measures),
-                       ("simulator/sweep: its table, and a sweep run again", check_sweep)):
+                       ("simulator/sweep: its table, and a sweep run again", check_sweep),
+                       ("the casts: written the same each time, and swept as one axis", check_casts)):
         before = len(FAILURES)
         print(f"{name}")
         try:

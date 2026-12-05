@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Write a cast of N nodes whose starting share of capital used is a chosen value.
+
+    simulator/cast-capital-used --capital-used <share> [--nodes <n>] [--active <share>]
+        [--strategy follow_fees|follow_yield] [--window <rounds>] [--unbonding <rounds>]
+        [--rounds <n>] [--seed <n>] --out <file>
+
+Capital used is the sum over nodes of min(fee share, stake share)
+(measures.py). The layout, all of it from the arguments:
+
+- Stake. Node i (node-01 to node-<n>, 10 by default) holds 10,000 LPT
+  times a weight from 1 to 9, the first 8 bytes, big-endian, of SHA-256 of
+  `<seed>/node-<i>/stake`, mod 9, plus 1. Its own bond is a hundredth of
+  that; the rest is its holders' (cast.py).
+- Fees. 100 USDC a round. Every node is paid lambda times its stake share,
+  and the node of least stake (of equal stakes the first) is also paid the
+  rest, 1 - lambda, so its fee share is above its stake share and every
+  other node's is below: capital used is lambda + (1 - lambda) x s, with s
+  that node's stake share, which gives lambda. A share below s cannot be
+  reached so and is a usage error, saying s.
+- Jobs. Each node's fees are whole jobs at whole cents (cast.py, work), so
+  the share as written differs from the one asked by the rounding. The
+  command prints both; a run's round 1 gives the share again from its
+  floored millionths.
+
+The arguments a delegator study varies (cast.py): --active, the share of
+each holding that follows --strategy (follow_fees by default) reading
+--window rounds (7), the rest holding (0 by default: all hold);
+--unbonding, `unbonding_period_rounds` (21, the rulebook's); --rounds (20);
+--seed (1). The same arguments write the same bytes.
+
+Exit 0 written, 1 the scenario reader refused what it would write, 2 could
+not write, 64 usage.
+"""
+from __future__ import annotations
+
+import hashlib
+import sys
+from fractions import Fraction
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import cast  # noqa: E402
+import scenario  # noqa: E402
+
+FEES = 100_000_000  # micro-USDC a round
+UNIT = 10_000  # LPT a weight of 1
+
+
+def usage(why: str | None = None) -> int:
+    if why:
+        print(f"usage: {why}")
+    print("\n".join(line.rstrip() for line in __doc__.strip().splitlines()[2:5]))
+    return 64
+
+
+def weight(seed: int, name: str) -> int:
+    return int.from_bytes(hashlib.sha256(f"{seed}/{name}/stake".encode()).digest()[:8], "big") % 9 + 1
+
+
+def text(n: int, asked: Fraction, h: cast.Holders) -> tuple[str, Fraction]:
+    """The scenario, and its starting capital used as written."""
+    width = max(2, len(str(n)))
+    names = [f"node-{i:0{width}d}" for i in range(1, n + 1)]
+    stakes = [UNIT * weight(h.seed, name) for name in names]
+    total = sum(stakes)
+    busy = stakes.index(min(stakes))
+    least = Fraction(stakes[busy], total)
+    if asked < least:
+        raise cast.Usage(f"--capital-used {cast.decimal(asked)} is below what this layout reaches:"
+                         f" {float(least):.6f}, the smallest node's stake share")
+    lam = (asked - least) / (1 - least) if least < 1 else Fraction(1)
+    targets = [int(FEES * lam * Fraction(s, total)) + (int(FEES * (1 - lam)) if i == busy else 0)
+               for i, s in enumerate(stakes)]
+    paid = [cast.work(t) if t > 0 else None for t in targets]
+    fees = [w[0] * w[1] if w else 0 for w in paid]
+    lines = cast.head(f"capital-used-{cast.decimal(asked)}-active-{cast.decimal(h.active)}", [
+        f"Written by simulator/cast-capital-used: {n} nodes at a starting capital used of {cast.decimal(asked)}",
+        f"(as written, {float(cast.capital_used(fees, stakes)):.6f}); {h.said()}.",
+        f"{names[busy]}, of least stake, is paid its stake share and the rest of the fees;",
+        "every other node is paid less than its stake share."], h)
+    lines += cast.capabilities([f"work-{name}" for name, w in zip(names, paid) if w])
+    tails, held = [], []
+    for name, stake in zip(names, stakes):
+        entries, placed = cast.holders(f"holders-{name}", stake - stake // 100, name, h)
+        tails += entries
+        held.append(stake - placed)
+    for name, own, w in zip(names, held, paid):
+        lines += cast.node(name, own, f"work-{name}" if w else "idle", w[1] if w else cast.FACE)
+    for name, w in zip(names, paid):
+        if w:
+            lines += cast.app(f"app-{name}", f"work-{name}", w[0])
+    lines += tails
+    return "\n".join(lines) + "\n", cast.capital_used(fees, stakes)
+
+
+def main(argv: list[str]) -> int:
+    try:
+        h, out, own, rest = cast.arguments(argv, {"--nodes": None, "--capital-used": None})
+        if rest:
+            raise cast.Usage(f"{rest[0]} is not understood here")
+        if "--capital-used" not in own:
+            raise cast.Usage("--capital-used names the starting share of capital used, such as 0.7")
+        n = cast.whole("--nodes", own.get("--nodes", "10"), 2)
+        written, as_written = text(n, cast.share("--capital-used", own["--capital-used"]), h)
+    except cast.Usage as error:
+        return usage(str(error))
+    try:
+        scenario.parse(written)
+    except scenario.ScenarioError as error:
+        print(f"refused: {error}")
+        return 1
+    try:
+        Path(out).write_text(written)
+    except OSError as error:
+        print(f"could not write {out}: {error}")
+        return 2
+    print(f"{out}: {n} nodes, starting capital used {float(as_written):.6f} as written"
+          f" (asked {own['--capital-used']})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

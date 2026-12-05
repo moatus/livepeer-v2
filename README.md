@@ -194,6 +194,20 @@ route = "lowest_price"             # which node each job goes to
 demand = { caption = 1 }           # jobs a round, by capability
 ```
 
+To run many fast runs and measure each, and to write a large cast from a
+few numbers:
+
+```sh
+simulator/sweep <file>... --out <folder> --vary rounds 10 20 --seeds 3     # a table and a chart of each run's measures
+simulator/cast-capital-used --capital-used 0.7 --nodes 12 --out <file>     # N nodes at a chosen starting share of capital used
+simulator/cast-network <snapshot.json> --wallets 10 --out <file>           # one node per active pool of a network snapshot
+```
+
+Several files given to `simulator/sweep` are one axis of its table. Both
+casts take what a study of holders varies: `--active` (the share of each
+holding that moves), `--strategy`, `--window`, `--unbonding`, `--rounds`
+and `--seed`; each command's header says how it lays out stake and fees.
+
 [`simulator/formats/`](simulator/formats/README.md) says everything a
 scenario may say and what the record holds.
 

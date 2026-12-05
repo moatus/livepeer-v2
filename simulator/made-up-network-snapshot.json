@@ -1,0 +1,161 @@
+{
+ "snapshot_id": "made-up-network-snapshot",
+ "definitions": {
+  "delegations": "Made up: bond links of made-up wallets to made-up nodes, for simulator/check alone."
+ },
+ "limitations": [
+  "Made up: no value here was observed on any network."
+ ],
+ "orchestrators": [
+  {
+   "address": "0x00000000000000000000000000000000000000a1",
+   "stake_rank_at_capture": 1,
+   "live_pool_stake_lpt": "4000.000000000000000001",
+   "operator_address_stake_in_own_pool_lpt": "10.5",
+   "ens_name_observed_unpinned": "made-up-node-one.example"
+  },
+  {
+   "address": "0x00000000000000000000000000000000000000c3",
+   "stake_rank_at_capture": 3,
+   "live_pool_stake_lpt": "2000",
+   "operator_address_stake_in_own_pool_lpt": "100",
+   "ens_name_observed_unpinned": "made-up-node-three.example"
+  },
+  {
+   "address": "0x00000000000000000000000000000000000000b2",
+   "stake_rank_at_capture": 2,
+   "live_pool_stake_lpt": "3000",
+   "operator_address_stake_in_own_pool_lpt": "0.2",
+   "ens_name_observed_unpinned": ""
+  },
+  {
+   "address": "0x00000000000000000000000000000000000000d4",
+   "stake_rank_at_capture": 4,
+   "live_pool_stake_lpt": "1000",
+   "operator_address_stake_in_own_pool_lpt": "50",
+   "ens_name_observed_unpinned": "made-up-node-four.example"
+  }
+ ],
+ "rounds": [
+  {
+   "round_id": 1,
+   "wholly_in_30d_window": false,
+   "pools": [
+    {
+     "address": "0x00000000000000000000000000000000000000a1",
+     "stake_share": "0.25",
+     "fees_eth": "0"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000b2",
+     "stake_share": "0.25",
+     "fees_eth": "9"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000c3",
+     "stake_share": "0.25",
+     "fees_eth": "0"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000d4",
+     "stake_share": "0.25",
+     "fees_eth": "0"
+    }
+   ]
+  },
+  {
+   "round_id": 2,
+   "wholly_in_30d_window": true,
+   "pools": [
+    {
+     "address": "0x00000000000000000000000000000000000000a1",
+     "stake_share": "0.36",
+     "fees_eth": "0.1"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000b2",
+     "stake_share": "0.27",
+     "fees_eth": "0"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000c3",
+     "stake_share": "0.18",
+     "fees_eth": "0.3"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000d4",
+     "stake_share": "0.09",
+     "fees_eth": "0.1"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000e5",
+     "stake_share": "0.1",
+     "fees_eth": "1.0"
+    }
+   ]
+  },
+  {
+   "round_id": 3,
+   "wholly_in_30d_window": true,
+   "pools": [
+    {
+     "address": "0x00000000000000000000000000000000000000a1",
+     "stake_share": "0.4",
+     "fees_eth": "0.1"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000b2",
+     "stake_share": "0.3",
+     "fees_eth": "0"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000c3",
+     "stake_share": "0.2",
+     "fees_eth": "0.3"
+    },
+    {
+     "address": "0x00000000000000000000000000000000000000d4",
+     "stake_share": "0.1",
+     "fees_eth": "0.1"
+    }
+   ]
+  }
+ ],
+ "delegations": [
+  {
+   "delegator_address": "0x00000000000000000000000000000000000000a1",
+   "orchestrator_address": "0x00000000000000000000000000000000000000a1",
+   "indexed_bonded_amount_lpt": "9000"
+  },
+  {
+   "delegator_address": "0x000000000000000000000000000000000000f001",
+   "orchestrator_address": "0x00000000000000000000000000000000000000b2",
+   "indexed_bonded_amount_lpt": "1500"
+  },
+  {
+   "delegator_address": "0x000000000000000000000000000000000000f002",
+   "orchestrator_address": "0x00000000000000000000000000000000000000a1",
+   "indexed_bonded_amount_lpt": "800.9"
+  },
+  {
+   "delegator_address": "0x000000000000000000000000000000000000f002",
+   "orchestrator_address": "0x00000000000000000000000000000000000000c3",
+   "indexed_bonded_amount_lpt": "400"
+  },
+  {
+   "delegator_address": "0x000000000000000000000000000000000000f003",
+   "orchestrator_address": "0x00000000000000000000000000000000000000d4",
+   "indexed_bonded_amount_lpt": "2000"
+  },
+  {
+   "delegator_address": "0x000000000000000000000000000000000000f004",
+   "orchestrator_address": "0x00000000000000000000000000000000000000a1",
+   "indexed_bonded_amount_lpt": "100"
+  },
+  {
+   "delegator_address": "0x000000000000000000000000000000000000f005",
+   "orchestrator_address": "0x00000000000000000000000000000000000000e5",
+   "indexed_bonded_amount_lpt": "5000"
+  }
+ ]
+}

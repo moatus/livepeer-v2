@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Write a cast of a live network from a snapshot of it.
+
+    simulator/cast-network <snapshot.json> [--wallets <n>] [--active <share>]
+        [--strategy follow_fees|follow_yield] [--window <rounds>] [--unbonding <rounds>]
+        [--rounds <n>] [--seed <n>] --out <file>
+
+The snapshot is a JSON file of the network: its `orchestrators` active at
+capture (`address`, `stake_rank_at_capture`, `live_pool_stake_lpt`,
+`operator_address_stake_in_own_pool_lpt`), its `rounds`, each with
+`wholly_in_30d_window` and its `pools` (`address`, `fees_eth`,
+`stake_share`), and its `delegations` (`delegator_address`,
+`orchestrator_address`, `indexed_bonded_amount_lpt`). Amounts are decimal
+strings. Nothing else of it is read, and nothing of it is written but
+numbers: nodes and wallets are named by rank.
+
+- Nodes. One per active orchestrator, node-001 on, by its stake rank.
+- Stake. A node's stake is its stake share averaged over the rounds wholly
+  in the window (each round's shares taken over the active nodes), times
+  the active nodes' live stake together, in whole LPT. Its own bond is its
+  operator address's stake in its own pool, at least 1 LPT, and the rest is
+  delegated.
+- Wallets. The --wallets largest delegator addresses (10 by default), by
+  their indexed bond summed over their links to active nodes, the operator
+  addresses' links to their own pools left out, of equal bonds the
+  address first in byte order: wallet-01 on. Each is an actor of its own
+  (`owner`) with its indexed bond on each node it is on, at most what that
+  node has delegated left. The rest of a node's delegated stake is its
+  three pooled holders, as cast.py splits them.
+- Fees. A node's fee share is its fees over the active nodes' fees, summed
+  over the same rounds. Its app pays it that share of 94 USDC a round,
+  in whole jobs at whole cents (cast.py, work). A node with no fees offers
+  `idle`.
+
+The arguments a delegator study varies (cast.py): --active, the share of
+each holding, a wallet's and each pool's, that follows --strategy
+(follow_fees by default) reading --window rounds (7), the rest holding (0
+by default: all hold); --unbonding, `unbonding_period_rounds` (21, the
+rulebook's); --rounds (20); --seed (1). The same snapshot and arguments
+write the same bytes.
+
+It prints the cast's starting capital used as written, the stake and fee
+shares of the ten largest nodes, and the wallets' share of stake.
+
+Exit 0 written, 1 the scenario reader refused what it would write, 2 the
+snapshot could not be read or the file not written, 64 usage.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from fractions import Fraction
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import cast  # noqa: E402
+import scenario  # noqa: E402
+
+FEES = 94_000_000  # micro-USDC a round: about a tenth of the snapshot window's dollar volume, as shares
+
+
+class Unreadable(Exception):
+    """A snapshot that does not have the shape this command reads."""
+
+
+def amount(x) -> Fraction:
+    try:
+        return Fraction(str(x))
+    except (ValueError, ZeroDivisionError):
+        raise Unreadable(f"{x!r} is not a decimal amount") from None
+
+
+def read(snapshot: dict, wallets: int) -> dict:
+    """What the cast is made of: per node, by stake rank, its stake, own
+    bond and fees; per wallet, by rank, its bond on each node."""
+    try:
+        active = sorted(snapshot["orchestrators"], key=lambda o: o["stake_rank_at_capture"])
+        rank = {o["address"]: i for i, o in enumerate(active)}
+        window = [r for r in snapshot["rounds"] if r["wholly_in_30d_window"] is True]
+        if not active or not window:
+            raise Unreadable("it has no active orchestrators or no round wholly in its window")
+        stake = [Fraction(0)] * len(active)
+        fees = [Fraction(0)] * len(active)
+        for r in window:
+            pools = [p for p in r["pools"] if p["address"] in rank]
+            total = sum((amount(p["stake_share"]) for p in pools), Fraction(0))
+            for p in pools:
+                if total:
+                    stake[rank[p["address"]]] += amount(p["stake_share"]) / total
+                fees[rank[p["address"]]] += amount(p["fees_eth"])
+        live = sum((amount(o["live_pool_stake_lpt"]) for o in active), Fraction(0))
+        stake_lpt = [int(s / len(window) * live) for s in stake]
+        own = [max(1, int(amount(o["operator_address_stake_in_own_pool_lpt"]))) for o in active]
+        held: dict[str, dict[int, Fraction]] = {}
+        for d in snapshot["delegations"]:
+            to, who = d["orchestrator_address"], d["delegator_address"]
+            if to in rank and who != to:
+                on = held.setdefault(who, {})
+                on[rank[to]] = on.get(rank[to], Fraction(0)) + amount(d["indexed_bonded_amount_lpt"])
+    except (KeyError, TypeError, AttributeError) as error:
+        raise Unreadable(f"it lacks {error}") from None
+    largest = sorted(held, key=lambda w: (-sum(held[w].values()), w))[:wallets]
+    return {"rounds": len(window), "stake": stake_lpt, "own": own, "fees": fees,
+            "wallets": [{n: int(b) for n, b in sorted(held[w].items())} for w in largest]}
+
+
+def text(cast_of: dict, wallets: int, h: cast.Holders) -> tuple[str, dict]:
+    """The scenario, and what it holds: each node's stake and fees and the
+    wallets' LPT, as written."""
+    n = len(cast_of["stake"])
+    width = max(3, len(str(n)))
+    names = [f"node-{i:0{width}d}" for i in range(1, n + 1)]
+    all_fees = sum(cast_of["fees"])
+    paid = [cast.work(int(f / all_fees * FEES)) if all_fees and int(f / all_fees * FEES) > 0 else None
+            for f in cast_of["fees"]]
+    own = list(cast_of["own"])
+    left = [max(0, s - o) for s, o in zip(cast_of["stake"], own)]  # delegated, still to place
+    stakes = [0] * n  # as written: the holders' LPT, then the own bond
+    tails, wallet_lpt = [], 0
+    for i, on in enumerate(cast_of["wallets"], 1):
+        wallet = f"wallet-{i:02d}"
+        for node, bond in on.items():
+            entries, placed = cast.holders(f"{wallet}-{names[node]}", min(bond, left[node]), names[node], h,
+                                           count=1, owner=wallet)
+            tails += entries
+            left[node] -= placed
+            stakes[node] += placed
+            wallet_lpt += placed
+    for node, rest in enumerate(left):
+        entries, placed = cast.holders(f"pool-{names[node]}", rest, names[node], h)
+        tails += entries
+        own[node] += rest - placed  # what three equal holders cannot split
+        stakes[node] += placed + own[node]
+    fees = [w[0] * w[1] if w else 0 for w in paid]
+    lines = cast.head(f"network-active-{cast.decimal(h.active)}", [
+        f"Written by simulator/cast-network from a network snapshot: {n} active nodes, by stake rank;",
+        f"stake and fee shares over its {cast_of['rounds']} rounds wholly in its window; the {wallets} largest wallets",
+        f"as holders of their own; {h.said()}."], h)
+    lines += cast.capabilities([f"work-{name}" for name, w in zip(names, paid) if w])
+    for name, o, w in zip(names, own, paid):
+        lines += cast.node(name, o, f"work-{name}" if w else "idle", w[1] if w else cast.FACE)
+    for name, w in zip(names, paid):
+        if w:
+            lines += cast.app(f"app-{name}", f"work-{name}", w[0])
+    lines += tails
+    return "\n".join(lines) + "\n", {"names": names, "stakes": stakes, "fees": fees, "wallet_lpt": wallet_lpt}
+
+
+def main(argv: list[str]) -> int:
+    try:
+        h, out, given, rest = cast.arguments(argv, {"--wallets": None})
+        if len(rest) != 1:
+            raise cast.Usage("name one snapshot file")
+        wallets = cast.whole("--wallets", given.get("--wallets", "10"), 0)
+    except cast.Usage as error:
+        print(f"usage: {error}")
+        print("\n".join(line.rstrip() for line in __doc__.strip().splitlines()[2:5]))
+        return 64
+    try:
+        snapshot = json.loads(Path(rest[0]).read_text())
+        written, held = text(read(snapshot, wallets), wallets, h)
+    except (OSError, UnicodeDecodeError, ValueError, Unreadable) as error:
+        print(f"could not run: the snapshot cannot be read: {error}")
+        return 2
+    try:
+        scenario.parse(written)
+    except scenario.ScenarioError as error:
+        print(f"refused: {error}")
+        return 1
+    try:
+        Path(out).write_text(written)
+    except OSError as error:
+        print(f"could not write {out}: {error}")
+        return 2
+    stakes, fees, total = held["stakes"], held["fees"], sum(held["stakes"])
+    print(f"{out}: {len(stakes)} nodes, {total:,} LPT, {sum(fees):,} micro-USDC a round;"
+          f" starting capital used {float(cast.capital_used(fees, stakes)):.6f} as written")
+    print(f"  the {wallets} largest wallets hold {held['wallet_lpt']:,} LPT, {held['wallet_lpt'] / total:.4f} of stake")
+    print("  the ten largest nodes by stake: stake share, fee share")
+    for name, s, f in sorted(zip(held["names"], stakes, fees), key=lambda x: (-x[1], x[0]))[:10]:
+        print(f"    {name} {s / total:.4f} {f / sum(fees) if sum(fees) else 0:.4f}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
