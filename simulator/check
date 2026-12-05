@@ -22,6 +22,7 @@ import sys
 import tempfile
 import tomllib
 import types
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
@@ -4400,6 +4401,106 @@ def check_fault_live(s0: scenario.Scenario) -> None:
         lc.ADDR.update(saved_addr)
 
 
+def check_measures(_: scenario.Scenario) -> None:
+    """Each measure of formats/live-start/, a record of 4 rounds with two
+    nodes, against the value worked by hand from its round lines:
+
+      round  atlas fee, stake share  borealis fee, stake share  capped_wei
+      1      294117, 169491          705882, 830508             116377756640738977641
+      2      714285, 169491          285714, 830508             508317426408614844650
+      3      714285, 169491          285714, 830508             507898148479682695681
+      4      593220, 318644          406779, 681355             255769525058442594826
+
+    capital used, sum of min(fee, stake) over the nodes: round 1 169491 +
+    705882 = 875373; rounds 2 and 3 169491 + 285714 = 455205; round 4 318644 +
+    406779 = 725423 (millionths); over the run (875373 + 455205 + 455205 +
+    725423) / 4 = 2511206 / 4 = 627801.5 millionths.
+    Largest stake share: 830508 in rounds 1 to 3, 681355 in round 4; its
+    largest 830508, its end 681355.
+    borealis' reward share: its eligible_wei 659163613613145569346,
+    266584250294295785193, 266364362313789147067, 378917814901396436776, which
+    sum to earned = 1571030041122626938382. The nodes' emission, capped_wei
+    plus both eligible_wei: round 1 116377756640738977641 +
+    158273749031405009588 + 659163613613145569346 = 933815119285289556575,
+    round 2 933044876030035248178, round 3 932275268098262014737, round 4
+    931506294965932907076; borealis' stake 4900 of 5900 LPT in rounds 1 to 3
+    and 4020 of 5900 in round 4, so possible = (933815119285289556575 +
+    933044876030035248178 + 932275268098262014737) * 4900 / 5900 +
+    931506294965932907076 * 4020 / 5900, and its share is earned over it,
+    about 0.530862."""
+    import measures
+
+    got = measures.measured(FORMATS / "live-start", node="borealis")
+    expect("capital used by round", got["capital_used"]["by_round"],
+           [Fraction(875373, 10**6), Fraction(455205, 10**6), Fraction(455205, 10**6), Fraction(725423, 10**6)])
+    expect("capital used over the run", got["capital_used"]["capital_used"], Fraction(2511206, 4 * 10**6))
+    expect("the largest stake share, its largest and at the end",
+           (got["largest_stake_share"]["largest_stake_share_max"], got["largest_stake_share"]["largest_stake_share_end"]),
+           (Fraction(830508, 10**6), Fraction(681355, 10**6)))
+    earned = 659163613613145569346 + 266584250294295785193 + 266364362313789147067 + 378917814901396436776
+    expect("borealis' earned", earned, 1571030041122626938382)
+    possible = (Fraction((933815119285289556575 + 933044876030035248178 + 932275268098262014737) * 4900, 5900)
+                + Fraction(931506294965932907076 * 4020, 5900))
+    expect("borealis' share of its possible reward", got["reward_share"]["reward_share"], earned / possible)
+    expect("borealis' share, as the table shows it", measures.shown(got["reward_share"]["reward_share"]), "0.530862")
+    try:
+        measures.measured(FORMATS / "live-start", ["reward_share"])
+        FAILURES.append("reward_share with no node named was taken")
+    except measures.MeasureError:
+        pass
+
+
+SWEEP_COLUMNS = ("rounds,seeds,outcomes,capital_used_mean,capital_used_min,capital_used_max,"
+                 "largest_stake_share_max_mean,largest_stake_share_max_min,largest_stake_share_max_max,"
+                 "largest_stake_share_end_mean,largest_stake_share_end_min,largest_stake_share_end_max,runs")
+
+
+def check_sweep(_: scenario.Scenario) -> None:
+    """simulator/sweep over two-apps.toml, 2 values of rounds by 2 seeds: its
+    table's columns and rows, reward_share left out and said so without
+    --node; then, with one run taken away and a half-written one left, the
+    same command again makes that one alone, removes the half-written one,
+    leaves the others' files as they were and gives the same table. A value
+    the reader refuses is that point's refusal, and makes no run."""
+    import sweep
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out"
+        command = [str(HERE / "sweep"), str(HERE / "two-apps.toml"), "--out", str(out), "--vary", "rounds", "2", "3",
+                   "--seeds", "2", "--workers", "2"]
+        first = subprocess.run(command, capture_output=True, text=True, timeout=FAST_DEADLINE)
+        expect("the sweep's exit", first.returncode, 0)
+        expect("reward_share left out, and said", "reward_share is left out" in first.stdout, True)
+        table = (out / "table.csv").read_text() if (out / "table.csv").exists() else ""
+        lines = table.splitlines()
+        expect("the table's columns", lines[:1], [SWEEP_COLUMNS])
+        expect("the table's rows: each point, its seeds and outcomes",
+               [line.split(",")[:3] for line in lines[1:]], [["2", "7 8", "RECONCILED 2"], ["3", "7 8", "RECONCILED 2"]])
+        runs = sorted(p for p in (out / "runs").iterdir()) if (out / "runs").is_dir() else []
+        expect("a run folder per run, each as run --fast leaves it",
+               [sorted(f.name for f in p.iterdir()) for p in runs],
+               [["acts.jsonl", "report.html", "rounds.jsonl", "run.json", "scenario.toml"]] * 4)
+        if len(runs) != 4:
+            return
+        shutil.rmtree(runs[0])
+        stale = out / "runs" / ".seed-9-000000000000.part"
+        stale.mkdir()
+        (stale / "run.json").write_text("{")
+        kept = {p.name: (p / "run.json").stat().st_mtime_ns for p in runs[1:]}
+        again = subprocess.run(command, capture_output=True, text=True, timeout=FAST_DEADLINE)
+        expect("the sweep again: its exit, and what it made", (again.returncode,
+               "1 run(s) to make, 3 finished before and not made again" in again.stdout), (0, True))
+        expect("the finished runs not made again", {p: (out / "runs" / p / "run.json").stat().st_mtime_ns for p in kept},
+               kept)
+        expect("the run taken away made again, the half-written one removed",
+               sorted(p.name for p in (out / "runs").iterdir()), sorted(p.name for p in runs))
+        expect("the table again", (out / "table.csv").read_text(), table)
+        made = sweep.run_all([((HERE / "two-apps.toml").read_text(), [(["rounds"], "0")], None)], Path(tmp) / "refused",
+                             said=lambda _: None)
+        expect("a refused value", ([m.refused for m in made], [m.folder for m in made]),
+               (["refused: SCENARIO_UNREADABLE: the file: rounds is a whole number of at least one"], [None]))
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -4466,7 +4567,9 @@ def steps(s: scenario.Scenario) -> int:
                        ("faults: the live stop, start and cohorts", check_fault_live),
                        ("faults: a down node's validator", check_down_validator),
                        ("owners, and the strategies of attack profiles", check_owners),
-                       ("each owner's account, at its scores, terms, entry and announced cut", check_owner_accounts)):
+                       ("each owner's account, at its scores, terms, entry and announced cut", check_owner_accounts),
+                       ("the measures of a run, against live-start worked by hand", check_measures),
+                       ("simulator/sweep: its table, and a sweep run again", check_sweep)):
         before = len(FAILURES)
         print(f"{name}")
         try:

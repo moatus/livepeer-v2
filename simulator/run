@@ -179,7 +179,11 @@ def write_status(status: Path | None, folder: Path) -> bool:
     return True
 
 
-def fast(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
+def fast(path: Path | None, s: scenario.Scenario, status: Path | None = None, folder: Path | None = None,
+         text: str | None = None) -> int:
+    """The run the fast way. `folder`, when given, is where the record goes in
+    place of RUNS/<name>-<UTC time>/, and `text` the scenario's text as run in
+    place of <path>'s: simulator/sweep runs each of its runs so."""
     import fast as world_module
 
     try:
@@ -188,11 +192,11 @@ def fast(path: Path, s: scenario.Scenario, status: Path | None = None) -> int:
         say(f"refused: {error}")
         return 1
     started = time.gmtime()
-    folder = RUNS / f"{s.name}-{time.strftime('%Y%m%dT%H%M%SZ', started)}"
+    folder = folder or RUNS / f"{s.name}-{time.strftime('%Y%m%dT%H%M%SZ', started)}"
     start = world.run_record()
     run = frame(s, "fast", started, start["first_chain_round"], {"lp2_core": lp2_core()}, None,
                 start["stand_ins"], start["changed_parameters"])
-    rec = record.Record(folder, s, path.read_text(), run)
+    rec = record.Record(folder, s, path.read_text() if text is None else text, run)
     folder = rec.folder  # another run of the file in the same second has the plain name: this one's has a suffix
     if not write_status(status, folder):
         return 2
