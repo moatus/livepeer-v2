@@ -5231,6 +5231,132 @@ def check_casts(_: scenario.Scenario) -> None:
         expect("a key one of the files lacks", (missing.returncode, f"{files[1]}:" in missing.stdout), (64, True))
 
 
+def cast_shares(s: scenario.Scenario) -> list[dict[str, Fraction]]:
+    """Each round's fee share of each node in a cast, from the file alone:
+    its app's jobs in force that round (`demand_from`) at its price."""
+    offers = {f.capability: (n.name, f.price_micro_usdc) for n in s.orchestrators for f in n.offers}
+    out = []
+    for r in range(1, s.rounds + 1):
+        fees = {o.name: 0 for o in s.orchestrators}
+        for a in s.apps:
+            for capability, jobs in a.demand_at(r).items():
+                fees[offers[capability][0]] += jobs * offers[capability][1]
+        out.append({n: Fraction(f, sum(fees.values())) for n, f in fees.items()})
+    return out
+
+
+def check_cast_conditions(_: scenario.Scenario) -> None:
+    """Conditions on demand and the active holders' choices, held to what
+    was asked from the written file alone (cast.py): a ramp of node-03 of
+    cast-capital-used to 0.3 of all fees over 10 rounds from round 5 is its
+    share of round 5 until then, a tenth more of the way each round, then
+    0.3, each within 0.01, the round's total within a job at each node's
+    price of round 1's; a shock of 0.4 of node-09's fees from round 10 is the nearest
+    whole jobs to 0.6 of them, the others' unchanged; a drift of 0.1 a
+    month is, at rounds 31 and 61, each month's start moved toward the
+    month's drawn weights by 0.1 of fee share, each share within 0.01,
+    and half way at round 16; a newcomer enters the round after its
+    ramp's first with no holder on it. A share that whole jobs cannot reach
+    within 0.01 is refused, and so is a holders' count below the rounds
+    between looks. The choices are in each active entry, a wallet stays
+    one holder. The same arguments, the same bytes."""
+    import hashlib
+
+    import cast
+
+    with tempfile.TemporaryDirectory() as tmp:
+        def wrote(command: str, *args: str) -> tuple[subprocess.CompletedProcess, str]:
+            out = Path(tmp) / f"{command}-{len(list(Path(tmp).iterdir()))}.toml"
+            done = subprocess.run([str(HERE / command), *args, "--out", str(out)], capture_output=True, text=True,
+                                  timeout=FAST_DEADLINE)
+            return done, out.read_text() if out.exists() else ""
+
+        used = ("cast-capital-used", "--capital-used", "0.7")
+        ramp = (*used, "--rounds", "20", "--ramp", "node-03", "--ramp-share", "0.3", "--ramp-rounds", "10",
+                "--ramp-from", "5")
+        done, text = wrote(*ramp)
+        shares = cast_shares(scenario.parse(text)) if text else []
+        start = shares[4]["node-03"] if shares else None
+        expect("a ramp: its exit, and node-03's share by round within 0.01 of the asked",
+               (done.returncode, [abs(x["node-03"] - (start + (Fraction(3, 10) - start) * min(1, Fraction(max(0, r - 4), 10))))
+                                  <= Fraction(1, 100) for r, x in enumerate(shares)]), (0, [True] * 20))
+        expect("a ramp: rounds 1 to 5 as without it", shares[:5] == [shares[0]] * 5, True)
+        expect("a ramp: its comment says what was asked", "# Demand ramps: node-03's share of all fees moves evenly from"
+               " its share in round 5 to 0.3 in round 15" in text, True)
+        expect("a ramp: the same arguments, the same bytes", wrote(*ramp)[1], text)
+        s = scenario.parse(text)
+        price = {f.capability: f.price_micro_usdc for o in s.orchestrators for f in o.offers}
+        totals = [sum(sum(j * price[c] for c, j in a.demand_at(r).items()) for a in s.apps) for r in range(1, 21)]
+        expect("a ramp holds each round's total within a job at each node's price of round 1's",
+               [abs(x - totals[0]) < sum(price.values()) for x in totals], [True] * 20)
+
+        shock = (*used, "--rounds", "12", "--shock", "node-09", "--shock-share", "0.4", "--shock-round", "10")
+        plain, shocked = (scenario.parse(wrote(*used, "--rounds", "12")[1]), scenario.parse(wrote(*shock)[1]))
+        jobs = {a.name: [a.demand_at(r) for r in range(1, 13)] for a in shocked.apps}
+        expect("a shock: node-09's jobs the nearest to 0.6 of its 32 from round 10, the others' unchanged",
+               (jobs["app-node-09"], {a.name: jobs[a.name] == [a.demand] * 12 for a in plain.apps if a.name != "app-node-09"}),
+               ([{"work-node-09": 32}] * 9 + [{"work-node-09": 19}] * 3,
+                {a.name: True for a in plain.apps if a.name != "app-node-09"}))
+
+        drift = (*used, "--rounds", "61", "--drift", "0.1", "--seed", "3")
+        done, text = wrote(*drift)
+        shares = cast_shares(scenario.parse(text)) if text else []
+        months, moved = [shares[0]] if shares else [], []
+        for month in (1, 2):
+            if not shares:
+                break
+            s0 = months[-1]
+            weight = {n: int.from_bytes(hashlib.sha256(f"3/{n}/{month}/drift".encode()).digest()[:8], "big")
+                      % 10**6 + 1 for n in s0}
+            w = {n: Fraction(x, sum(weight.values())) for n, x in weight.items()}
+            apart = sum(abs(w[n] - s0[n]) for n in s0) / 2
+            months.append({n: s0[n] + (w[n] - s0[n]) * Fraction(1, 10) / apart for n in s0})
+            moved.append(all(abs(shares[30 * month][n] - months[-1][n]) <= Fraction(1, 100) for n in s0))
+        expect("a drift: its exit, and rounds 31 and 61 at each month's drawn shares within 0.01",
+               (done.returncode, moved), (0, [True, True]))
+        expect("a drift: round 16 half way through month 1, each share within 0.01", all(
+            abs(shares[15][n] - (months[0][n] + months[1][n]) / 2) <= Fraction(1, 100) for n in months[0])
+               if shares else None, True)
+        expect("a drift: the same arguments, the same bytes", wrote(*drift)[1], text)
+
+        newcomer = (*used, "--rounds", "8", "--ramp", "newcomer", "--ramp-share", "0.2", "--ramp-rounds", "4",
+                    "--ramp-from", "2")
+        s = scenario.parse(wrote(*newcomer)[1])
+        shares = cast_shares(s)
+        expect("a newcomer: enters in round 3, no holder on it, its share 0, then a quarter of the way to 0.2 a round",
+               (next(o.enter_round for o in s.orchestrators if o.name == "newcomer"),
+                [d.name for d in s.delegators if d.start_on == "newcomer"],
+                [abs(x["newcomer"] - Fraction(2, 10) * min(1, Fraction(max(0, r - 1), 4))) <= Fraction(1, 100)
+                 for r, x in enumerate(shares)]), (3, [], [True] * 8))
+
+        try:
+            cast.plan(["a", "b"], [(1, 1_000_000), (1, 1_000_000)], cast.Holders(rounds=2),
+                      cast.Conditions(ramp=("a", Fraction(3, 10), 1, 1)))
+            refused = None
+        except cast.Usage as error:
+            refused = "cannot be written in whole jobs" in str(error)
+        expect("a share whole jobs cannot reach within 0.01 is refused", refused, True)
+        few = wrote(*used, "--look-every-rounds", "7")[0]
+        expect("holders fewer than the rounds between looks are refused", (few.returncode, "--holders 3 is fewer than"
+               " --look-every-rounds 7" in few.stdout), (64, True))
+
+        choices = ("--active", "0.5", "--look-every-rounds", "7", "--holders", "7", "--placing", "spread",
+                   "--least-gain-millionths", "100000")
+        net = ("cast-network", str(HERE / "made-up-network-snapshot.json"), "--wallets", "3", *choices)
+        for name, args in (("cast-capital-used", (*used, *choices)), ("cast-network", net)):
+            done, text = wrote(*args)
+            s = scenario.parse(text)
+            expect(f"{name}: the choices in each active entry and in no other, seven holders a pooled entry",
+                   (done.returncode, {(d.strategy, d.options) for d in s.delegators},
+                    {sum(1 for e in s.delegators if e.name.rsplit("-", 1)[0] == d.name.rsplit("-", 1)[0])
+                     for d in s.delegators if not d.owner}),
+                   (0, {("hold", ()), ("follow_fees", (("fee_rounds", 7), ("look_every_rounds", 7),
+                                                       ("least_gain_millionths", 100000), ("placing", "spread")))},
+                    {7}))
+            expect(f"{name}: the same arguments, the same bytes", wrote(*args)[1], text)
+        expect("cast-network: a wallet stays one holder", {d.member for d in s.delegators if d.owner}, {1})
+
+
 def main() -> int:
     try:
         figures.calculator()
@@ -5305,7 +5431,8 @@ def steps(s: scenario.Scenario) -> int:
                        ("each owner's account, at its scores, terms, entry and announced cut", check_owner_accounts),
                        ("the measures of a run, against live-start worked by hand", check_measures),
                        ("simulator/sweep: its table, and a sweep run again", check_sweep),
-                       ("the casts: written the same each time, and swept as one axis", check_casts)):
+                       ("the casts: written the same each time, and swept as one axis", check_casts),
+                       ("the casts' conditions on demand and holders' choices", check_cast_conditions)):
         before = len(FAILURES)
         print(f"{name}")
         try:

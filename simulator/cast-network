@@ -3,7 +3,10 @@
 
     simulator/cast-network <snapshot.json> [--wallets <n>] [--active <share>]
         [--strategy follow_fees|follow_yield] [--window <rounds>] [--unbonding <rounds>]
-        [--rounds <n>] [--seed <n>] --out <file>
+        [--rounds <n>] [--seed <n>] [--look-every-rounds <n>] [--least-gain-millionths <n>]
+        [--placing largest_gap|spread] [--holders <n>]
+        [--ramp <node>|newcomer --ramp-share <share> --ramp-rounds <n> [--ramp-from <round>]]
+        [--shock <node> --shock-share <share> --shock-round <round>] [--drift <share>] --out <file>
 
 The snapshot is a JSON file of the network: its `orchestrators` active at
 capture (`address`, `stake_rank_at_capture`, `live_pool_stake_lpt`,
@@ -36,8 +39,27 @@ The arguments a delegator study varies (cast.py): --active, the share of
 each holding, a wallet's and each pool's, that follows --strategy
 (follow_fees by default) reading --window rounds (7), the rest holding (0
 by default: all hold); --unbonding, `unbonding_period_rounds` (21, the
-rulebook's); --rounds (20); --seed (1). The same snapshot and arguments
-write the same bytes.
+rulebook's); --rounds (20); --seed (1). The active holders' choices, each
+written into every active entry only when given: --look-every-rounds,
+--least-gain-millionths and --placing (formats/README.md, "A delegator's
+choices"). --holders, the pooled holders each node's holding is split
+among (3), so that a look once in n rounds is staggered across them: one
+fewer than --look-every-rounds is refused. A wallet stays one holder
+(`count` 1) of its own on each node, as the actor it is: with
+--look-every-rounds n, every wallet looks in the same rounds, 1, n + 1
+and on.
+
+Conditions on demand (cast.py): --ramp, a node's share of all fees moved
+evenly to --ramp-share over --ramp-rounds from --ramp-from (round 1), the
+total held, or `newcomer`, a node that enters the round after
+--ramp-from with its own bond only, the least stake of any node, since no
+holder can start on a node that enters later; a node paid nothing is given
+work of its own. --shock, a node's fees cut by --shock-share from
+--shock-round, the others' unchanged; --drift, the share of fee share that
+changes hands each month of 30 rounds among the nodes paid, drawn from the
+seed. Each is written as demand steps on the apps, with a comment line,
+and every share asked within 0.01 of all fees, or refused (64). The same
+snapshot and arguments write the same bytes.
 
 It prints the cast's starting capital used as written, the stake and fee
 shares of the ten largest nodes, and the wallets' share of stake.
@@ -106,7 +128,8 @@ def read(snapshot: dict, wallets: int) -> dict:
             "wallets": [{n: int(b) for n, b in sorted(held[w].items())} for w in largest]}
 
 
-def text(cast_of: dict, wallets: int, h: cast.Holders) -> tuple[str, dict]:
+def text(cast_of: dict, wallets: int, h: cast.Holders, conditions: cast.Conditions = cast.Conditions()
+         ) -> tuple[str, dict]:
     """The scenario, and what it holds: each node's stake and fees and the
     wallets' LPT, as written."""
     n = len(cast_of["stake"])
@@ -134,33 +157,32 @@ def text(cast_of: dict, wallets: int, h: cast.Holders) -> tuple[str, dict]:
         own[node] += rest - placed  # what three equal holders cannot split
         stakes[node] += placed + own[node]
     fees = [w[0] * w[1] if w else 0 for w in paid]
+    p = cast.plan(names, paid, h, conditions)
     lines = cast.head(f"network-active-{cast.decimal(h.active)}", [
         f"Written by simulator/cast-network from a network snapshot: {n} active nodes, by stake rank;",
         f"stake and fee shares over its {cast_of['rounds']} rounds wholly in its window; the {wallets} largest wallets",
-        f"as holders of their own; {h.said()}."], h)
-    lines += cast.capabilities([f"work-{name}" for name, w in zip(names, paid) if w])
-    for name, o, w in zip(names, own, paid):
-        lines += cast.node(name, o, f"work-{name}" if w else "idle", w[1] if w else cast.FACE)
-    for name, w in zip(names, paid):
-        if w:
-            lines += cast.app(f"app-{name}", f"work-{name}", w[0])
+        f"as holders of their own; {h.said()}.", *p.said], h)
+    lines += cast.market(p, own + [min(stakes)])
     lines += tails
     return "\n".join(lines) + "\n", {"names": names, "stakes": stakes, "fees": fees, "wallet_lpt": wallet_lpt}
 
 
 def main(argv: list[str]) -> int:
     try:
-        h, out, given, rest = cast.arguments(argv, {"--wallets": None})
+        h, conditions, out, given, rest = cast.arguments(argv, {"--wallets": None})
         if len(rest) != 1:
             raise cast.Usage("name one snapshot file")
         wallets = cast.whole("--wallets", given.get("--wallets", "10"), 0)
     except cast.Usage as error:
         print(f"usage: {error}")
-        print("\n".join(line.rstrip() for line in __doc__.strip().splitlines()[2:5]))
+        print(__doc__.strip().split("\n\n")[1])
         return 64
     try:
         snapshot = json.loads(Path(rest[0]).read_text())
-        written, held = text(read(snapshot, wallets), wallets, h)
+        written, held = text(read(snapshot, wallets), wallets, h, conditions)
+    except cast.Usage as error:
+        print(f"usage: {error}")
+        return 64
     except (OSError, UnicodeDecodeError, ValueError, Unreadable) as error:
         print(f"could not run: the snapshot cannot be read: {error}")
         return 2

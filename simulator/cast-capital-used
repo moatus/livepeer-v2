@@ -3,7 +3,10 @@
 
     simulator/cast-capital-used --capital-used <share> [--nodes <n>] [--active <share>]
         [--strategy follow_fees|follow_yield] [--window <rounds>] [--unbonding <rounds>]
-        [--rounds <n>] [--seed <n>] --out <file>
+        [--rounds <n>] [--seed <n>] [--look-every-rounds <n>] [--least-gain-millionths <n>]
+        [--placing largest_gap|spread] [--holders <n>]
+        [--ramp <node>|newcomer --ramp-share <share> --ramp-rounds <n> [--ramp-from <round>]]
+        [--shock <node> --shock-share <share> --shock-round <round>] [--drift <share>] --out <file>
 
 Capital used is the sum over nodes of min(fee share, stake share)
 (measures.py). The layout, all of it from the arguments:
@@ -35,7 +38,24 @@ The arguments a delegator study varies (cast.py): --active, the share of
 each holding that follows --strategy (follow_fees by default) reading
 --window rounds (7), the rest holding (0 by default: all hold);
 --unbonding, `unbonding_period_rounds` (21, the rulebook's); --rounds (20);
---seed (1). The same arguments write the same bytes.
+--seed (1). The active holders' choices, each written into every active
+entry only when given: --look-every-rounds, --least-gain-millionths and
+--placing (formats/README.md, "A delegator's choices"). --holders, the
+holders each node's holding is split among (3), so that a look once in n
+rounds is staggered across them: one fewer than --look-every-rounds is
+refused.
+
+Conditions on demand (cast.py): --ramp, a node's share of all fees moved
+evenly to --ramp-share over --ramp-rounds from --ramp-from (round 1), the
+total held, or `newcomer`, a node that enters the round after
+--ramp-from with its own bond only, the least stake of any node, since no
+holder can start on a node that enters later; --shock, a node's fees cut
+by --shock-share from --shock-round, the others' unchanged; --drift, the
+share of fee share that changes hands each month of 30 rounds, drawn from
+the seed. Each is written as demand steps on the apps, with a comment
+line, and every share asked within 0.01 of all fees, or refused (64). The
+starting capital used is round 1's, which no condition changes. The same
+arguments write the same bytes.
 
 Exit 0 written, 1 the scenario reader refused what it would write, 2 could
 not write, 64 usage.
@@ -62,7 +82,7 @@ TRIES = 200  # pays of the least-stake node tried
 def usage(why: str | None = None) -> int:
     if why:
         print(f"usage: {why}")
-    print("\n".join(line.rstrip() for line in __doc__.strip().splitlines()[2:5]))
+    print(__doc__.strip().split("\n\n")[1])
     return 64
 
 
@@ -124,7 +144,8 @@ def jobs(cents: int) -> tuple[int, int, int]:
     return 0, 0, 0
 
 
-def text(n: int, asked: Fraction, h: cast.Holders) -> tuple[str, Fraction]:
+def text(n: int, asked: Fraction, h: cast.Holders, conditions: cast.Conditions = cast.Conditions()
+         ) -> tuple[str, Fraction]:
     """The scenario, and its starting capital used as written."""
     width = max(2, len(str(n)))
     names = [f"node-{i:0{width}d}" for i in range(1, n + 1)]
@@ -142,35 +163,31 @@ def text(n: int, asked: Fraction, h: cast.Holders) -> tuple[str, Fraction]:
         raise cast.Usage(f"--capital-used {cast.decimal(asked)} cannot be written within {cast.decimal(ACCURACY)}:"
                          f" {reach}")
     paid = [(jobs(c)[1], jobs(c)[2] * cast.FACE) if c else None for c in cents]
+    p = cast.plan(names, paid, h, conditions)
     lines = cast.head(f"capital-used-{cast.decimal(asked)}-active-{cast.decimal(h.active)}", [
         f"Written by simulator/cast-capital-used: {n} nodes at a starting capital used of {cast.decimal(asked)}",
         f"(as written, {float(written):.6f}); {h.said()}.",
         f"{names[busy]}, of least stake, is paid more than its stake share;",
-        "every other node is paid less than its stake share."], h)
-    lines += cast.capabilities([f"work-{name}" for name, w in zip(names, paid) if w])
+        "every other node is paid less than its stake share.", *p.said], h)
     tails, held = [], []
     for name, stake in zip(names, stakes):
         entries, placed = cast.holders(f"holders-{name}", stake - stake // 100, name, h)
         tails += entries
         held.append(stake - placed)
-    for name, own, w in zip(names, held, paid):
-        lines += cast.node(name, own, f"work-{name}" if w else "idle", w[1] if w else cast.FACE)
-    for name, w in zip(names, paid):
-        if w:
-            lines += cast.app(f"app-{name}", f"work-{name}", w[0])
+    lines += cast.market(p, held + [min(stakes)])
     lines += tails
     return "\n".join(lines) + "\n", written
 
 
 def main(argv: list[str]) -> int:
     try:
-        h, out, own, rest = cast.arguments(argv, {"--nodes": None, "--capital-used": None})
+        h, conditions, out, own, rest = cast.arguments(argv, {"--nodes": None, "--capital-used": None})
         if rest:
             raise cast.Usage(f"{rest[0]} is not understood here")
         if "--capital-used" not in own:
             raise cast.Usage("--capital-used names the starting share of capital used, such as 0.7")
         n = cast.whole("--nodes", own.get("--nodes", "10"), 2)
-        written, as_written = text(n, cast.share("--capital-used", own["--capital-used"]), h)
+        written, as_written = text(n, cast.share("--capital-used", own["--capital-used"]), h, conditions)
     except cast.Usage as error:
         return usage(str(error))
     try:
