@@ -806,7 +806,9 @@ class FastWorld:
 
     def cash_read(self, out: dict) -> dict[str, dict[str, int]]:
         """Each operator with cash at the round's end, from the ledger's
-        result: its payout's USDC paid in the round, and its LPT on hand."""
+        result: its payout's USDC paid in the round, and its LPT on hand. The
+        calculator has no narrower read of these, so the whole result is read
+        once a round, and only in a file that keeps an operator's cash."""
         read = {}
         for n, x in self.cash.items():
             paid = int(out["paid_micro_usdc"].get(n, 0))  # its payout is its node's own name
@@ -830,7 +832,7 @@ class FastWorld:
             raise FastWorldError(f"chain round {r}: the jobs' tickets do not add up to the round's fees")
         read = RoundRead(r, fees, self.stake, self.settled, minted_wei=self.minted, tickets_micro_usdc=self.tickets,
                          market=self.market_read, offers={n: dict(v) for n, v in self.offers.items()},
-                         cash=self.cash_read(out) if self.cash else None)
+                         cash=self.cash_read(self.ledger.result()) if self.cash else None)
         if self.bb is not None:
             self.lines.append({"chain_round": r, "orchestrators": {n: {"tickets_micro_usdc": {str(g): k for g, k in x.items()}}
                                                                    for n, x in self.tickets.items()}})
