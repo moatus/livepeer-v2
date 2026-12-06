@@ -94,8 +94,10 @@ BUYBACK_ACTIONS = ("seed", "poke", "buy")  # what a live run's buyback holds, in
 BOUGHT = ("usdc_in_micro_usdc", "lpt_out_wei", "burned_wei", "max_in_micro_usdc", "twap_x112")
 # A buy's last key, after `bought` (and with buys on schedule, `tickets_before`):
 # where what it bought and did not burn went (R-28), present only when that is
-# above 0; a record from before it has no key.
+# above 0; a record from before it has no key. Under a candidate that bonds,
+# what it bonded to each node too, by node (BONDED), present only then.
 CREDITED = ("treasury_wei", "validators_wei", "nodes_wei")
+BONDED = "bonded_wei"
 WEI = re.compile(r"[0-9]{1,78}")  # a uint256 in decimal
 EXPLORER = ("block", "chain_block", "names", "rounds")
 EXPLORER_ROUND = ("fees_micro_usdc", "stake_wei", "eligible_wei", "capped_wei", "fee_share_ppm", "stake_share_ppm")
@@ -667,7 +669,13 @@ def check_round(line: dict) -> None:
 
 
 def check_run(run: dict) -> None:
-    keys("run.json", run, RUN[:-1] + tuple(k for k in LATER if k in run) + ("outcome",))
+    # `candidate`, after `rulebook`: the candidate rule set the run was made under, by name; a record
+    # without it, every record of the rulebook's, reads as null.
+    at = RUN.index("rulebook") + 1
+    keys("run.json", run, RUN[:at] + (("candidate",) if "candidate" in run else ()) + RUN[at:-1]
+         + tuple(k for k in LATER if k in run) + ("outcome",))
+    if not (run.get("candidate") is None or isinstance(run["candidate"], str) and run["candidate"]):
+        raise RecordError(f"run.json candidate: {run['candidate']!r}, expected a name or null")
     if not isinstance(run.get("warnings", []), list):
         raise RecordError(f"run.json warnings: {run['warnings']!r}, expected a list")
     for warning in run.get("warnings", []):
@@ -684,7 +692,7 @@ def check_run(run: dict) -> None:
             if step["bought"] is not None:
                 keys("run.json buyback bought", step["bought"], BOUGHT)
             if "credited" in step:
-                check_credited(step)
+                check_credited(step, run.get("candidate"))
     keys("run.json explorer", run["explorer"], EXPLORER)
     for r, figs in run["explorer"]["rounds"].items():
         keys(f"run.json explorer round {r}", figs, EXPLORER_ROUND)
@@ -693,21 +701,30 @@ def check_run(run: dict) -> None:
     keys("run.json outcome", run["outcome"], OUTCOME)
 
 
-def check_credited(step: dict) -> None:
+def check_credited(step: dict, candidate: str | None = None) -> None:
     """A buy's `credited`, the step's last key: on a buy that took effect
     (not refused, with a receipt), each amount a whole number of wei, and
-    together what it bought less what it burned, which is above 0."""
+    together what it bought less what it burned, which is above 0. Its
+    `bonded_wei`, by node, is a candidate's only: refused in a record whose
+    `candidate` is null."""
     where = f"run.json buyback {step['action']} of chain round {step['chain_round']}: credited"
-    keys(where, step["credited"], CREDITED)
+    bonded = BONDED in step["credited"]
+    if bonded and candidate is None:
+        raise RecordError(f"{where} holds {BONDED}, which only a run under a candidate bonds, and run.json names none")
+    keys(where, step["credited"], CREDITED + ((BONDED,) if bonded else ()))
     if step["action"] != "buy" or step["refused"] is not None or step["bought"] is None:
         raise RecordError(f"{where} on a step that is not a buy that took effect")
-    amounts = [step["credited"][k] for k in CREDITED] + [step["bought"].get(k) for k in ("lpt_out_wei", "burned_wei")]
+    by_node = step["credited"].get(BONDED, {})
+    if not isinstance(by_node, dict) or not all(isinstance(n, str) and n for n in by_node):
+        raise RecordError(f"{where} {BONDED} {by_node!r}: wei by node")
+    amounts = ([step["credited"][k] for k in CREDITED] + list(by_node.values())
+               + [step["bought"].get(k) for k in ("lpt_out_wei", "burned_wei")])
     if not all(isinstance(v, str) and WEI.fullmatch(v) for v in amounts):
         raise RecordError(f"{where} {step['credited']!r} and bought {step['bought']!r}: each amount a whole number of wei")
     rest = int(step["bought"]["lpt_out_wei"]) - int(step["bought"]["burned_wei"])
-    if rest <= 0 or sum(int(step["credited"][k]) for k in CREDITED) != rest:
-        raise RecordError(f"{where} sums to {sum(int(step['credited'][k]) for k in CREDITED)}, what was bought and not"
-                          f" burned is {rest}")
+    total = sum(int(step["credited"][k]) for k in CREDITED) + sum(int(v) for v in by_node.values())
+    if rest <= 0 or total != rest:
+        raise RecordError(f"{where} sums to {total}, what was bought and not burned is {rest}")
 
 
 def check_fault(f: dict) -> None:
@@ -1338,7 +1355,9 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     is not compared. A buy of `buys` is a step of it (ledger_steps). A node
     with `cash`: in every round, `received` is what the replay paid its
     payout in that round, and `lpt_wei` its account's LPT less all its sale
-    lines to then. Once nothing is refused and nothing differs,
+    lines to then. Under a candidate, each buy's `credited`, its bonds by
+    node included, is what the replay's `buy` step credited
+    (figures.credited_by). Once nothing is refused and nothing differs,
     `part_totals`, when given, takes each holder's node parts stored in the
     replay, the withdrawn ones among them, in wei."""
     steps, why = ledger_steps(s, acts, rounds, buys)
@@ -1348,6 +1367,7 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     by_round = by_round_of(acts)
     withdrawals = iter([a for line in rounds for a in by_round.get(line["round"], [])
                         if a["act"] == "withdraw-parts" and a["outcome"] == "succeeded"])
+    bought = iter(buys)  # ledger_steps makes their `buy` steps in their order
     replay = figures.ledger(ledger_inputs(steps), s.deployment, rules=s.candidate)
     refused, differs = [], None
     cash = {o.name for o in s.orchestrators if o.cash_micro_usdc is not None}
@@ -1361,7 +1381,12 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
                 a = next(withdrawals)
                 parts = [replay.part(x["holder"], x["node"], e) for e in x["rounds"]]
                 pays = sum(int(p["amount_wei"]) for p in parts if p and not p["withdrawn"])
-            answers = apply_step(replay, dict(x, step=str(i)))
+            if x["action"] == "buy" and s.candidate is not None:
+                buy = next(bought)
+                answers, calc = figures.credited_by(replay, int(x["round"]), lambda: apply_step(replay, dict(x, step=str(i))),
+                                                    rules=s.candidate)
+            else:
+                answers = apply_step(replay, dict(x, step=str(i)))
             got, codes = answers[-1], [a["code"] for a in answers if a and "code" in a]
             if codes:
                 refused += [(x, code) for code in codes]
@@ -1381,6 +1406,11 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
                 differs = (a["round"], f"the calculator's replay pays {a['who']} {pays} wei of parts from {a['node']},"
                                        f" earned in chain rounds {', '.join(x['rounds'])}, withdrawn in round {a['round']}; the chain paid"
                                        f" {a['received_wei']}")
+            elif x["action"] == "buy" and s.candidate is not None:
+                if buy.get("credited") != calc:
+                    line = by_chain.get(buy["chain_round"], rounds[-1])
+                    differs = (line["round"], f"the buy in chain round {buy['chain_round']} credited {buy.get('credited')},"
+                                              f" the calculator's replay of the record {calc}")
     except ValueError as error:
         return steps, None if differs else f"the calculator refused the replay of the record's acts: {error}", differs
     if differs:
@@ -1415,6 +1445,9 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
     """The record's outcome: RECONCILED, or the first of the four failures
     found, in round order (formats/README.md)."""
     live = run["way"] == "live"
+    if run.get("candidate") != s.candidate:
+        return outcome(INCOMPLETE, None, f"run.json names the candidate {run.get('candidate')!r}, its file"
+                                         f" {s.candidate!r}")
     found = holds_together(s, run, acts, rounds)
     if found:
         return outcome(INCOMPLETE, None, f"the record does not hold together: {found}")
@@ -1621,7 +1654,11 @@ def split_differs(s: scenario.Scenario, b: dict) -> str | None:
 def credit_differs(s: scenario.Scenario, b: dict) -> str | None:
     """Each buy's `credited` against the calculator's ledger `buy` step for
     what it bought, under the run's split (figures.credited): what differs,
-    or None. A buy that burned all it bought credits nothing."""
+    or None. A buy that burned all it bought credits nothing. Under a
+    candidate, what a buy credits follows from the fees before it: the
+    ledger's replay of the record checks it (ledger_replay)."""
+    if s.candidate is not None:
+        return None
     changed = tuple(sorted(s.deployment.items()))
     for x in b["steps"]:
         if x["action"] == "buy" and x["refused"] is None and x["bought"]:

@@ -162,7 +162,8 @@ def check_wrong(_: scenario.Scenario) -> None:
     expect("one wrong file per scenario code", codes, {scenario.SCENARIO_UNREADABLE, scenario.UNKNOWN_FIELD,
                                                        scenario.DUPLICATE_NAME, scenario.UNKNOWN_NAME,
                                                        scenario.PRICE_NOT_ON_FACE, scenario.NOT_ADJUSTABLE,
-                                                       scenario.VALUE_OUT_OF_RANGE, scenario.IDENTITY_NOT_WHOLE})
+                                                       scenario.VALUE_OUT_OF_RANGE, scenario.IDENTITY_NOT_WHOLE,
+                                                       scenario.NO_CANDIDATE})
     for path in wrong:
         try:
             scenario.read(path)
@@ -4295,6 +4296,107 @@ back_round = 4
 """
 
 
+BONDED_SMALL = FORMATS / "bonded-small.toml"  # the example of a run under a candidate rule set
+BONDED_RECORD = FORMATS / "bonded-small"  # its record, as `run --fast` leaves it
+NOT_COMPARED = ("started_utc", "pins")  # what two fast runs of one file differ in: when, and the commit
+
+
+def check_candidate(_: scenario.Scenario) -> None:
+    """bonded-small.toml (formats/README.md, "A candidate rule set"): run
+    --fast, it ends RECONCILED and its record names the candidate; its last
+    line and the first line of its report begin with the candidate's name
+    and what its figures rest on; each node's stake the round after a buy is
+    its stake before plus what the buy bonded to it, which the report lists
+    and its accounts hold as the node's operator's LPT; the kept record is
+    that run's but for its time and commit; a record whose file names
+    another rule set is INCOMPLETE, and compare names the candidate. A live
+    run and its estimate are refused CANDIDATE_NOT_LIVE before anything is
+    fetched or built and leave no folder; a candidate that is not a name is
+    NO_CANDIDATE; bonded_wei in a record naming no candidate is refused; and
+    no figure of a candidate's buy comes from a ledger made for one step."""
+    out = subprocess.run([str(RUN), str(BONDED_SMALL), "--fast"], capture_output=True, text=True, timeout=FAST_DEADLINE)
+    named = [line.split("the record: ", 1)[1] for line in out.stdout.splitlines() if "the record: " in line]
+    if not named:
+        FAILURES.append(f"bonded-small.toml --fast left no record: {out.stdout[-500:]}{out.stderr[-500:]}")
+        return
+    folder = Path(named[0])
+    MADE.append(folder)
+    said = scenario.candidate_said("buy-and-bond")
+    lines = out.stdout.strip().splitlines()
+    expect("bonded-small.toml --fast: its exit, and its last line", (out.returncode, lines[-1].startswith(
+        f"{said}. {record.RECONCILED}: ")), (0, True))
+    s, run, acts, rounds = record.read(folder)
+    expect("its record names the candidate", (s.candidate, run["candidate"]), ("buy-and-bond", "buy-and-bond"))
+    page = (folder / report.NAME).read_text()
+    first = re.sub(r"<[^>]+>", "", page.split("<body>\n", 1)[1].splitlines()[0])
+    expect("its report's first line", first.startswith(f"{said}."), True)
+    buys = [x for x in run["buyback"]["steps"] if "credited" in x]
+    by_chain = {line["chain_round"]: line for line in rounds}
+    bonded: dict[str, int] = {}
+    risen = []
+    for x in buys:
+        for n, v in x["credited"][record.BONDED].items():
+            bonded[n] = bonded.get(n, 0) + int(v)
+            if x["chain_round"] + 1 in by_chain:
+                before = int(by_chain[x["chain_round"]]["orchestrators"][n]["stake_wei"])
+                after = int(by_chain[x["chain_round"] + 1]["orchestrators"][n]["stake_wei"])
+                risen.append(after - before == int(v) > 0)
+    expect("each node's stake the round after a buy rises by what the buy bonded to it, in every round but the last's"
+           " buy", (len(risen), all(risen), sorted(bonded), by_chain[min(by_chain)]["orchestrators"]["fornax"]["stake_wei"]),
+           (2 * (len(rounds) - 1), True, ["atlas", "fornax"], "0"))
+    f = report.embedded(page)
+    expect("the report lists each buy's bonds by node", f["buyback"]["bonded"],
+           [{"chain_round": x["chain_round"], "round": x["round"], "bonded_wei": x["credited"][record.BONDED]} for x in buys])
+    # Neither node claims, so a node's operator's LPT is its bought bond alone, counted once.
+    expect("the report's accounts hold each node's bought bond as its operator's LPT",
+           {n: f["owners"]["accounts"][n]["lpt_wei"] for n in bonded}, {n: str(v) for n, v in bonded.items()})
+    expect("the report verifies", report.verify(folder, page), [])
+    kept = record.read(BONDED_RECORD)
+    expect("the kept record is bonded-small.toml's, run --fast, but for its time and commit",
+           ({k: v for k, v in kept[1].items() if k not in NOT_COMPARED}, kept[2], kept[3],
+            (BONDED_RECORD / "scenario.toml").read_text()),
+           ({k: v for k, v in run.items() if k not in NOT_COMPARED}, acts, rounds, BONDED_SMALL.read_text()))
+    expect("the kept record reconciles again", record.reconcile(*kept)["code"], record.RECONCILED)
+    expect("a record whose file names no candidate, while run.json names one", record.reconcile(
+        dataclasses.replace(kept[0], candidate=None), *kept[1:])["code"], record.INCOMPLETE)
+    compared = subprocess.run([str(HERE / "compare"), str(BONDED_RECORD), str(folder)], capture_output=True, text=True,
+                              timeout=FAST_DEADLINE).stdout.splitlines()
+    expect("compare names the candidate and what it rests on", f"rule set: A {said}; B {said}" in compared, True)
+    wrong = json.loads((FORMATS / "wrong" / "record-bonded-no-candidate.json").read_text())
+    try:
+        record.check_run(wrong)
+        FAILURES.append("wrong/record-bonded-no-candidate.json was read")
+    except record.RecordError as error:
+        expect("wrong/record-bonded-no-candidate.json: refused for its bonds", record.BONDED in str(error), True)
+    expect("it is the kept run.json without its candidate", {**wrong, "candidate": "buy-and-bond"} == kept[1]
+           and list(wrong) == [k for k in kept[1] if k != "candidate"], True)
+    refused(("a candidate that is a number", BONDED_SMALL.read_text().replace('candidate = "buy-and-bond"', "candidate = 7")),
+            code=scenario.NO_CANDIDATE)
+    try:
+        figures.credited(1, rules="buy-and-bond")
+        FAILURES.append("a candidate's buy was credited from a ledger made for one step")
+    except ValueError:
+        pass
+    # A live run, and its estimate: refused before anything is fetched or built, with no folder.
+    live = FORMATS / "wrong" / "live" / "CANDIDATE_NOT_LIVE.toml"
+    run_command = run_module()
+    fetched, said_out = [], io.StringIO()
+    before = sorted(run_command.RUNS.glob("live-candidate-*")) if run_command.RUNS.is_dir() else []
+
+    def prepare(*args):
+        fetched.append(args)
+        raise run_command.upstream.NotReady("this check fetches and builds nothing")
+    with (mock.patch.object(run_command.upstream, "prepare", prepare),
+          mock.patch.object(run_command, "live", lambda *a: fetched.append(a)),
+          mock.patch.object(run_command.estimate, "live", lambda *a: fetched.append(a)),
+          contextlib.redirect_stdout(said_out)):
+        codes = (run_command.main([str(live)]), run_command.main([str(live), "--estimate"]))
+    after = sorted(run_command.RUNS.glob("live-candidate-*")) if run_command.RUNS.is_dir() else []
+    expect("a live run of a candidate, and its estimate: refused CANDIDATE_NOT_LIVE, nothing fetched, built or made",
+           (codes, said_out.getvalue().count(f"refused: {scenario.CANDIDATE_NOT_LIVE}: "), fetched, after == before),
+           ((1, 1), 2, [], True))
+
+
 def check_operator_cash(_: scenario.Scenario) -> None:
     """operator-cash.toml (formats/README.md, "Operators that act on their
     cash"), run the fast way in its three cases: short, ample and staked.
@@ -4424,7 +4526,7 @@ def check_operator_cash(_: scenario.Scenario) -> None:
     # The live way: the reader takes the file, and a live run refuses it before anything is fetched or built.
     live = FORMATS / "wrong" / "live" / "SCENARIO_UNREADABLE-cash.toml"
     expect("wrong/live/: the reader takes each file", [scenario.read(x).name for x in sorted(live.parent.glob("*.toml"))],
-           ["live-cash"])
+           ["live-candidate", "live-cash"])
     run_command = run_module()
     fetched = []
     out = io.StringIO()
@@ -5557,6 +5659,7 @@ def steps(s: scenario.Scenario) -> int:
                        ("what is held just after a buy", check_held_at_buy),
                        ("orchestrators that act", check_operators),
                        ("operators that act on their cash", check_operator_cash),
+                       ("a candidate rule set, the fast way only", check_candidate),
                        ("operators that sell to the test pool", check_operator_cash_market),
                        ("faults: the example and the fast way", check_fault_format),
                        ("faults: the stop's moment and the cohort", check_stop_moment),

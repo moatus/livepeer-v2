@@ -125,8 +125,9 @@ def accounts(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: l
     LPT, the reward cut to its node's payout, its parts of its nodes' claims
     and of the validator pay of their member rounds (R-14), each as though
     withdrawn when the run ends: the ledger replaying the record with every
-    claim, validator mint and withdrawal, less the ledger with none. Or None
-    and the reason."""
+    claim, validator mint and withdrawal, less the ledger with none; and,
+    under a candidate that bonds, a node's bought bonds, the replay's, as its
+    operator's LPT. Or None and the reason."""
     got, why = holders_lpt(s, acts, rounds, buys)
     if got is None:
         return None, why
@@ -183,8 +184,12 @@ def accounts(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: l
                 own += v if a.owner is not None and owners.get(n) == a.owner else 0
         out[a.name] = {"kind": "app", "owner": a.owner, "usdc_paid": spent, "usdc_network": network,
                        "usdc_to_own_nodes": own}
+    # Under a candidate that bonds, what each buy bonded to a node, held by the node's own address: the
+    # replay holds it in the node's bonds, not its balance, so the two ledgers above leave it out of both.
+    bonded = {h: sum(int(x.get(record.BONDED, {}).get(h, 0)) for x in every.get("bought_wei", {}).values())
+              for h in holders}
     for h in holders:
-        lpt_wei = int(every["lpt_wei"].get(h, 0)) - int(bare["lpt_wei"].get(h, 0))
+        lpt_wei = int(every["lpt_wei"].get(h, 0)) - int(bare["lpt_wei"].get(h, 0)) + bonded[h]
         row = {"kind": "orchestrator" if h in faces else "delegator", "owner": owners[h], "lpt_wei": str(lpt_wei),
                "usdc_fee_parts": int(parts.get(h, 0))}
         if h in faces:
@@ -221,6 +226,7 @@ def figures_of(folder: Path) -> dict:
     """Every figure the page shows, from the record and the calculator."""
     s, run, acts, rounds, refused = load(folder)
     out = {"name": run.get("name"), "way": run.get("way"), "rounds": run.get("rounds"),
+           **({"candidate": run["candidate"]} if run.get("candidate") is not None else {}),
            "first_chain_round": run.get("first_chain_round"), "outcome": run.get("outcome"),
            "reconciled_again": None, "refused": refused, "lacks": lacks(rounds, run) if refused else [],
            "nodes": [], "per_round": [], "run": None, "unsettled": [], "never_minted": None,
@@ -508,6 +514,9 @@ def buyback(s, run: dict, acts: list[dict], rounds: list[dict], network: int) ->
     done = [x for x in buys if x["usdc_in_micro_usdc"] is not None]
     # Where what was bought and not burned went (R-28): a buy at a burn below the whole.
     credited = {k: str(sum(int((x.get("credited") or {}).get(k, 0)) for x in b["steps"])) for k in record.CREDITED}
+    # Under a candidate that bonds, each buy's LPT bonded to each node, in the record's order.
+    bonded = [{"chain_round": x["chain_round"], "round": x.get("round"), "bonded_wei": x["credited"][record.BONDED]}
+              for x in b["steps"] if record.BONDED in (x.get("credited") or {})]
     found = record.buyback_differs(s, run, rounds, acts)
     return {"ran": True, "network_micro_usdc": network, "held_before_micro_usdc": b["held_before_micro_usdc"],
             "pool_usdc_micro_usdc": b["pool_usdc_micro_usdc"], "pool_lpt_wei": b["pool_lpt_wei"],
@@ -517,6 +526,7 @@ def buyback(s, run: dict, acts: list[dict], rounds: list[dict], network: int) ->
             "lpt_out_wei": str(sum(int(x["lpt_out_wei"]) for x in done)),
             "burned_wei": str(sum(int(x["burned_wei"]) for x in done)),
             **({"credited": credited} if any(int(v) for v in credited.values()) else {}),
+            **({"bonded": bonded} if run.get("candidate") is not None else {}),
             "held_after_micro_usdc": b["held_after_micro_usdc"],
             "check": None if found is None else {"code": found[0], "detail": found[1]}}
 
@@ -1204,7 +1214,8 @@ def owners_said(f: dict) -> list[str]:
         said += (f" It received {usdc(x['usdc_kept'])} USDC of fees kept by its nodes and {usdc(x['usdc_fee_parts'])} in"
                  f" fee parts, against an assumed cost of {usdc(x['cost'])}: {usdc(x['usdc_net'])} USDC net."
                  f" It received {lpt(x['lpt_wei'])} LPT in reward cuts and holders' parts"
-                 + (", validator pay included." if f["validators"] else "."))
+                 + (", validator pay included" if f["validators"] else "")
+                 + (", and its nodes' bought bonds." if f.get("candidate") else "."))
         out.append(said)
     return out
 
@@ -1222,7 +1233,9 @@ def owners_section(f: dict) -> list[str]:
             " USDC and LPT are kept apart. Paid is what its apps settled; kept is what its nodes' payouts received of their"
             " half after their fee share; fee parts are its holders' USDC shares of nodes' fees; cost is the file's"
             " assumed cost of the work. LPT is reward cuts and holders' parts of node rewards and validator pay, as though"
-            " withdrawn when the run ends, from the calculator's ledger replaying the record.</p>",
+            " withdrawn when the run ends, from the calculator's ledger replaying the record"
+            + (", and the LPT the candidate's buys bonded to its nodes, held by each node's own address" if f.get("candidate")
+               else "") + ".</p>",
             table(["Owner", "Accounts", "Paid, USDC", "To its own nodes", "To the network", "Kept", "Fee parts", "Cost",
                    "Net USDC", "LPT"], rows)]
 
@@ -1463,7 +1476,10 @@ def render(f: dict) -> str:
                f" {f['first_chain_round']} (model round).")
     else:
         sub = f"{f['rounds']} rounds from chain round {f['first_chain_round']}; {nodes_said(len(f['nodes']))}."
-    body = [f"<h1>{E(title)}</h1>", f'<p class="sub">{E(sub)}</p>', outcome_block(f)]
+    body = ([f'<p class="candidate"><b>{E(scenario.candidate_said(f["candidate"]))}.</b> This run was made under a rule'
+             " set the rulebook does not hold, a candidate: its figures are the calculator's alone.</p>"]
+            if f.get("candidate") is not None else [])
+    body += [f"<h1>{E(title)}</h1>", f'<p class="sub">{E(sub)}</p>', outcome_block(f)]
     if f["warnings"]:
         body.append('<div class="warnings"><h2>Warnings the run gave before round 1</h2><ul>'
                     + "".join(f"<li><b>{E(w['code'])}</b>, {E(w['name'])}: {E(w['detail'])}</li>" for w in f["warnings"])
@@ -1741,6 +1757,7 @@ def market_section(f: dict) -> str:
                        lpt(r["lpt_out_wei"]), lpt(r["burned_wei"]), lpt(r["minted_wei"]), usdc(r["held_micro_usdc"]),
                        (r["refused"] or {}).get("code", "")] for r in rows],
                      ["drain" if r["drain"] else "" for r in rows]))
+    out.append(bonded_table(f))
     if b["check"]:
         out.append(f'<p class="bad">These buys <b>do not reconcile</b> with the calculator\'s buyback case'
                    f" ({E(b['check']['code'])}): {E(model(f, b['check']['detail']))}.</p>")
@@ -1758,10 +1775,29 @@ def credited_said(b: dict) -> str:
     c = b.get("credited")
     if not c:
         return ""
+    if "bonded" in b:
+        total = sum(int(v) for x in b["bonded"] for v in x["bonded_wei"].values())
+        return (f" Under the candidate nothing was burned: <b>{lpt(total)} LPT</b> that the rulebook would burn was"
+                " bonded to the nodes whose fees paid for it, each by the network's share of its fees, and counts as"
+                " its stake from the round after the buy (the table below); of what was bought,"
+                f" {lpt(c['treasury_wei'])} LPT went to the treasury, {lpt(c['validators_wei'])} LPT to the validators'"
+                f" V(R) and {lpt(c['nodes_wei'])} LPT to the nodes' N(R) of the round bought in.")
     return (f" Of what was not burned, {lpt(c['treasury_wei'])} LPT went to the treasury, {lpt(c['validators_wei'])} LPT"
             f" to the validators' V(R) and {lpt(c['nodes_wei'])} LPT to the nodes' N(R) of the round bought in, which"
             " that round's share mint and claims pay out, in the run or after it; what the claims do not pay stays in"
             " Claims, since the run makes no closing burn.")
+
+
+def bonded_table(f: dict) -> str:
+    """Under a candidate that bonds, each buy's LPT bonded to each node: one row a buy, one column a node."""
+    b = f["buyback"]
+    if not b.get("bonded"):
+        return ""
+    nodes = list(dict.fromkeys([*f["nodes"], *(n for x in b["bonded"] for n in x["bonded_wei"])]))
+    exact = lambda wei: f"{int(wei) // LPT:,}.{int(wei) % LPT:018d}"  # noqa: E731 - to the wei, as the stakes count it
+    return ("<h3>LPT bonded by each buy, by node</h3>"
+            + table([round_word(f)] + [f"{n}, LPT" for n in nodes],
+                    [[x["chain_round"]] + [exact(x["bonded_wei"].get(n, "0")) for n in nodes] for x in b["bonded"]]))
 
 
 def buyback_section(b: dict, t: dict, f: dict) -> str:
@@ -1793,7 +1829,7 @@ def buyback_section(b: dict, t: dict, f: dict) -> str:
              "–" if x["max_in_micro_usdc"] is None else usdc(x["max_in_micro_usdc"]),
              "–" if x["twap_x112"] is None else twap_price(x["twap_x112"])] for x in b["buys"]]
     out += table([round_word(f), "buy", "USDC in", "LPT bought", "LPT burned", "most USDC the bound allowed",
-                  "TWAP, USDC per LPT"], rows)
+                  "TWAP, USDC per LPT"], rows) + bonded_table(f)
     if b["check"]:
         out += ('<p class="bad">The buy above <b>does not reconcile</b> with the calculator\'s buyback case for the'
                 f" record's tickets ({E(b['check']['code'])}): {E(model(f, b['check']['detail']))}.</p>" if fast else

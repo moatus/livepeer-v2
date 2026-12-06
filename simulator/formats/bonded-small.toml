@@ -1,0 +1,47 @@
+# Two nodes earn fees for four rounds while the Buyback buys on the
+# deployment's schedule, under the candidate rule set buy-and-bond: what
+# each buy would burn is bonded instead to the nodes whose fees paid for it,
+# in proportion to the network's share of their fees. fornax starts with no
+# stake; from the round after the first buy it counts its bought bond.
+# Each operator owns its node, so the report's accounts show its LPT.
+name = "bonded-small"
+seed = 7
+rounds = 4
+candidate = "buy-and-bond"
+
+[capabilities]
+caption = { runner = "hello-world" }
+dub = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+owner = "atlas-operator"
+offers = [
+  { capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[orchestrators]]
+name = "fornax"
+self_stake_lpt = 0
+owner = "fornax-operator"
+offers = [
+  { capability = "dub", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 },
+]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 20000000
+route = "lowest_price"
+demand = { caption = 2 }
+
+[[apps]]
+name = "clipper"
+budget_micro_usdc = 20000000
+route = "lowest_price"
+demand = { dub = 1 }
+
+[buyback]
+pool_usdc_micro_usdc = 1000000000
+pool_lpt = 200
+buys = "on_schedule"

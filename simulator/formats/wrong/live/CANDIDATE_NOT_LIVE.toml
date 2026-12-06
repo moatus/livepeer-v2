@@ -1,0 +1,20 @@
+# A file the reader takes and a live run, or its estimate, refuses: a candidate
+# rule set has one implementation, the calculator, and no contract.
+name = "live-candidate"
+seed = 7
+rounds = 2
+candidate = "buy-and-bond"
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 10000000
+route = "lowest_price"
+demand = { caption = 2 }

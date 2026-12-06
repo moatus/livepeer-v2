@@ -39,6 +39,10 @@ never renamed.
 | `market-calendar-faults.toml` | `market-calendar.toml`'s market and a node cut announced in round 2 that counts from round 9, with two nodes, and atlas down in rounds 5 and 6 and back in round 7 |
 | `owners.toml` | A scenario whose actor holds an app, the node it pays and a holder on that node, tied together by `owner`, with `set_terms`, `flip_terms`, `claim_after_clean_round` and `follow_yield`: every key and strategy of "Owners" |
 | `live-buyback/` | A live run of `../two-apps.toml` with `[buyback]` added, as its run folder: after the drain, the test pool seeded at the file's price and one buy that burned what it bought, read from the chain |
+| `bonded-small.toml` | A scenario run under the candidate rule set `buy-and-bond`: two nodes that both earn fees, one with no stake, and buys on schedule, so a later round counts what each buy bonded |
+| `bonded-small/` | `bonded-small.toml` run `--fast`, as its run folder: `run.json` names the candidate and each buy's `credited` holds its `bonded_wei` by node |
+| `wrong/live/<CODE>.toml`, `wrong/live/<CODE>-<what>.toml` | Files the reader takes and a live run refuses, before anything is fetched or built, with the code its name begins with |
+| `wrong/record-bonded-no-candidate.json` | `bonded-small/run.json` without its `candidate`: the record's reader refuses `bonded_wei` in a record that names no candidate |
 
 Whole numbers only: micro-USDC, whole LPT, millionths; wei as decimal
 strings in the record.
@@ -291,6 +295,32 @@ chain. Reconciliation holds `split_millionths` to the run's and each buy's
 (`CALCULATOR_DIFFERS`), and replays the record's withdrawals with those
 buys. A round line's `validator_pay` and a claim's `minted_wei` stay
 emission's alone.
+
+**A candidate rule set.** A file may name, at its top level, `candidate =
+"<name>"`: the run's figures are then read under that candidate rule set,
+a rule the rulebook does not hold, written up in `candidates/<name>/` and
+computed in the calculator's `candidates/`; absent, they are the
+rulebook's. A name this checkout's calculator does not hold, or a value
+that is not a name (lower case, words joined by `-`), is `NO_CANDIDATE`,
+whichever way the file is run. A candidate has one implementation, the
+calculator, and no contract, so it runs the fast way only: a live run of
+the file, or `--estimate`, is refused `CANDIDATE_NOT_LIVE` (exit 1) before
+anything is fetched or built, with no port taken and no folder made.
+`run.json` names it in `candidate`, after `rulebook`; a record without the
+key, every record of the rulebook's, reads as null. Under
+`buy-and-bond`, a buy burns nothing: what the rulebook would burn is bonded
+to the nodes whose fees paid for it, by the network's share of each node's
+fees, held by the node's own address and counted from the round after the
+buy, so a node's `stake_wei` rises then by what it was bonded; no act line
+is written for it. Every buy that took effect then holds `credited`, with
+a fourth key, `bonded_wei`, the LPT bonded to each node, by node, as
+strings of wei: the four sum to what was bought less what was burned. It
+is read from the ledger that took the buy, the run's and then the
+replay's, never from a ledger made for that one step, which holds none of
+the fees a buy bonds by. The reader refuses `bonded_wei` in a record
+whose `candidate` is null. Every outcome a run under a candidate prints,
+and the first line of its report, begins `Candidate <name>: one
+implementation: the calculator; no contract`.
 
 **Traders.** `[[traders]]` names a trader (`count` as for any entry) with
 `strategy = "path"` (another is `UNKNOWN_NAME`) and that strategy's one
@@ -1082,6 +1112,18 @@ this limit. A strategy that changes a price during a run is not covered.
 | `BOOKED_UNSETTLED` | When the drain ends, an app's booked less settled on a node is not the faces of its `lost` cohort tickets there: an `unresolved` cohort ticket, a ticket booked after the restart, or one outside every cohort, that did not settle. A fault's cost is a field, never another outcome |
 | `CALCULATOR_DIFFERS` | Live, in a file with validators, a chain round's votes that succeeded in `acts.jsonl` are not the votes `run.json`'s `voted` shows the chain took in it, one more or one fewer; a round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept` (read from the chain as the run ends: the record holds each ticket's gross, not the chain's split, so `run --reconcile` does not repeat this check, and says so); a claim minted other than the calculator's pay for its earning round's fees and stake at its `score` (its `eligible_wei` at 10^6); an opt-in or a vote refused, or not, other than the calculator's `validators` case for the record's opt-ins, votes and stakes, or with another code, or a round's `members`, a node's `score` or a claim's `score` not that case's, or a round's `validator_pay` not the calculator's for its members and their stakes, or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places; or, with the record's acts replayed through the calculator's ledger from the file's starting bonds, a round line's `stake_wei` for a node, or a succeeded `withdraw-parts` act's `received_wei`, is not the ledger's (a record with an act the ledger has no step for, or refuses, is not checked this way) |
 | `INCOMPLETE` | The run stopped early, a live record of a file with validators has no `voted`, a round line lacks the validator section its file records or holds one its file does not, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a fault did not happen as written (live: a node never stopped and started again, still listed after the wait, or a keeper round shorter than 50 + `late_blocks` blocks), a job was sent to a down node, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
+
+**`RECONCILED` under a candidate** keeps its code and its checks, each made
+under the record's rule set, with two more: each buy's `credited`,
+`bonded_wei` included, is what the `buy` step of the calculator's ledger
+replaying the record credited (else `CALCULATOR_DIFFERS`), and
+`run.json`'s `candidate` is the file's (else `INCOMPLETE`). It shows that
+the record is what the candidate's calculator gives for the record's own
+tickets, acts and buys, computed twice by two routes through one
+implementation: step by step as the run went, and replayed from the
+record. It catches a record that lost something and a simulator that
+booked wrongly. It cannot catch a rule computed wrongly: only the
+candidate's cases worked by hand, in `candidates/<name>/`, can.
 
 **The report.** A run leaves `report.html` in its folder (`../report.py`
 says what it shows); it adds no field to the record. A delegator's

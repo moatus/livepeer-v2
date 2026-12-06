@@ -67,7 +67,10 @@ what the network held before and after, is run.json's `buyback`.
 Either way, a buy that took effect and did not burn all it bought is also
 the ledger's `buy` step in its chain round, so the claims and withdrawals
 after it pay what R-28 gives, and its `credited` is the split of a ledger
-`buy` step of what it bought (figures.credited).
+`buy` step of what it bought (figures.credited). Under a candidate rule set
+every buy that took effect is that step, and its `credited` is what the
+run's own ledger credited in it, the LPT it bonded to each node among it: a
+ledger made for the one step holds none of the fees it bonds by.
 A node's address is published once it has an offer in force (at setup, at
 its entry) and cleared once it has none, in the same step, and an app sees
 only the offers of a node whose address is published; neither is a ledger
@@ -136,11 +139,10 @@ class FastWorld:
         self.nodes = {o.name: o for o in s.orchestrators}
         # Each node's offers in force once it has entered, by capability: (price, capacity).
         self.offers: dict[str, dict[str, tuple[int, int]]] = {}
-        defaults = figures.calculator(rules=s.candidate)[2]
+        calculate, parameters, defaults = figures.calculator(rules=s.candidate)
         # Each node's reward cut and fee share as the calculator last took them.
         self.terms = {o.name: [int(defaults["default_reward_cut_millionths"]), int(defaults["default_fee_share_millionths"])]
                       for o in s.orchestrators}
-        calculate, parameters, _ = figures.calculator(rules=s.candidate)
         # A buy is a ledger step (credit), which reads a supply: it is not compared, so it starts from none.
         self.ledger = figures.ledger({**({"authority": AUTHORITY} if s.deployment or s.announcements else {}),
                                       **({"lpt_supply_wei": "0"} if s.buyback else {})}, rules=s.candidate)
@@ -710,9 +712,19 @@ class FastWorld:
         rest went, `credited`, the calculator's ledger `buy` step under the
         run's split (figures.credited); and the buy a step of the run's
         ledger in its chain round, so the claims and withdrawals after it pay
-        what R-28 gives."""
+        what R-28 gives. Under a candidate, `credited` is what the run's
+        ledger credited in that step, its bonds by node among it
+        (figures.credited_by): what a buy bonds follows from the fees before it."""
         got = buy["bought"]
         if buy["refused"] is not None or not got:
+            return
+        if self.s.candidate is not None:
+            refused, buy["credited"] = figures.credited_by(
+                self.ledger, buy["chain_round"], lambda: self.step(buy["chain_round"], "buy", lpt_wei=str(got["lpt_out_wei"]),
+                                                                   usdc_micro_usdc=str(got["usdc_in_micro_usdc"])),
+                rules=self.s.candidate)
+            if refused:
+                raise FastWorldError(f"the calculator's ledger refused the buy of chain round {buy['chain_round']}: {refused}")
             return
         credited = figures.credited(int(got["lpt_out_wei"]), tuple(sorted(self.s.deployment.items())),
                                     rules=self.s.candidate)

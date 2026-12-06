@@ -23,6 +23,12 @@ PRICE_NOT_ON_FACE = "PRICE_NOT_ON_FACE"
 NOT_ADJUSTABLE = "NOT_ADJUSTABLE"
 VALUE_OUT_OF_RANGE = "VALUE_OUT_OF_RANGE"
 IDENTITY_NOT_WHOLE = "IDENTITY_NOT_WHOLE"
+# A candidate rule set (`candidate`): one this checkout does not hold, and a
+# run its one implementation cannot make.
+NO_CANDIDATE = "NO_CANDIDATE"
+CANDIDATE_NOT_LIVE = "CANDIDATE_NOT_LIVE"
+# What is said beside every outcome of a run under a candidate, after its name.
+CANDIDATE_SAYS = "one implementation: the calculator; no contract"
 
 LPT_WEI = 10**18
 MILLION = 10**6
@@ -265,7 +271,7 @@ class Scenario:
     faults: tuple[Fault, ...] = ()  # in the file's order
     # The stated price a leave_when_short operator sells its LPT at, micro-USDC per whole LPT; None when not set.
     lpt_price_micro_usdc: int | None = None
-    # The rule set the run's figures are read under (figures.py): None, the rulebook's. No file sets it yet.
+    # The rule set the run's figures are read under (figures.py): None, the rulebook's, or a candidate's name.
     candidate: str | None = None
 
     @property
@@ -320,7 +326,8 @@ def draw(seed: int, name: str, round_: int, purpose: str) -> int:
 
 TOP = {"name": str, "seed": int, "rounds": int, "capabilities": dict,
        "orchestrators": list, "apps": list, "delegators": list, "deployment": dict,
-       "buyback": dict, "traders": list, "announcements": list, "faults": list, "lpt_price_micro_usdc": int}
+       "buyback": dict, "traders": list, "announcements": list, "faults": list, "lpt_price_micro_usdc": int,
+       "candidate": object}
 TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
 CAPABILITY = {"runner": str, "hold_ms": int}
 # An orchestrator's or app's `count` is read by members(), before its entry.
@@ -537,7 +544,25 @@ def parse(text: str) -> Scenario:
                     tuple(orchestrators), tuple(apps), tuple(delegators), changed, pool, hold_ms, tuple(traders),
                     calendar(table_list(top, "announcements"), changed, top["rounds"]),
                     faults(table_list(top, "faults"), {o.name: o.enter_round for o in orchestrators}, top["rounds"]),
-                    top.get("lpt_price_micro_usdc"))
+                    top.get("lpt_price_micro_usdc"), candidate(top))
+
+
+def candidate(top: dict) -> str | None:
+    """The file's `candidate`: the name of a candidate rule set this
+    checkout's calculator holds (figures.held), or None, the rulebook's."""
+    if "candidate" not in top:
+        return None
+    name = top["candidate"]
+    import figures  # the calculator says which candidates it holds
+    if not isinstance(name, str) or not figures.held(rules=name):
+        raise ScenarioError(NO_CANDIDATE, name if isinstance(name, str) else "the file",
+                            f"candidate is {name!r}: this checkout holds no candidate rule set of that name")
+    return name
+
+
+def candidate_said(name: str) -> str:
+    """The words every outcome of a run under a candidate begins with."""
+    return f"Candidate {name}: {CANDIDATE_SAYS}"
 
 
 def sells(top: dict, orchestrators: list, pool: Buyback | None) -> None:
@@ -557,11 +582,20 @@ def sells(top: dict, orchestrators: list, pool: Buyback | None) -> None:
                             " operator, and the file has none")
 
 
+def not_live(s: Scenario) -> None:
+    """What a live run and its estimate refuse of a file the reader takes:
+    a candidate, which no contract implements, runs the fast way only."""
+    if s.candidate is not None:
+        raise ScenarioError(CANDIDATE_NOT_LIVE, s.candidate, f"a candidate rule set ({CANDIDATE_SAYS}) runs the fast"
+                            " way only (--fast)")
+
+
 def live_way(s: Scenario) -> None:
     """What a live run refuses of a file the reader takes, before it fetches
-    or builds anything: an operator's cash and the stated price of a sale
-    (formats/README.md, "Operators that act on their cash") are the fast
-    way's alone."""
+    or builds anything: a candidate (not_live), and an operator's cash and
+    the stated price of a sale (formats/README.md, "Operators that act on
+    their cash"), which are the fast way's alone."""
+    not_live(s)
     cash = next((o.name for o in s.orchestrators if o.cash_micro_usdc is not None), None)
     if cash or s.lpt_price_micro_usdc is not None:
         raise ScenarioError(SCENARIO_UNREADABLE, cash or "the file", "an operator's cash and the stated price of a sale"

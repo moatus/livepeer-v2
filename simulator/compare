@@ -27,7 +27,10 @@ total spent between the runs against the network's receipts and what is
 held, printing any difference left as a reconciliation error. With a buy
 in both runs, after the drain or on schedule, it adds where what they
 bought went: burned, and of the rest the treasury's, the validators' and
-the nodes' (`credited`), each run's total and the difference. With
+the nodes' (`credited`), and under a candidate what was bonded to each
+node, each run's total and the difference. When either run was made under
+a candidate rule set it says so, with its name and what its figures rest
+on. With
 [[faults]] in either file it adds each fault's live figures, printed with
 their difference and never failing: two faults are one pair only when
 they are one event (one service, node and rounds), and a fault one run
@@ -183,13 +186,23 @@ def credited(run: dict, key: str) -> int:
     return sum(int((x.get("credited") or {}).get(key, 0)) for x in (run.get("buyback") or {}).get("steps", []))
 
 
+def bonded(run: dict, node: str) -> int:
+    """What a candidate's buys bonded to a node over the run (`credited`'s `bonded_wei`)."""
+    return sum(int((x.get("credited") or {}).get(record.BONDED, {}).get(node, 0))
+               for x in (run.get("buyback") or {}).get("steps", []))
+
+
 def credit_lines(run1: dict, run2: dict) -> list[str]:
     """Where what the buys bought went, in both runs: burned, and the rest to
-    the treasury, the validators' V(R) and the nodes' N(R), in LPT wei."""
+    the treasury, the validators' V(R) and the nodes' N(R), in LPT wei; and
+    under a candidate that bonds, what was bonded to each node."""
     rows = [("bought", bought), ("burned", burned)] + [
         (what, lambda run, k=key: credited(run, k)) for what, key in (
             ("to the treasury", "treasury_wei"), ("to the validators, V(R)", "validators_wei"),
             ("to the nodes, N(R)", "nodes_wei"))]
+    held = dict.fromkeys(n for run in (run1, run2) for x in run["buyback"]["steps"]
+                         for n in (x.get("credited") or {}).get(record.BONDED, {}))
+    rows += [(f"bonded to {n}", lambda run, n=n: bonded(run, n)) for n in held]
     split = [run["buyback"]["split_millionths"] for run in (run1, run2)]
     out = ["", "Where the buys' LPT went, wei (B − A); the split in millionths, A "
            + ", ".join(f"{k} {v:,}" for k, v in split[0].items()) + "; B "
@@ -407,6 +420,10 @@ def compare(one: Path, two: Path, first: int = 1) -> tuple[list[str], bool]:
            "scenario: one file" if (Path(one) / "scenario.toml").read_bytes() == (Path(two) / "scenario.toml").read_bytes()
            else f"scenario: the files differ ({s1.name} and {s2.name})",
            f"acts: {'the same' if acts1 == acts2 else 'they differ'} ({len(acts1)} and {len(acts2)} lines)"]
+    if run1.get("candidate") is not None or run2.get("candidate") is not None:
+        out[2:2] = ["rule set: " + "; ".join(
+            f"{side} " + (scenario.candidate_said(run["candidate"]) if run.get("candidate") is not None else "the rulebook")
+            for side, run in (("A", run1), ("B", run2)))]
     p1, p2 = projection(run1, acts1), projection(run2, acts2)
     same = p1 == p2
     out.append(f"exact projection: {'equal' if same else 'it differs'} ({len(p1)} and {len(p2)} act lines)")

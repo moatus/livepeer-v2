@@ -154,7 +154,7 @@ def leaves(fields: list[dict], path: list, value, label: list[str], tasks: bool 
 # {} is.
 WORDS = {
     # the file
-    "name": "Name", "seed": "Seed of the run's draws", "rounds": "Rounds to run",
+    "name": "Name", "seed": "Seed of the run's draws", "rounds": "Rounds to run", "candidate": "Candidate rule set",
     # a capability
     "runner": "Runner", "hold_ms": "Time each job is held, milliseconds",
     # an orchestrator

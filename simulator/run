@@ -23,6 +23,10 @@ over the calculator (fast.py), in seconds, and leaves the same record.
 A live run says first, before it fetches or builds anything, about how long it will take, in five-minute bands
 (estimate.py); --estimate prints that figure as one JSON object and starts
 nothing.
+A file that names a candidate rule set (candidate = "<name>") runs --fast
+only: a live run of it, or --estimate, is refused CANDIDATE_NOT_LIVE before
+anything is fetched or built, and its outcome line begins "Candidate <name>:"
+and what its figures rest on (scenario.CANDIDATE_SAYS).
 --reconcile reads a kept folder and gives its outcome again from the record
 alone: every check of formats/README.md but one, a live run's node amounts in
 FeeSettled against the record's kept, which the live run reads from the chain
@@ -109,7 +113,8 @@ def reconciled_said(run: dict) -> str:
 def show(outcome: dict, run: dict) -> int:
     where = f" at round {outcome['round']}" if outcome["round"] is not None else ""
     detail = outcome["detail"] or (reconciled_said(run) if outcome["code"] == record.RECONCILED else "")
-    say(f"{outcome['code']}{where}{': ' + detail if detail else ''}")
+    named = f"{scenario.candidate_said(run['candidate'])}. " if run.get("candidate") is not None else ""
+    say(f"{named}{outcome['code']}{where}{': ' + detail if detail else ''}")
     return 0 if outcome["code"] == record.RECONCILED else 1
 
 
@@ -138,6 +143,7 @@ def frame(s: scenario.Scenario, way: str, started: time.struct_time, first_chain
 
     return {"name": s.name, "way": way, "seed": s.seed, "rounds": s.rounds, "first_chain_round": first_chain_round,
             "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", started), "pins": pins, "rulebook": figures.RULEBOOK,
+            **({"candidate": s.candidate} if s.candidate is not None else {}),
             "deployment": deployment,
             "orchestrators": {o.name: {"face_micro_usdc": o.face_micro_usdc,
                                        "advertised_micro_usdc": {x.capability: x.advertised_micro_usdc for x in o.offers}}
@@ -367,6 +373,11 @@ def main(argv: list[str]) -> int:
         say(f"refused: {error}")
         return 1
     if way is None:
+        try:
+            scenario.not_live(s)  # a candidate has no live run to estimate
+        except scenario.ScenarioError as error:
+            say(f"refused: {error}")
+            return 1
         say(json.dumps(estimate.live(s).as_json(s.name)))
         return 0
     if way is live:

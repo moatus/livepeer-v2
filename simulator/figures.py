@@ -11,7 +11,9 @@ Each function that gives parameters, a ledger or a figure takes the rule
 set its figures are read under, `rules`, as a keyword with no default, and
 its caches are keyed by it, so no route to the calculator is left on a rule
 set nobody chose. A scenario's rule set is `Scenario.candidate`: None, the
-rulebook's, is the only one the calculator holds today.
+rulebook's, or a candidate's name, one of the rule sets the calculator holds
+in candidates/ (`held`). A rule set is named by that string everywhere here,
+never by the calculator's object for it, which compares by identity.
 """
 from __future__ import annotations
 
@@ -29,16 +31,41 @@ class CalculatorMissing(Exception):
     pass
 
 
+def _on_path() -> None:
+    if str(ROOT / "calculator") not in sys.path:
+        sys.path.insert(0, str(ROOT / "calculator"))
+
+
+@cache
+def rule_set(*, rules: str):
+    """The calculator's rule set of the candidate named `rules`, loaded once
+    by name. ValueError when the calculator holds none of that name."""
+    try:
+        _on_path()
+        from reference import RuleSet
+        return RuleSet(rules)
+    except (ImportError, OSError, AttributeError) as error:
+        raise ValueError(f"the calculator holds no candidate {rules!r}: {error}") from None
+
+
+def held(*, rules) -> bool:
+    """Whether `rules` names a candidate the calculator in this checkout holds."""
+    try:
+        rule_set(rules=rules)
+        return True
+    except (ValueError, TypeError):  # TypeError: not a name the cache can key
+        return False
+
+
 def parameters_of(values: dict, *, rules: str | None):
     """The calculator's parameters for these values, under the rulebook's
     profile, whose R-28 pays out what a buy does not burn (a buy's cuts
     other than the whole burned are taken, as the profile's examples are),
     and the rule set `rules`."""
-    if rules is not None:
-        raise ValueError(f"no rule set {rules!r}: the calculator holds the rulebook's only")
     from dataclasses import replace
     from reference import Parameters
-    return replace(Parameters.from_strings(values), bought_rewards=True)
+    return replace(Parameters.from_strings(values), bought_rewards=True,
+                   **({} if rules is None else {"rule_set": rule_set(rules=rules)}))
 
 
 @cache
@@ -46,7 +73,7 @@ def calculator(*, rules: str | None):
     """The calculator's `calculate`, its parameters under the rule set
     `rules`, and the rulebook's parameter values."""
     try:
-        sys.path.insert(0, str(ROOT / "calculator"))
+        _on_path()
         from reference import calculate
         values = json.loads((ROOT / "vectors" / f"{RULEBOOK}.json").read_text())["parameters"]
     except (ImportError, OSError) as error:
@@ -137,7 +164,12 @@ def credited(lpt_wei: int, changed: tuple[tuple[str, int], ...] = (), *, rules: 
     rulebook's parameters with `changed` (R-28 rule 1), from the calculator's
     ledger `buy` step: the treasury's amount is its balance after the step,
     the validators' V(R) and the nodes' N(R) are what the step adds to the
-    round's bought LPT. None when the buy burns all it takes."""
+    round's bought LPT. None when the buy burns all it takes. Under a
+    candidate there is no such figure: what a buy bonds follows from the
+    fees before it, which a ledger made for one step does not hold, so it is
+    read from the ledger that took the buy (`credited_by`)."""
+    if rules is not None:
+        raise ValueError(f"under the candidate {rules!r} a buy's credit is read from the ledger that took it")
     one = ledger({"lpt_supply_wei": str(lpt_wei)}, dict(changed), rules=rules)
     one.apply({"step": "1", "round": "1", "action": "buy", "usdc_micro_usdc": "0", "lpt_wei": str(lpt_wei)})
     out = one.result()
@@ -145,6 +177,33 @@ def credited(lpt_wei: int, changed: tuple[tuple[str, int], ...] = (), *, rules: 
     got = {"treasury_wei": str(out["lpt_wei"]["Treasury"]), "validators_wei": str(bought["validators_wei"]),
            "nodes_wei": str(bought["nodes_wei"])}
     return got if any(int(v) for v in got.values()) else None
+
+
+def credited_by(ledger, chain_round: int, take, *, rules: str | None) -> tuple:
+    """A buy's `credited` read from the ledger that takes it, a run's or its
+    replay's (made by `ledger` under the rule set `rules`): `take()` applies
+    the ledger's `buy` step of the chain round. What it answered, and what
+    the step added to the treasury's LPT and to the round's V(R) and N(R),
+    and under a candidate that bonds, the LPT it bonded to each node, as
+    strings of wei. This, and not a ledger made for the one step
+    (`credited`), is how a candidate's buy is read: what it bonds follows
+    from the fees before it."""
+    if ledger.parameters.rule_set.candidate != rules:
+        raise ValueError(f"a ledger under {ledger.parameters.rule_set.candidate!r}, read as under {rules!r}")
+
+    def parts() -> dict:
+        out = ledger.lpt.result()
+        got = out.get("bought_wei", {}).get(str(chain_round), {})
+        return {"treasury_wei": int(out.get("lpt_wei", {}).get("Treasury", 0)),
+                "validators_wei": int(got.get("validators_wei", 0)), "nodes_wei": int(got.get("nodes_wei", 0)),
+                "bonded_wei": {n: int(v) for n, v in got.get("bonded_wei", {}).items()}}
+    before = parts()
+    answer = take()
+    after = parts()
+    got = {k: str(after[k] - before[k]) for k in ("treasury_wei", "validators_wei", "nodes_wei")}
+    if rules is not None:
+        got["bonded_wei"] = {n: str(v - before["bonded_wei"].get(n, 0)) for n, v in after["bonded_wei"].items()}
+    return answer, got
 
 
 def paid_at(chain_round: int, fees: dict[str, int], stake_wei: dict[str, int], node: str, score: int,
