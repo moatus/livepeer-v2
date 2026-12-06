@@ -4298,6 +4298,8 @@ back_round = 4
 
 BONDED_SMALL = FORMATS / "bonded-small.toml"  # the example of a run under a candidate rule set
 BONDED_RECORD = FORMATS / "bonded-small"  # its record, as `run --fast` leaves it
+# What every outcome of a run under it begins with, as formats/README.md writes it.
+BONDED_SAYS = "Candidate buy-and-bond: one implementation: the calculator; no contract"
 NOT_COMPARED = ("started_utc", "pins")  # what two fast runs of one file differ in: when, and the commit
 
 
@@ -4321,7 +4323,7 @@ def check_candidate(_: scenario.Scenario) -> None:
         return
     folder = Path(named[0])
     MADE.append(folder)
-    said = scenario.candidate_said("buy-and-bond")
+    said = BONDED_SAYS
     lines = out.stdout.strip().splitlines()
     expect("bonded-small.toml --fast: its exit, and its last line", (out.returncode, lines[-1].startswith(
         f"{said}. {record.RECONCILED}: ")), (0, True))
@@ -4347,6 +4349,14 @@ def check_candidate(_: scenario.Scenario) -> None:
     f = report.embedded(page)
     expect("the report lists each buy's bonds by node", f["buyback"]["bonded"],
            [{"chain_round": x["chain_round"], "round": x["round"], "bonded_wei": x["credited"][record.BONDED]} for x in buys])
+    # The table a reader sees: a row a buy, its chain round then each node's LPT to the wei, read back to wei.
+    _, heading, shown = page.partition("<h3>LPT bonded by each buy, by node</h3>")
+    shown = shown.split("</table>", 1)[0] if heading else ""
+    cells = [[html.unescape(c) for c in re.findall(r"<t[hd]>(.*?)</t[hd]>", row)] for row in re.findall(r"<tr[^>]*>(.*?)</tr>", shown)]
+    expect("the report shows each buy's bonds by node in its table", cells and (cells[0][1:], [
+        (int(row[0]), {n[:-len(", LPT")]: int(v.replace(",", "").replace(".", "")) for n, v in zip(cells[0][1:], row[1:])})
+        for row in cells[1:]]), (["atlas, LPT", "fornax, LPT"], [
+        (x["chain_round"], {n: int(x["credited"][record.BONDED].get(n, 0)) for n in ("atlas", "fornax")}) for x in buys]))
     # Neither node claims, so a node's operator's LPT is its bought bond alone, counted once.
     expect("the report's accounts hold each node's bought bond as its operator's LPT",
            {n: f["owners"]["accounts"][n]["lpt_wei"] for n in bonded}, {n: str(v) for n, v in bonded.items()})
@@ -4365,6 +4375,26 @@ def check_candidate(_: scenario.Scenario) -> None:
     record.check_run(moved)
     expect("a kept record with one wei moved from the treasury to a node's bond", record.reconcile(
         kept[0], moved, *kept[2:])["code"], record.CALCULATOR_DIFFERS)
+    # The same copy with an act the reader takes and the replay refuses before the first buy: a node with no
+    # LPT bonding one wei. The replay stops there, so no buy's credit is checked: not RECONCILED.
+    unfunded = {"round": 1, "who": "fornax", "act": "bond", "node": "fornax", "amount_wei": "1", "outcome": "succeeded"}
+    stopped = [a for a in kept[2] if a["round"] == 1] + [unfunded] + [a for a in kept[2] if a["round"] != 1]
+    with tempfile.TemporaryDirectory() as scratch:
+        copied = Path(shutil.copytree(BONDED_RECORD, Path(scratch) / "stopped"))
+        (copied / "run.json").write_text(json.dumps(moved))
+        (copied / "acts.jsonl").write_text("".join(json.dumps(x, separators=(",", ":")) + "\n" for x in stopped))
+        expect("that copy, with an act the reader takes and the replay refuses before the first buy",
+               record.reconcile(*record.read(copied))["code"], record.INCOMPLETE)
+    # A buy's credited that is not an object is the reader's refusal, under a candidate or not.
+    for value in (None, 7):
+        for named in (True, False):
+            bad = copy.deepcopy(kept[1]) if named else {k: v for k, v in copy.deepcopy(kept[1]).items() if k != "candidate"}
+            next(x for x in bad["buyback"]["steps"] if "credited" in x)["credited"] = value
+            try:
+                record.check_run(bad)
+                FAILURES.append(f"a buy's credited of {value!r} was read")
+            except record.RecordError as error:
+                expect(f"a buy's credited of {value!r}: refused for its keys", "credited: keys" in str(error), True)
     expect("a record whose file names no candidate, while run.json names one", record.reconcile(
         dataclasses.replace(kept[0], candidate=None), *kept[1:])["code"], record.INCOMPLETE)
     compared = subprocess.run([str(HERE / "compare"), str(BONDED_RECORD), str(folder)], capture_output=True, text=True,

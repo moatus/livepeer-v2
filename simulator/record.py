@@ -708,7 +708,7 @@ def check_credited(step: dict, candidate: str | None = None) -> None:
     `bonded_wei`, by node, is a candidate's only: refused in a record whose
     `candidate` is null."""
     where = f"run.json buyback {step['action']} of chain round {step['chain_round']}: credited"
-    bonded = BONDED in step["credited"]
+    bonded = isinstance(step["credited"], dict) and BONDED in step["credited"]
     if bonded and candidate is None:
         raise RecordError(f"{where} holds {BONDED}, which only a run under a candidate bonds, and run.json names none")
     keys(where, step["credited"], CREDITED + ((BONDED,) if bonded else ()))
@@ -1342,7 +1342,7 @@ def ledger(s: scenario.Scenario, steps: list[dict], members: dict | None = None)
 
 
 def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = (),
-                  part_totals: dict | None = None
+                  part_totals: dict | None = None, compared: list | None = None
                   ) -> tuple[list[dict], str | None, tuple[int, str] | None]:
     """The record's acts replayed through the calculator's ledger, checked
     against what the record read from the chain: each node's stake in every
@@ -1357,9 +1357,11 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     payout in that round, and `lpt_wei` its account's LPT less all its sale
     lines to then. Under a candidate, each buy's `credited`, its bonds by
     node included, is what the replay's `buy` step credited
-    (figures.credited_by). Once nothing is refused and nothing differs,
-    `part_totals`, when given, takes each holder's node parts stored in the
-    replay, the withdrawn ones among them, in wei."""
+    (figures.credited_by); `compared`, when given, takes each buy whose
+    `credited` was compared, so a replay that stopped before a buy can be
+    told from one that checked them all. Once nothing is refused and nothing
+    differs, `part_totals`, when given, takes each holder's node parts stored
+    in the replay, the withdrawn ones among them, in wei."""
     steps, why = ledger_steps(s, acts, rounds, buys)
     if why:
         return steps, why, None
@@ -1407,6 +1409,8 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
                                        f" earned in chain rounds {', '.join(x['rounds'])}, withdrawn in round {a['round']}; the chain paid"
                                        f" {a['received_wei']}")
             elif x["action"] == "buy" and s.candidate is not None:
+                if compared is not None:
+                    compared.append(buy)
                 if buy.get("credited") != calc:
                     line = by_chain.get(buy["chain_round"], rounds[-1])
                     differs = (line["round"], f"the buy in chain round {buy['chain_round']} credited {buy.get('credited')},"
@@ -1529,9 +1533,16 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
     found = buyback_differs(s, run, rounds, acts)
     if found:
         return outcome(found[0], len(rounds), found[1])
-    _, _, differs = ledger_replay(s, acts, rounds, credited_buys(run))
+    buys, compared = credited_buys(run), []
+    _, why, differs = ledger_replay(s, acts, rounds, buys, compared=compared)
     if differs:
         return outcome(CALCULATOR_DIFFERS, differs[0], differs[1])
+    # Under a candidate, a buy's credited is checked by the replay alone: a replay that stopped before
+    # or among the buys has not checked them, so the record cannot be shown to be the candidate's.
+    if s.candidate is not None and len(compared) < len(buys):
+        return outcome(INCOMPLETE, None, f"the calculator's replay of the record checked the credited of"
+                                         f" {len(compared)} of its {len(buys)} buys under the candidate: "
+                                         + (why or "its other buys were not replayed"))
     # The explorer lists nodes, payers, and each node's holders on its page.
     listed = [o.name for o in s.orchestrators] + [a.name for a in s.apps] + [d.name for d in s.delegators]
     unnamed = [n for n in listed if run["explorer"]["names"].get(n) != n] if live else []

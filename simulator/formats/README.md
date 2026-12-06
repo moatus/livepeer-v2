@@ -1117,13 +1117,18 @@ this limit. A strategy that changes a price during a run is not covered.
 under the record's rule set, with two more: each buy's `credited`,
 `bonded_wei` included, is what the `buy` step of the calculator's ledger
 replaying the record credited (else `CALCULATOR_DIFFERS`), and
-`run.json`'s `candidate` is the file's (else `INCOMPLETE`). It shows that
-the record is what the candidate's calculator gives for the record's own
-tickets, acts and buys, computed twice by two routes through one
-implementation: step by step as the run went, and replayed from the
-record. It catches a record that lost something and a simulator that
-booked wrongly. It cannot catch a rule computed wrongly: only the
-candidate's cases worked by hand, in `candidates/<name>/`, can.
+`run.json`'s `candidate` is the file's (else `INCOMPLETE`). Only that replay
+checks a buy's `credited`, so it must reach every buy: a record the reader
+takes with an act the ledger has no step for, or refuses, before or among
+its buys is `INCOMPLETE` under a candidate, naming how many buys were
+checked and the act, where under the rulebook it is not checked this way
+and may still reconcile. It shows that the record is what the
+candidate's calculator gives for the record's own tickets, acts and buys,
+computed twice by two routes through one implementation: step by step as
+the run went, and replayed from the record. It catches a record that
+lost something and a simulator that booked wrongly. It cannot catch a rule
+computed wrongly: only the candidate's cases worked by hand, in
+`candidates/<name>/`, can.
 
 **The report.** A run leaves `report.html` in its folder (`../report.py`
 says what it shows); it adds no field to the record. A delegator's

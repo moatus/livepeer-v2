@@ -1757,7 +1757,6 @@ def market_section(f: dict) -> str:
                        lpt(r["lpt_out_wei"]), lpt(r["burned_wei"]), lpt(r["minted_wei"]), usdc(r["held_micro_usdc"]),
                        (r["refused"] or {}).get("code", "")] for r in rows],
                      ["drain" if r["drain"] else "" for r in rows]))
-    out.append(bonded_table(f))
     if b["check"]:
         out.append(f'<p class="bad">These buys <b>do not reconcile</b> with the calculator\'s buyback case'
                    f" ({E(b['check']['code'])}): {E(model(f, b['check']['detail']))}.</p>")
@@ -1767,6 +1766,7 @@ def market_section(f: dict) -> str:
                                           "These figures are the chain's: the pool's reserves, the Bought events and"
                                           " the Broker's balance, and they match the calculator's buyback case for the"
                                           " same trades, tickets and announcements at the chain's places.") + "</p>")
+    out.append(bonded_table(f))
     return "".join(out)
 
 
@@ -1797,7 +1797,9 @@ def bonded_table(f: dict) -> str:
     exact = lambda wei: f"{int(wei) // LPT:,}.{int(wei) % LPT:018d}"  # noqa: E731 - to the wei, as the stakes count it
     return ("<h3>LPT bonded by each buy, by node</h3>"
             + table([round_word(f)] + [f"{n}, LPT" for n in nodes],
-                    [[x["chain_round"]] + [exact(x["bonded_wei"].get(n, "0")) for n in nodes] for x in b["bonded"]]))
+                    [[x["chain_round"]] + [exact(x["bonded_wei"].get(n, "0")) for n in nodes] for x in b["bonded"]])
+            + '<p class="note">These bonds are the record\'s: what the calculator\'s ledger that took each buy'
+              " credited as the run went, which reconciliation replays from the record.</p>")
 
 
 def buyback_section(b: dict, t: dict, f: dict) -> str:
@@ -1829,7 +1831,7 @@ def buyback_section(b: dict, t: dict, f: dict) -> str:
              "–" if x["max_in_micro_usdc"] is None else usdc(x["max_in_micro_usdc"]),
              "–" if x["twap_x112"] is None else twap_price(x["twap_x112"])] for x in b["buys"]]
     out += table([round_word(f), "buy", "USDC in", "LPT bought", "LPT burned", "most USDC the bound allowed",
-                  "TWAP, USDC per LPT"], rows) + bonded_table(f)
+                  "TWAP, USDC per LPT"], rows)
     if b["check"]:
         out += ('<p class="bad">The buy above <b>does not reconcile</b> with the calculator\'s buyback case for the'
                 f" record's tickets ({E(b['check']['code'])}): {E(model(f, b['check']['detail']))}.</p>" if fast else
@@ -1842,7 +1844,7 @@ def buyback_section(b: dict, t: dict, f: dict) -> str:
     else:
         out += ('<p class="note">These figures are the chain\'s, the Bought event and the Broker\'s balance, and they match'
                 " the calculator's buyback case for the same tickets and steps.</p>")
-    return out
+    return out + bonded_table(f)
 
 
 def page(title: str, body: list[str], f: dict) -> str:
