@@ -64,6 +64,8 @@ local chain with keys it makes itself and never touches a public chain.
 | `programs/` | What runs beside the node, in Go (table below) |
 | `demo/` | The end-to-end demos, and `public-run` for a chain you do not control |
 | `simulator/` | The simulator: a scenario file of named apps, nodes and delegators, run on a local testnet or with no chain, and the record and report it leaves |
+| `studies/` | The study command: a question, a grid of simulations run with no chain, and the scorecard that compares them; the studies that ship |
+| `candidates/` | Rules proposed and not adopted, one folder each: a page written as a rule and its cases worked by hand. Only the calculator computes one; no contract implements it |
 | `deployments/` | One manifest for each testnet version: what it contains and every stand-in it uses |
 | `tools/`, `dev` | The checks behind `./dev` |
 
@@ -172,9 +174,10 @@ stops that step and leaves no run. When the run ends,
 those pages keep its last read until the next Deploy. A deploy needs what
 a live run needs.
 
-Studies lists each study: the one in `studies/`, yours in
+Studies lists each study: those in `studies/`, yours in
 `.cache/simulator/studies/`, and those of each folder given as
-`simulator/explorer --studies <folder>`, by question and by standing as `studies/study check` gives it. A study's
+`simulator/explorer --studies <folder>`, a folder that holds study
+folders, by question and by standing as `studies/study check` gives it. A study's
 page shows that standing with its facts, then the comparison its
 `page.html` holds, then its notes. Run again runs `studies/study run` on it
 and then says whether every figure came out the same, what differed, or

@@ -23,9 +23,12 @@ ends INCOMPLETE; the others run.
 <folder> holds runs/, one run folder per run, as `run --fast` leaves it
 but without report.html, which --reports draws (on a large cast drawing
 it takes longer than the run), named by its seed and its text (sweep.py); table.csv, a row per grid point
-with each figure's mean, min and max over its seeds (the spread is min to
-max); table.html, the same table to read; and chart.html, the first figure
+with the candidate its runs name, if any, and the sentence said beside it
+(scenario.CANDIDATE_SAYS), and each figure's mean, min and max over its
+seeds (the spread is min to max); table.html, the same table to read; and chart.html, the first figure
 by grid point, a page with its chart inline, no script and no network.
+Each page, and each row's printed line, names any candidate its rows ran
+under, with the sentence.
 Nothing in the table or chart depends on the clock or the order runs
 finish in. Stopped (Ctrl-C) and run again with the same arguments into the
 same folder, the sweep makes only the runs not finished: a finished run,
@@ -175,7 +178,8 @@ def main(argv: list[str]) -> int:
     sweep.write(out / sweep.PAGE, sweep.table_html(name, keys, names, table, node))
     sweep.write(out / sweep.CHART, sweep.chart_html(name, keys, names, table))
     for row in table:
-        say(f"  {', '.join(f'{k} {v}' for k, v in zip(keys, row['values'])) or name}: {row['outcomes']}")
+        said = f" ({scenario.candidate_said(row['candidate'])})" if row["candidate"] else ""
+        say(f"  {sweep.label(name, keys, row)}: {row['outcomes']}{said}")
     say(f"  the table: {out / sweep.TABLE}, {out / sweep.PAGE}")
     say(f"  the chart: {out / sweep.CHART}")
     good = all(not row["refused"] and set(row["codes"]) <= {record.RECONCILED} for row in table)

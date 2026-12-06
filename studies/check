@@ -723,6 +723,9 @@ def check_candidate() -> None:
                (0, json.loads((shipped / "scorecard.json").read_text())["digest"], f"draft, under candidate {BONDS}",
                 marked))
         card = json.loads((at / "scorecard.json").read_text())
+        expect("a candidate's cell that minted nothing holds no minted LPT unallocated, its bonds left out",
+               [(f["minted_wei"], f["kinds.unallocated_wei"]) for c in card["cells"] if c["candidate"]
+                for f in [c["figures"]]], [("0", "0")] * 2)
         page = (at / "page.html").read_text()
         expect("the page's columns of the candidate's figures name it with the sentence",
                [page.count(f"<th>{BONDS}<br>candidate {BONDS}: {BONDS_SAYS}</th>"),
@@ -739,6 +742,36 @@ def check_candidate() -> None:
         code, out = study("note", at, "--kind", "finding", "--by", "Sol", "--model", "anthropic/claude-opus-5-5",
                           "--text-file", words, "--assumes-file", words)
         expect("study note prints the candidate", (code, out.get("candidate")), (0, marked))
+        for c in card["cells"]:
+            c["candidate"] = c["candidate_says"] = None
+        (at / "scorecard.json").write_text(json.dumps(card))
+        code, out = study("run", at, "--by", "Sol", "--model", "openai/gpt")
+        expect("a scorecard whose cells' mark was taken out reruns as differing in it, and is not reproduced",
+               (code, out.get("same"), sorted({(x["cell"], x["figure"], x["rerun"]) for x in out.get("differs") or []}),
+                out.get("standing")),
+               (1, False, sorted((scorecard.cell_name(c), k, json.dumps(v)) for c in card["cells"] if c["variant"]
+                                 for k, v in (("candidate", BONDS), ("candidate_says", BONDS_SAYS))), "draft"))
+
+
+def check_bought_parts() -> None:
+    """A run whose buys credit the nodes' and validators' pots (R-28) has no
+    unallocated minted LPT: the holders' parts hold bought LPT with minted."""
+    with tempfile.TemporaryDirectory() as tmp:
+        at = Path(tmp) / "half-burn"
+        (at / "settings").mkdir(parents=True)
+        text = (HERE.parent / "simulator" / "formats" / "operator-cash-market.toml").read_text()
+        (at / "settings" / "market.toml").write_text(text.replace(
+            "[capabilities]", "[deployment]\nbuyback_burn_ppm = 1000000\nreward_delay_rounds = 1\n\n[capabilities]", 1))
+        (at / "study.toml").write_text(
+            'question = "q"\ndecision = "d"\nby = "Sol"\nmodel = "openai/gpt"\nseeds = [51]\n\n'
+            '[[settings]]\nname = "market"\nscenario = "settings/market.toml"\nsays = "s"\n\n'
+            '[[variants]]\nname = "half-burn"\nsays = "s"\nset = { "deployment.buyback_burn_ppm" = 500000 }\n')
+        code, _ = study("run", at)
+        card = json.loads((at / "scorecard.json").read_text())
+        expect("unallocated minted LPT, burning all bought then half", (code, [
+            (c["figures"]["minted_wei"] != "0", c["figures"]["kinds.unallocated_wei"]) for c in card["cells"]]),
+            (0, [(True, "0"), (True, {"value": None, "why": "missing", "note": "the buys credited LPT to the nodes'"
+                                      " and validators' pots, which the holders' parts hold together with minted LPT"})]))
 
 
 def main() -> int:
@@ -751,7 +784,8 @@ def main() -> int:
                        ("the page before the scorecard", check_page_first),
                        ("notes and standing", check_notes),
                        ("the studies that ship, run again", check_shipped),
-                       ("the study that ships under a candidate", check_candidate)):
+                       ("the study that ships under a candidate", check_candidate),
+                       ("bought LPT in the holders' parts", check_bought_parts)):
         before = len(FAILURES)
         print(name)
         try:

@@ -227,12 +227,13 @@ def figures_of(names: list[str]) -> list[str]:
 
 
 def rows(points: list[tuple[str, ...]], made: list[list[Made]], names: list[str], node: str | None) -> list[dict]:
-    """One row per grid point, in the grid's order: its outcomes and, for each
+    """One row per grid point, in the grid's order: its outcomes, the
+    candidate its runs' records name (None for the rulebook's) and, for each
     figure, its mean, least and largest over the point's seeds."""
     out = []
     for values, runs in zip(points, made):
         row = {"values": values, "seeds": [m.seed for m in runs], "runs": [m.folder.name for m in runs if m.folder],
-               "outcomes": "", "figures": {}}
+               "outcomes": "", "candidate": None, "figures": {}}
         refused = sorted({m.refused for m in runs if m.refused})
         got: dict[str, list[Fraction]] = {f: [] for f in figures_of(names)}
         codes: dict[str, int] = {}
@@ -241,6 +242,7 @@ def rows(points: list[tuple[str, ...]], made: list[list[Made]], names: list[str]
                 continue
             r = measures.read(m.folder)
             codes[r.run["outcome"]["code"]] = codes.get(r.run["outcome"]["code"], 0) + 1
+            row["candidate"] = row["candidate"] or r.run.get("candidate")  # a point's runs differ in the seed alone
             for measure in measures.measured(r, names, node).values():
                 for f, x in measure.items():
                     if f != "by_round" and x is not None:
@@ -254,9 +256,20 @@ def rows(points: list[tuple[str, ...]], made: list[list[Made]], names: list[str]
     return out
 
 
+def label(name: str, keys: list[str], row: dict) -> str:
+    return ", ".join(f"{k} {v}" for k, v in zip(keys, row["values"])) or name
+
+
+def under(name: str, keys: list[str], table: list[dict]) -> list[str]:
+    """For each candidate the rows ran under, the sentence that names it and the rows it holds."""
+    named = dict.fromkeys(row["candidate"] for row in table if row["candidate"])
+    return [f"{scenario.candidate_said(c)}. Its rows: "
+            + "; ".join(label(name, keys, row) for row in table if row["candidate"] == c) + "." for c in named]
+
+
 def header(keys: list[str], names: list[str]) -> list[str]:
-    return [*keys, "seeds", "outcomes", *(f"{f}_{w}" for f in figures_of(names) for w in ("mean", "min", "max")),
-            "runs"]
+    return [*keys, "seeds", "outcomes", "candidate", "candidate_says",
+            *(f"{f}_{w}" for f in figures_of(names) for w in ("mean", "min", "max")), "runs"]
 
 
 def table_csv(keys: list[str], names: list[str], table: list[dict]) -> str:
@@ -264,7 +277,8 @@ def table_csv(keys: list[str], names: list[str], table: list[dict]) -> str:
     w = csv.writer(out, lineterminator="\n")
     w.writerow(header(keys, names))
     for row in table:
-        w.writerow([*row["values"], " ".join(map(str, row["seeds"])), row["outcomes"],
+        w.writerow([*row["values"], " ".join(map(str, row["seeds"])), row["outcomes"], row["candidate"] or "",
+                    scenario.CANDIDATE_SAYS if row["candidate"] else "",
                     *(measures.shown(x) for f in figures_of(names) for x in row["figures"][f]), " ".join(row["runs"])])
     return out.getvalue()
 
@@ -274,10 +288,10 @@ STYLE = ("body{font:14px/1.4 system-ui,sans-serif;margin:24px;color:#1f2328}tabl
          "td.t,th.t{text-align:left}")
 
 
-def page(title: str, said: str, body: str) -> str:
+def page(title: str, said: str, body: str, marked: list[str]) -> str:
     return (f"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{html.escape(title)}</title>"
             f"<style>{STYLE}</style></head>\n<body><h1>{html.escape(title)}</h1><p>{html.escape(said)}</p>\n"
-            f"{body}\n</body></html>\n")
+            + "".join(f"<p>{html.escape(x)}</p>\n" for x in marked) + f"{body}\n</body></html>\n")
 
 
 def table_html(name: str, keys: list[str], names: list[str], table: list[dict], node: str | None) -> str:
@@ -296,7 +310,8 @@ def table_html(name: str, keys: list[str], names: list[str], table: list[dict], 
             f" seeds, with the least and the largest. Every figure is a share of 1, over the file's rounds: "
             + "; ".join(f"{m}, {measures.MEASURES[m].says}" for m in names)
             + (f" ({node})" if node and "reward_share" in names else "") + ".")
-    return page(f"{name}: the sweep", said, f"<table><tr>{head}</tr>\n" + "\n".join(body) + "\n</table>")
+    return page(f"{name}: the sweep", said, f"<table><tr>{head}</tr>\n" + "\n".join(body) + "\n</table>",
+                under(name, keys, table))
 
 
 def chart_html(name: str, keys: list[str], names: list[str], table: list[dict]) -> str:
@@ -314,8 +329,7 @@ def chart_html(name: str, keys: list[str], names: list[str], table: list[dict]) 
                      f'<text x="{at:.1f}" y="{height - 10}" text-anchor="middle">{t / 10:.1f}</text>')
     for i, row in enumerate(table):
         y = top + row_h * i + row_h / 2
-        label = ", ".join(f"{k} {v}" for k, v in zip(keys, row["values"])) or name
-        parts.append(f'<text x="{left - 8}" y="{y + 4:.1f}" text-anchor="end">{html.escape(label)}</text>')
+        parts.append(f'<text x="{left - 8}" y="{y + 4:.1f}" text-anchor="end">{html.escape(label(name, keys, row))}</text>')
         mean, lo, hi = row["figures"][fig]
         if mean is None:
             parts.append(f'<text x="{left + 4}" y="{y + 4:.1f}" fill="#57606a">{html.escape(row["outcomes"])}</text>')
@@ -327,7 +341,7 @@ def chart_html(name: str, keys: list[str], names: list[str], table: list[dict]) 
     measure = next(m for m in names if fig in measures.MEASURES[m].figures)
     said = (f"{fig}: {measures.MEASURES[measure].says}, by grid point of {name}: the dot is the mean over the seeds,"
             " the line runs from the least to the largest.")
-    return page(f"{name}: {fig}", said, "".join(parts))
+    return page(f"{name}: {fig}", said, "".join(parts), under(name, keys, table))
 
 
 def write(path: Path, text: str) -> None:

@@ -277,15 +277,18 @@ def cell_name(c: dict) -> str:
     return f"{c['setting']}/{c['variant'] or folder.BASELINE}/{c['seed']}"
 
 
+MARK = ("candidate", "candidate_says")  # a cell's rule set, compared as a figure though outside the digest
+
+
 def compare(card: dict, again: dict) -> list[dict]:
     """Each figure of each cell the rerun gave otherwise, every value and
-    every null's reason, as the rerun note writes it: {cell, figure,
-    scorecard, rerun}, the values as JSON text. Cells are matched by name, and
-    a cell one side lacks differs in every figure, its absent side `null`
-    (no figure is a bare null)."""
+    every null's reason, and each cell's candidate and its sentence, as the
+    rerun note writes it: {cell, figure, scorecard, rerun}, the values as
+    JSON text. Cells are matched by name, and a cell one side lacks differs
+    in every figure, its absent side `null` (no figure is a bare null)."""
     text = lambda x: json.dumps(x, sort_keys=True, separators=(",", ":"))  # noqa: E731
-    mine = {cell_name(c): c["figures"] for c in card["cells"]}
-    rerun = {cell_name(c): c["figures"] for c in again["cells"]}
+    mine = {cell_name(c): {**c["figures"], **{k: c.get(k) for k in MARK}} for c in card["cells"]}
+    rerun = {cell_name(c): {**c["figures"], **{k: c[k] for k in MARK}} for c in again["cells"]}
     out = []
     for name in dict.fromkeys([*rerun, *mine]):
         a, b = mine.get(name, {}), rerun.get(name, {})

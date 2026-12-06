@@ -314,10 +314,18 @@ def kind_lpt(kind: str) -> Callable[[Run], int | Null]:
 
 
 def unallocated(r: Run) -> int | Null:
+    """Minted LPT no kind holds. The kinds' LPT also holds bought LPT, which
+    was never minted: a candidate's bonds, read apart and left out; and the
+    pots' share of a buy (R-28), which the holders' parts hold together with
+    minted LPT, so a run whose buys credited the pots has no such figure."""
     every = accounts(r)
     if isinstance(every, Null):
         return every
-    return minted(r) - sum(int(x.get("lpt_wei", 0)) for x in every.values())
+    if any(int(x["credited"][k]) for x in (r.run.get("buyback") or {}).get("steps", []) if x["action"] == "buy" and x.get("credited")
+           for k in ("nodes_wei", "validators_wei")):
+        return Null(MISSING, "the buys credited LPT to the nodes' and validators' pots, which the holders' parts hold"
+                    " together with minted LPT")
+    return minted(r) - (sum(int(x.get("lpt_wei", 0)) for x in every.values()) - bonded(r))
 
 
 def owners(field: str) -> Callable[[Run], dict | Null]:

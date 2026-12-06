@@ -5214,7 +5214,7 @@ def check_measures(_: scenario.Scenario) -> None:
         pass
 
 
-SWEEP_COLUMNS = ("rounds,seeds,outcomes,capital_used_mean,capital_used_min,capital_used_max,"
+SWEEP_COLUMNS = ("rounds,seeds,outcomes,candidate,candidate_says,capital_used_mean,capital_used_min,capital_used_max,"
                  "largest_stake_share_max_mean,largest_stake_share_max_min,largest_stake_share_max_max,"
                  "largest_stake_share_end_mean,largest_stake_share_end_min,largest_stake_share_end_max,runs")
 
@@ -5443,14 +5443,37 @@ def check_casts(_: scenario.Scenario) -> None:
         lines = (out / "table.csv").read_text().splitlines() if (out / "table.csv").exists() else []
         expect("simulator/sweep over two files: its exit, columns and rows",
                (swept.returncode, lines[0].split(",")[:4] if lines else None,
-                [line.split(",")[:5] for line in lines[1:]]),
+                [line.split(",")[:7] for line in lines[1:]]),
                (0, ["scenario", "rounds", "seeds", "outcomes"],
-                [[str(files[0]), "1", "1", "RECONCILED 1", "0.500000"],
-                 [str(files[1]), "1", "5", "RECONCILED 1", measures.shown(got[1])]]))
+                [[str(files[0]), "1", "1", "RECONCILED 1", "", "", "0.500000"],
+                 [str(files[1]), "1", "5", "RECONCILED 1", "", "", measures.shown(got[1])]]))
         missing = subprocess.run([str(HERE / "sweep"), *map(str, files), "--out", str(out), "--vary",
                                   "delegators.wallet-01-node-004-active.lpt", "1"], capture_output=True, text=True,
                                  timeout=FAST_DEADLINE)
         expect("a key one of the files lacks", (missing.returncode, f"{files[1]}:" in missing.stdout), (64, True))
+
+
+def check_sweep_candidate(_: scenario.Scenario) -> None:
+    """simulator/sweep over bonded-small.toml and two-apps.toml, two seeds
+    each: the candidate's row, and it alone, names the candidate with what
+    its figures rest on, in table.csv, on both pages and in its printed line."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out"
+        swept = subprocess.run([str(HERE / "sweep"), str(BONDED_SMALL), str(HERE / "two-apps.toml"), "--out", str(out),
+                                "--seeds", "2", "--measure", "capital_used"], capture_output=True, text=True,
+                               timeout=FAST_DEADLINE)
+        lines = (out / "table.csv").read_text().splitlines() if (out / "table.csv").exists() else []
+        expect("the sweep's exit, and each row's candidate and sentence in table.csv",
+               (swept.returncode, [line.split(",")[:5] for line in lines]),
+               (0, [["scenario", "seeds", "outcomes", "candidate", "candidate_says"],
+                    [str(BONDED_SMALL), "7 8", "RECONCILED 2", "buy-and-bond", scenario.CANDIDATE_SAYS],
+                    [str(HERE / "two-apps.toml"), "7 8", "RECONCILED 2", "", ""]]))
+        line = f"<p>{html.escape(BONDED_SAYS)}. Its rows: scenario {html.escape(str(BONDED_SMALL))}.</p>"
+        expect("each page names the candidate, its sentence and its rows, once",
+               [(out / f).read_text().count(line) if (out / f).exists() else None for f in ("table.html", "chart.html")],
+               [1, 1])
+        expect("each row's printed line, the candidate's alone naming it",
+               [x.endswith(f"({BONDED_SAYS})") for x in swept.stdout.splitlines() if ": RECONCILED 2" in x], [True, False])
 
 
 def cast_shares(s: scenario.Scenario) -> list[dict[str, Fraction]]:
@@ -5685,6 +5708,7 @@ def steps(s: scenario.Scenario) -> int:
                        ("each owner's account, at its scores, terms, entry and announced cut", check_owner_accounts),
                        ("the measures of a run, against live-start worked by hand", check_measures),
                        ("simulator/sweep: its table, and a sweep run again", check_sweep),
+                       ("simulator/sweep under a candidate", check_sweep_candidate),
                        ("the casts: written the same each time, and swept as one axis", check_casts),
                        ("the casts' conditions on demand and holders' choices", check_cast_conditions)):
         before = len(FAILURES)
