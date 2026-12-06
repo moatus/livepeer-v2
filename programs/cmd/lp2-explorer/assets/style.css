@@ -254,6 +254,7 @@ dl.facts dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   font-size: 11px;
   font-weight: 500;
   vertical-align: middle;
+  white-space: nowrap;
   color: var(--muted-foreground);
 }
 .badge.ok { color: var(--green-bright); background: var(--green-subtle); border-color: transparent; }
@@ -481,10 +482,13 @@ button:hover { background: var(--green-bright); }
 /* What studies/study prints, each key with its value. */
 table.kv { width: auto; }
 table.kv th, table.kv td { padding: 2px 10px 2px 0; border-top: 0; white-space: normal; vertical-align: top; }
-table.kv td { overflow-wrap: anywhere; }
+table.kv td { overflow-wrap: anywhere; white-space: pre-line; } /* a value's line breaks, as printed: a note's paragraphs */
 tr.top td { vertical-align: top; }
 tr.top details summary { cursor: pointer; color: var(--muted-foreground); }
 table.kv.rows th, table.kv.rows td { padding-right: 16px; }
+/* A list's entries break between words, never inside one, and its first column, an entry's name, not at all. */
+table.kv.rows td { overflow-wrap: break-word; }
+table.kv.rows td:first-child { white-space: nowrap; }
 .card.note { margin-bottom: 12px; }
 
 /* Runs: what is done with the two runs picked to compare. */
