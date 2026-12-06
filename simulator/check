@@ -4357,6 +4357,14 @@ def check_candidate(_: scenario.Scenario) -> None:
             (BONDED_RECORD / "scenario.toml").read_text()),
            ({k: v for k, v in run.items() if k not in NOT_COMPARED}, acts, rounds, BONDED_SMALL.read_text()))
     expect("the kept record reconciles again", record.reconcile(*kept)["code"], record.RECONCILED)
+    # One wei moved from the treasury's part to a node's bond keeps the reader's sum; only the replay can see it.
+    moved = copy.deepcopy(kept[1])
+    first = next(x for x in moved["buyback"]["steps"] if "credited" in x)["credited"]
+    first[record.BONDED]["atlas"] = str(int(first[record.BONDED]["atlas"]) + 1)
+    first["treasury_wei"] = str(int(first["treasury_wei"]) - 1)
+    record.check_run(moved)
+    expect("a kept record with one wei moved from the treasury to a node's bond", record.reconcile(
+        kept[0], moved, *kept[2:])["code"], record.CALCULATOR_DIFFERS)
     expect("a record whose file names no candidate, while run.json names one", record.reconcile(
         dataclasses.replace(kept[0], candidate=None), *kept[1:])["code"], record.INCOMPLETE)
     compared = subprocess.run([str(HERE / "compare"), str(BONDED_RECORD), str(folder)], capture_output=True, text=True,
