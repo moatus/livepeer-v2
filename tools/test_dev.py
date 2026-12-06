@@ -107,13 +107,17 @@ class Verify(Fixture):
 
     def test_a_calculator_import_outside_the_simulators_door_fails(self):
         self.add("simulator/check", PASS, executable=True)
-        self.add("simulator/fast.py", '"""Uses reference.Ledger."""\nimport json\n    from reference import Ledger\nimport reference\n')
+        self.add("simulator/fast.py", '"""Uses reference.Ledger."""\nimport json  # reference\n'
+                 '    from reference import Ledger\nimport json, reference\nif True: import reference\n'
+                 'from \\\n    reference import Ledger\n')
         code, out = self.dev("verify")
         self.assertEqual(code, 1, out)
         self.assertIn("failed   door rule one-calculator-door", out)
-        self.assertIn("simulator/fast.py:3", out)
-        self.assertIn("simulator/fast.py:4", out)
-        self.assertNotIn("simulator/fast.py:1 ", out)
+        for line in (3, 4, 5, 7):
+            self.assertIn(f"simulator/fast.py:{line}", out)
+        for line in (1, 2, 6):
+            self.assertNotIn(f"simulator/fast.py:{line} ", out)
+            self.assertNotIn(f"simulator/fast.py:{line}\n", out)
 
     def test_a_calculator_import_in_the_simulators_door_passes(self):
         self.add("simulator/check", PASS, executable=True)
