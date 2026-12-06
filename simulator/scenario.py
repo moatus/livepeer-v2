@@ -265,6 +265,8 @@ class Scenario:
     faults: tuple[Fault, ...] = ()  # in the file's order
     # The stated price a leave_when_short operator sells its LPT at, micro-USDC per whole LPT; None when not set.
     lpt_price_micro_usdc: int | None = None
+    # The rule set the run's figures are read under (figures.py): None, the rulebook's. No file sets it yet.
+    candidate: str | None = None
 
     @property
     def gateway_apps(self) -> tuple[App, ...]:

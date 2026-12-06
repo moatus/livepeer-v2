@@ -269,7 +269,8 @@ def fault_lines(run1: dict, run2: dict) -> list[str]:
 
 def share(s: scenario.Scenario, g: int, r: int) -> int:
     """The network's share of one ticket of gross g settled in the file's round r (R-03)."""
-    return g - rule_figures.round_figures(1, {"n": g}, {"n": 0}, s.in_force(r), {"n": {g: 1}})["nodes"]["n"]["kept"]
+    return g - rule_figures.round_figures(1, {"n": g}, {"n": 0}, s.in_force(r), {"n": {g: 1}},
+                                          rules=s.candidate)["nodes"]["n"]["kept"]
 
 
 def booked(s: scenario.Scenario, acts: list[dict]) -> dict[int, dict[int, int]]:

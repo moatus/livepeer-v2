@@ -470,7 +470,7 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
     the end of the round before (`held`, by node; its entry's before its
     first line) plus received, less cost, plus sales."""
     calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei, s.in_force(round_),
-                                 read.tickets_micro_usdc)
+                                 read.tickets_micro_usdc, rules=s.candidate)
     jobs_by_app: dict[str, list[dict]] = {}  # the round's jobs by app, its served jobs by node, its acts by who
     served_by_node: dict[str, list[dict]] = {}
     by_who: dict[str, list[dict]] = {}
@@ -948,14 +948,14 @@ def balance(acts: list[dict], rounds: list[dict]) -> dict[tuple[str, str], int]:
 # --- reconciliation ---------------------------------------------------------------
 
 def minted(line: dict, acts: list[dict], by_chain_round: dict[int, dict],
-           in_force=None) -> tuple[str, str] | None:
+           in_force=None, *, rules: str | None) -> tuple[str, str] | None:
     """A round's claims against the calculator: each claim that succeeded
     minted the calculator's pay for its earning round's fees and stake at the
     score it was paid at (its earning round's eligible_wei at 10^6, a claim
     with no score being one of a record from before scores), and each node's
     minted_wei, read from the chain, is what its claims of the round minted.
     `in_force(file round)` gives the values in force in a file round (the
-    rulebook's when not given). The first difference, as (code,
+    rulebook's when not given), under the rule set `rules`. The first difference, as (code,
     detail), or None."""
     want: dict[str, int] = {}
     for a in acts:
@@ -970,7 +970,7 @@ def minted(line: dict, acts: list[dict], by_chain_round: dict[int, dict],
             nodes = earned["orchestrators"]
             eligible = str(figures.paid_at(earned["chain_round"], {n: o["fees"] for n, o in nodes.items()},
                                            {n: int(o["stake_wei"]) for n, o in nodes.items()}, a["node"], score,
-                                           in_force(earned["round"]) if in_force else None))
+                                           in_force(earned["round"]) if in_force else None, rules=rules))
         if a["minted_wei"] != eligible:
             return CALCULATOR_DIFFERS, (f"{a['node']}'s claim of chain round {a['earned_round']} at score {score:,}"
                                         f" minted {a['minted_wei']}, the calculator's {eligible}")
@@ -1021,7 +1021,7 @@ def scored(s: scenario.Scenario, acts: list[dict], rounds: list[dict], run: dict
     if not rounds or "members" not in rounds[0]:
         return {}
     stakes, steps, labels = validator_steps(acts, rounds)
-    got = figures.scores(stakes, steps, s.deployment)
+    got = figures.scores(stakes, steps, s.deployment, rules=s.candidate)
     refused = {labels[x["step"]]: x["code"] for x in got["refused"]}
     seen = {labels[x["step"]][1:]: x for x in got["observed"]}
     out: dict[int, str] = {}
@@ -1045,7 +1045,7 @@ def scored(s: scenario.Scenario, acts: list[dict], rounds: list[dict], run: dict
                 differs(r, f"{n}'s score at the end of chain round {line['chain_round']} is {o['score']:,},"
                            f" the calculator's {seen[(r, n)]['score']:,}")
         pay = figures.validator_pay(line["chain_round"], {m: int(line["orchestrators"][m]["stake_wei"]) for m in members},
-                                    s.in_force(r))
+                                    s.in_force(r), rules=s.candidate)
         want = {"validators_wei": str(pay["validators_wei"]), "treasury_wei": str(pay["treasury_wei"]),
                 "paid_wei": {m: str(v) for m, v in pay["paid_wei"].items()}}
         if line["validator_pay"] != want:
@@ -1316,10 +1316,9 @@ def apply_step(replay, step: dict) -> list[dict | None]:
 
 def ledger(s: scenario.Scenario, steps: list[dict], members: dict | None = None) -> dict:
     """The calculator's ledger for these steps (ledger_steps'): its result."""
-    _, parameters, _ = figures.changed_calculator(tuple(sorted(s.deployment.items())))
-    from reference import Ledger  # on the path once the calculator is loaded
     steps = [dict(x, step=str(i)) for i, x in enumerate(steps, 1)]
-    replay = Ledger({"steps": steps, **ledger_inputs(steps), **({"members": members} if members else {})}, parameters)
+    replay = figures.ledger({"steps": steps, **ledger_inputs(steps), **({"members": members} if members else {})},
+                            s.deployment, rules=s.candidate)
     for x in steps:
         apply_step(replay, x)
     return replay.result()
@@ -1345,13 +1344,11 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     steps, why = ledger_steps(s, acts, rounds, buys)
     if why:
         return steps, why, None
-    _, parameters, _ = figures.changed_calculator(tuple(sorted(s.deployment.items())))
-    from reference import Ledger  # on the path once the calculator is loaded
     by_chain = {line["chain_round"]: line for line in rounds}
     by_round = by_round_of(acts)
     withdrawals = iter([a for line in rounds for a in by_round.get(line["round"], [])
                         if a["act"] == "withdraw-parts" and a["outcome"] == "succeeded"])
-    replay = Ledger(ledger_inputs(steps), parameters)
+    replay = figures.ledger(ledger_inputs(steps), s.deployment, rules=s.candidate)
     refused, differs = [], None
     cash = {o.name for o in s.orchestrators if o.cash_micro_usdc is not None}
     paid = dict.fromkeys(cash, 0)  # each payout's USDC to the round before
@@ -1442,7 +1439,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
         fees = {n: o["fees"] for n, o in line["orchestrators"].items()}
         stake = {n: int(o["stake_wei"]) for n, o in line["orchestrators"].items()}
         calc = figures.round_figures(line["chain_round"], fees, stake, s.in_force(r),
-                                     {n: tickets_of(o) for n, o in line["orchestrators"].items()})
+                                     {n: tickets_of(o) for n, o in line["orchestrators"].items()}, rules=s.candidate)
         for n, o in line["orchestrators"].items():
             for figure in ("kept", "eligible_wei"):
                 if o[figure] != calc["nodes"][n][figure]:
@@ -1450,7 +1447,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                                                           f" {calc['nodes'][n][figure]}")
         if line["capped_wei"] != calc["capped_wei"]:
             return outcome(CALCULATOR_DIFFERS, r, f"capped_wei is {line['capped_wei']}, the calculator's {calc['capped_wei']}")
-        found = minted(line, by_round.get(r, []), by_chain, s.in_force)
+        found = minted(line, by_round.get(r, []), by_chain, s.in_force, rules=s.candidate)
         if found:
             return outcome(found[0], r, found[1])
         if r in scored_differ:
@@ -1615,7 +1612,7 @@ def buyback_differs(s: scenario.Scenario, run: dict, rounds: list[dict], acts: l
 def split_differs(s: scenario.Scenario, b: dict) -> str | None:
     """run.json's split against the one in force for the run, the file's
     [deployment] over the rulebook's: what differs, or None."""
-    want = figures.buyback_split(s.deployment)
+    want = figures.buyback_split(s.deployment, rules=s.candidate)
     if b["split_millionths"] != want:
         return f"run.json's buyback split is {b['split_millionths']}, the run's {want}"
     return None
@@ -1628,7 +1625,7 @@ def credit_differs(s: scenario.Scenario, b: dict) -> str | None:
     changed = tuple(sorted(s.deployment.items()))
     for x in b["steps"]:
         if x["action"] == "buy" and x["refused"] is None and x["bought"]:
-            calc = figures.credited(int(x["bought"]["lpt_out_wei"]), changed)
+            calc = figures.credited(int(x["bought"]["lpt_out_wei"]), changed, rules=s.candidate)
             if x.get("credited") != calc:
                 return (f"the buy in chain round {x['chain_round']} credited {x.get('credited')} of what it did not burn,"
                         f" the calculator's {calc}")
@@ -1736,7 +1733,8 @@ def case_figures(s: scenario.Scenario, case: list[dict]) -> dict:
     """The calculator's buyback case for these steps, with the authority
     named when the steps announce, and the pool after each."""
     announces = any(x["action"] == "announce" for x in case)
-    return figures.buyback(case, s.deployment, authority="G" if announces else None, observe_pool=True)
+    return figures.buyback(case, s.deployment, authority="G" if announces else None, observe_pool=True,
+                           rules=s.candidate)
 
 
 def refusal(x: dict | None) -> dict | None:

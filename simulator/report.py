@@ -169,7 +169,8 @@ def accounts(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: l
         changed = s.in_force(r)
         key = (face, tuple(sorted(changed.items())))
         if key not in network_of:
-            network_of[key] = face - figures.round_figures(1, {"n": face}, {"n": 0}, changed, {"n": {face: 1}})["nodes"]["n"]["kept"]
+            network_of[key] = face - figures.round_figures(1, {"n": face}, {"n": 0}, changed, {"n": {face: 1}},
+                                                           rules=s.candidate)["nodes"]["n"]["kept"]
         return network_of[key]
     out = {}
     for a in s.apps:
@@ -243,7 +244,8 @@ def figures_of(folder: Path) -> dict:
         fees = {n: o[n]["fees"] for n in nodes}
         stake = {n: int(o[n]["stake_wei"]) for n in nodes}
         tickets = {n: record.tickets_of(o[n]) for n in nodes} if all("tickets_micro_usdc" in o[n] for n in nodes) else None
-        calc = figures.round_figures(line["chain_round"], fees, stake, s.in_force(line["round"]) if s else {}, tickets)
+        calc = figures.round_figures(line["chain_round"], fees, stake, s.in_force(line["round"]) if s else {}, tickets,
+                                     rules=s.candidate if s else None)
         total_fees, total_stake = sum(fees.values()), sum(stake.values())
         row = {"round": line["round"], "chain_round": line["chain_round"], "drain": line["round"] > (out["rounds"] or 0),
                "fees": total_fees, "capped_wei": calc["capped_wei"], "differs": [], "nodes": {}}
@@ -269,7 +271,8 @@ def figures_of(folder: Path) -> dict:
         row["eligible_wei"] = str(sum(int(x["eligible_wei"]) for x in row["nodes"].values()))
         out["per_round"].append(row)
     per = out["per_round"]
-    out["mint_differs"] = check_mints(per, rounds, acts, s.in_force if s is not None else None)
+    out["mint_differs"] = check_mints(per, rounds, acts, s.in_force if s is not None else None,
+                                      rules=s.candidate if s is not None else None)
     for row in per:
         row["minted_wei"] = str(sum(int(x["minted_wei"]) for x in row["nodes"].values() if x["mint_checked"]))
     total = {k: sum(r[k] for r in per) for k in ("fees", "kept", "network")}
@@ -379,7 +382,7 @@ def validators(s: scenario.Scenario, acts: list[dict], rounds: list[dict], per: 
     took; each claim's pay at the score it read and at 10^6 (R-08, R-11);
     each member's pay and the treasury's (R-10, R-14)."""
     stakes, steps, labels = record.validator_steps(acts, rounds)
-    got = figures.scores(stakes, steps, s.deployment)
+    got = figures.scores(stakes, steps, s.deployment, rules=s.candidate)
     refused = {labels[x["step"]] for x in got["refused"]}
     seen = {labels[x["step"]][1:]: x for x in got["observed"]}
     nodes = list(rounds[0]["orchestrators"])
@@ -393,7 +396,7 @@ def validators(s: scenario.Scenario, acts: list[dict], rounds: list[dict], per: 
                 standing[a["who"]][a["target"]] = a["score"]
         members = sorted(seen[(r, nodes[0])]["members"], key=str.encode)
         pay = figures.validator_pay(line["chain_round"], {m: int(line["orchestrators"][m]["stake_wei"]) for m in members},
-                                    s.in_force(r))
+                                    s.in_force(r), rules=s.candidate)
         by_round.append({"round": r, "drain": r > s.rounds, "members": members,
                          "scores": {n: seen[(r, n)]["score"] for n in nodes},
                          "votes": {v: dict(standing[v]) for v in kinds},
@@ -408,7 +411,8 @@ def validators(s: scenario.Scenario, acts: list[dict], rounds: list[dict], per: 
             stake = {n: int(x["stake_wei"]) for n, x in node.items()}
             score = a.get("score", figures.SCORE)
             paid[a["node"]]["at_score_wei"] += figures.paid_at(a["earned_round"], fees, stake, a["node"], score,
-                                                                s.in_force(rows[a["earned_round"]]["round"]))
+                                                                s.in_force(rows[a["earned_round"]]["round"]),
+                                                                rules=s.candidate)
             paid[a["node"]]["at_full_wei"] += int(node[a["node"]]["eligible_wei"])
             paid[a["node"]]["claims"] += 1
     served = {n: {"sent": 0, "failed": 0} for n in nodes}
@@ -440,7 +444,7 @@ def validators(s: scenario.Scenario, acts: list[dict], rounds: list[dict], per: 
             "treasury_wei": str(sum(int(x["treasury_wei"]) for x in by_round))}
 
 
-def check_mints(per: list[dict], rounds: list[dict], acts: list[dict], in_force=None) -> list[str]:
+def check_mints(per: list[dict], rounds: list[dict], acts: list[dict], in_force=None, *, rules: str | None) -> list[str]:
     """Each claim's mint against the calculator's pay for its earning round at
     the score it read (its eligible reward at 10^6, and for a claim with no
     score, of a record from before scores), and each round's minted on the chain
@@ -462,7 +466,7 @@ def check_mints(per: list[dict], rounds: list[dict], acts: list[dict], in_force=
         if score != figures.SCORE:
             want = str(figures.paid_at(a["earned_round"], {n: x["fees"] for n, x in row["nodes"].items()},
                                        {n: int(x["stake_wei"]) for n, x in row["nodes"].items()}, a["node"], score,
-                                       in_force(row["round"]) if in_force else None))
+                                       in_force(row["round"]) if in_force else None, rules=rules))
         if a["minted_wei"] != want:
             node["mint_checked"] = False
             said = (f"{a['node']}'s claim of chain round {a['earned_round']} minted {a['minted_wei']} wei, the calculator's"
@@ -603,7 +607,8 @@ def changes(s, run: dict, rounds: list[dict]) -> list[dict]:
                  "network_after": None}
             if name == "node_cut_millionths" and ticket:
                 for key, r in (("network_before", a.round), ("network_after", a.counts_from_round)):
-                    calc = figures.round_figures(1, {"n": ticket}, {"n": 0}, s.in_force(r), {"n": {ticket: 1}})
+                    calc = figures.round_figures(1, {"n": ticket}, {"n": 0}, s.in_force(r), {"n": {ticket: 1}},
+                                                 rules=s.candidate)
                     x[key] = ticket - calc["nodes"]["n"]["kept"]
                 x["ticket_micro_usdc"] = ticket
                 x["ticket_faces"] = len(counts)
@@ -1840,7 +1845,8 @@ def verify(folder: Path, text: str) -> list[str]:
         tickets = {n: record.tickets_of(o[n]) for n in o} if all("tickets_micro_usdc" in x for x in o.values()) else None
         calc = figures.round_figures(line["chain_round"], {n: x["fees"] for n, x in o.items()},
                                      {n: int(x["stake_wei"]) for n, x in o.items()},
-                                     s.in_force(line["round"]) if s is not None else {}, tickets)
+                                     s.in_force(line["round"]) if s is not None else {}, tickets,
+                                     rules=s.candidate if s is not None else None)
         if row["capped_wei"] != calc["capped_wei"]:
             found.append(f"round {row['round']}: the report's capped_wei {row['capped_wei']}, the calculator's"
                          f" {calc['capped_wei']}")

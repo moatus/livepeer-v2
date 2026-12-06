@@ -1,6 +1,6 @@
 """The fast world: a scenario with no chain, as a loop over the calculator.
 
-It computes no rule. The run is one calculator ledger (reference.Ledger),
+It computes no rule. The run is one calculator ledger (figures.ledger),
 stepped as the run goes, and every act becomes its steps: a job is k
 `redeem` steps of its node's face, created and redeemed in the round it was
 sent; a transfer, a claim, a withdrawal of parts, an unbond and a
@@ -136,15 +136,14 @@ class FastWorld:
         self.nodes = {o.name: o for o in s.orchestrators}
         # Each node's offers in force once it has entered, by capability: (price, capacity).
         self.offers: dict[str, dict[str, tuple[int, int]]] = {}
-        defaults = figures.calculator()[2]
+        defaults = figures.calculator(rules=s.candidate)[2]
         # Each node's reward cut and fee share as the calculator last took them.
         self.terms = {o.name: [int(defaults["default_reward_cut_millionths"]), int(defaults["default_fee_share_millionths"])]
                       for o in s.orchestrators}
-        calculate, parameters, _ = figures.calculator()
-        from reference import Ledger
+        calculate, parameters, _ = figures.calculator(rules=s.candidate)
         # A buy is a ledger step (credit), which reads a supply: it is not compared, so it starts from none.
-        self.ledger = Ledger({**({"authority": AUTHORITY} if s.deployment or s.announcements else {}),
-                              **({"lpt_supply_wei": "0"} if s.buyback else {})}, parameters)
+        self.ledger = figures.ledger({**({"authority": AUTHORITY} if s.deployment or s.announcements else {}),
+                                      **({"lpt_supply_wei": "0"} if s.buyback else {})}, rules=s.candidate)
         self.steps = 0
         self.addressed: list[dict] = []   # address lines not yet given to the record
         self.counts_from = self.announce(calculate, parameters)
@@ -190,7 +189,8 @@ class FastWorld:
         if s.on_schedule:
             self.bb = {"pool_usdc_micro_usdc": s.buyback.pool_usdc_micro_usdc,
                        "pool_lpt_wei": str(s.buyback.pool_lpt * scenario.LPT_WEI),
-                       "split_millionths": figures.buyback_split(s.deployment), "held_before_micro_usdc": 0,
+                       "split_millionths": figures.buyback_split(s.deployment, rules=s.candidate),
+                       "held_before_micro_usdc": 0,
                        "steps": [self.where_step(a, None, setup, t) for a, t in (("seed", 0), ("poke", 1))],
                        "held_after_micro_usdc": 0}
             got = self.case()
@@ -351,7 +351,7 @@ class FastWorld:
             names = [o.name for o in self.s.orchestrators]
             asked = [{"step": f"o{i}", "round": str(self.chain_round), "action": "observe", "target": n}
                      for i, n in enumerate(names)]
-            out = figures.scores(self.vstakes, self.vsteps + asked, self.s.deployment)
+            out = figures.scores(self.vstakes, self.vsteps + asked, self.s.deployment, rules=self.s.candidate)
             seen = out["observed"][-len(asked):]
             self.scored = (state, sorted(seen[0]["members"], key=str.encode), {n: x["score"] for n, x in zip(names, seen)},
                          {x["step"]: x["code"] for x in out["refused"]})
@@ -650,7 +650,7 @@ class FastWorld:
         calculator refuses it."""
         self.begin()
         c = self.chain_round
-        t = 1 + (c - self.first + 1) * int(figures.calculator()[2]["buyback_twap_seconds"])
+        t = 1 + (c - self.first + 1) * int(figures.calculator(rules=self.s.candidate)[2]["buyback_twap_seconds"])
         current = {"chain_round": c, "orchestrators": {n: {"tickets_micro_usdc": {str(g): k for g, k in x.items()}}
                                                        for n, x in self.tickets.items()}}
         lines = []
@@ -714,7 +714,8 @@ class FastWorld:
         got = buy["bought"]
         if buy["refused"] is not None or not got:
             return
-        credited = figures.credited(int(got["lpt_out_wei"]), tuple(sorted(self.s.deployment.items())))
+        credited = figures.credited(int(got["lpt_out_wei"]), tuple(sorted(self.s.deployment.items())),
+                                    rules=self.s.candidate)
         if credited is None:
             return
         buy["credited"] = credited
@@ -783,11 +784,12 @@ class FastWorld:
             return None
         if self.bb is not None:
             return self.bb
-        twap = int(figures.calculator()[2]["buyback_twap_seconds"])
+        twap = int(figures.calculator(rules=self.s.candidate)[2]["buyback_twap_seconds"])
         steps = [{"action": a, "chain_round": self.chain_round, "time": t, "refused": None, "bought": None}
                  for a, t in (("seed", 0), ("poke", 1), ("buy", 1 + twap))]
         out = {"pool_usdc_micro_usdc": b.pool_usdc_micro_usdc, "pool_lpt_wei": str(b.pool_lpt * scenario.LPT_WEI),
-               "split_millionths": figures.buyback_split(self.s.deployment), "held_before_micro_usdc": 0, "steps": [],
+               "split_millionths": figures.buyback_split(self.s.deployment, rules=self.s.candidate),
+               "held_before_micro_usdc": 0, "steps": [],
                "held_after_micro_usdc": 0}
         case = lambda: record.case_figures(self.s, record.buyback_steps(rounds, out, self.announced, self.first))  # noqa: E731
         out["held_before_micro_usdc"] = case()["held_micro_usdc"]
@@ -842,7 +844,8 @@ class FastWorld:
         self.market_read = None
         if self.validating:
             members, scores = self.observe([o.name for o in self.s.orchestrators])
-            pay = figures.validator_pay(r, {m: self.stake[m] for m in members}, self.s.in_force(r - self.first + 1))
+            pay = figures.validator_pay(r, {m: self.stake[m] for m in members}, self.s.in_force(r - self.first + 1),
+                                        rules=self.s.candidate)
             read = dataclasses.replace(read, scores=scores, members=members, validator_pay=pay)
         self.tally.end_round()
         for o in self.s.orchestrators:
