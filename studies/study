@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """Run a study and say where it stands (formats/README.md).
 
-    studies/study run <folder>
+    studies/study run <folder> [--by <name> --model <provider/model>]
+    studies/study note <folder> --kind <kind> --by <name> --model <provider/model> [--verdict <verdict>] [--assumes-file <file>] --text-file <file>
     studies/study check <folder>
 
 `run`, with no current scorecard, runs every cell the fast way into
 <folder>/runs/ (emptied first, so every figure is this checkout's) and
-writes scorecard.json and page.html. With a current one, a scorecard of the
-folder's inputs whose digest is its figures', it runs every cell again in a
-scratch folder, compares every value and every null's reason, and says
-`same` or what differs; it never replaces a current scorecard (delete it to
-make a new one) and writes nothing. `check` reads the folder and its
-scorecard and gives its standing, `not run` or `draft`, with the facts; given a
-folder of studies, one entry each.
+writes scorecard.json and page.html; it writes no note, as there is no
+rerun yet. With a current one, a scorecard of the folder's inputs whose
+digest is its figures', it runs every cell again in a scratch folder,
+compares every value and every null's reason, and says `same` or what
+differs; it never replaces a current scorecard (delete it to make a new
+one). With --by and --model it then writes the rerun note, the only way
+one is written. `note` writes one note about the current scorecard's
+digest: a finding gives --assumes-file, a review --verdict and names the
+newest finding; a rerun is not written here. `check` reads the folder,
+its scorecard and its notes and gives its standing with the facts and the
+notes; given a folder of studies, one entry each.
 
 One JSON object on standard output; lines for a person on standard error.
 Exit 0 done, 1 refused or differs, 2 could not run, 64 usage.
@@ -29,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import folder  # noqa: E402
+import notes  # noqa: E402
 import scorecard  # noqa: E402
 import sweep  # noqa: E402
 
@@ -40,7 +46,7 @@ def say(text: str) -> None:
 def usage(why: str | None = None) -> int:
     if why:
         say(f"usage: {why}")
-    say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:4]))
+    say("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:5]))
     return 64
 
 
@@ -49,10 +55,12 @@ def printed(out: dict, code: int) -> int:
     return code
 
 
-def run(path: Path) -> int:
+def run(path: Path, by: str | None, model: str | None) -> int:
     out = {"study": path.name, "digest": None, "cells": None, "same": None, "differs": None, "standing": None,
-           "refused": None}
+           "note": None, "refused": None}
     try:
+        if by is not None:  # the rerun note's names, refused before anything runs
+            folder.who({"by": by, "model": model}, "--by and --model", folder.NOTE_UNREADABLE)
         study = folder.read(path)
         out["cells"] = len(study.cells)
         scorecard.before_running(study)
@@ -63,8 +71,14 @@ def run(path: Path) -> int:
                 again = scorecard.build(study, scorecard.run_cells(study, Path(scratch), say), card["core"])
             out["differs"] = scorecard.compare(card, again)
             out["same"] = not out["differs"]
-            out["digest"], out["standing"] = card["digest"], scorecard.DRAFT
+            out["digest"] = card["digest"]
             say("same" if out["same"] else f"differs: {len(out['differs'])} figure(s)")
+            if by is not None:
+                written = notes.write(study, "rerun", by, model, card["digest"],
+                                      {"same": out["same"], "commit": scorecard.core(), "differed": out["differs"]})
+                out["note"] = f"{folder.NOTES}/{written.file}"
+                say(f"wrote {out['note']}")
+            out["standing"] = standing_of(path)
             return printed(out, 0 if out["same"] else 1)
         commit = scorecard.core()
         shutil.rmtree(path / sweep.RUNS, ignore_errors=True)  # a run folder holds no commit: every cell is made anew
@@ -72,8 +86,11 @@ def run(path: Path) -> int:
         card = scorecard.build(study, scorecard.run_cells(study, path, say), commit)
         sweep.write(path / scorecard.PAGE, scorecard.page(study, card))
         sweep.write(path / scorecard.SCORECARD, json.dumps(card, indent=1, ensure_ascii=False) + "\n")  # the last word
-        out["digest"], out["standing"] = card["digest"], scorecard.DRAFT
+        out["digest"] = card["digest"]
         say(f"wrote {scorecard.SCORECARD} and {scorecard.PAGE}: {card['digest']}")
+        if by is not None:
+            say("no rerun note: this run made the scorecard; run again with --by and --model to write one")
+        out["standing"] = standing_of(path)
         return printed(out, 0)
     except folder.Refused as error:
         out["refused"] = str(error)
@@ -85,20 +102,55 @@ def run(path: Path) -> int:
         return printed(out, 2)
 
 
+def standing_of(path: Path) -> str:
+    """The folder's standing as read now, after what this command wrote."""
+    study = folder.read(path)
+    return notes.standing(study, scorecard.current(study))[0]
+
+
 def check_one(path: Path) -> dict:
-    out = {"standing": None, "facts": None, "candidate": None, "refused": None}
+    out = {"standing": None, "facts": None, "candidate": None, "notes": None, "refused": None}
     try:
         study = folder.read(path)
         card = scorecard.current(study)
     except folder.Refused as error:
         out["refused"] = str(error)
         return out
-    if card is None:
-        out["standing"] = scorecard.NOT_RUN
-        return out
-    out["standing"], out["facts"], out["candidate"] = scorecard.DRAFT, scorecard.facts(study, card), \
-        scorecard.candidates(card)
+    out["standing"], out["facts"] = notes.standing(study, card)
+    out["candidate"] = None if card is None else scorecard.candidates(card)
+    out["notes"] = notes.listed(study, card)
     return out
+
+
+WRITTEN = ("finding", "context", "challenge", "review", "acceptance")  # a rerun is written by run alone
+
+
+def note(path: Path, kind: str, by: str, model: str, verdict: str | None, assumes: str | None, text: str) -> int:
+    out = {"note": None, "standing": None, "refused": None}
+    try:
+        study = folder.read(path)
+        card = scorecard.current(study)
+        if card is None:
+            out["standing"] = scorecard.NOT_RUN
+            out["refused"] = (f"{scorecard.NOT_RUN}: {path} has no scorecard of its inputs, and a note speaks of one:"
+                              " run the study first")
+            say(out["refused"])
+            return printed(out, 1)
+        fields = {"text": text} | ({"assumes": assumes} if kind == "finding" else {}) | (
+            {"verdict": verdict} if kind == "review" else {})
+        written = notes.write(study, kind, by, model, card["digest"], fields)
+        out["note"] = f"{folder.NOTES}/{written.file}"
+        say(f"wrote {out['note']}, about {card['digest']}")
+        out["standing"] = standing_of(path)
+        return printed(out, 0)
+    except folder.Refused as error:
+        out["refused"] = str(error)
+        say(str(error))
+        return printed(out, 1)
+    except OSError as error:
+        out["refused"] = f"could not run: {error}"
+        say(out["refused"])
+        return printed(out, 2)
 
 
 def check(path: Path) -> int:
@@ -115,13 +167,60 @@ def check(path: Path) -> int:
     return printed({"studies": out}, 1 if any(x["refused"] for x in out) else 0)
 
 
+OPTIONS = {"run": ("--by", "--model"), "check": (),
+           "note": ("--kind", "--by", "--model", "--verdict", "--assumes-file", "--text-file")}
+
+
+def options(command: str, args: list[str]) -> dict | str:
+    """Each --option and its value, or why the line is not one."""
+    got = {}
+    while args:
+        key, *rest = args
+        if key not in OPTIONS[command]:
+            return f"{command} takes no {key}"
+        if not rest:
+            return f"{key} needs a value"
+        if key in got:
+            return f"{key} is given twice"
+        got[key], args = rest[0], rest[1:]
+    return got
+
+
+def read_file(path: str) -> str:
+    """A text file's words, without the white space that ends it."""
+    return Path(path).read_text(encoding="utf-8").rstrip()
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[0] not in ("run", "check"):
-        return usage("one command, run or check, and one folder" + (
-            "; --by and --model, and the rerun note, are not written yet" if any(a.startswith("--") for a in argv)
-            else ""))
-    path = Path(argv[1])
-    return run(path) if argv[0] == "run" else check(path)
+    if len(argv) < 2 or argv[0] not in OPTIONS:
+        return usage("one command, run, note or check, and one folder")
+    command, path = argv[0], Path(argv[1])
+    got = options(command, argv[2:])
+    if isinstance(got, str):
+        return usage(got)
+    if command == "check":
+        return check(path)
+    if ("--by" in got) != ("--model" in got):
+        return usage("--by and --model are given together")
+    if command == "run":
+        return run(path, got.get("--by"), got.get("--model"))
+    kind = got.get("--kind")
+    for key in ("--kind", "--by", "--model", "--text-file"):
+        if key not in got:
+            return usage(f"note needs {key}")
+    if kind not in WRITTEN:
+        return usage(f"--kind is one of {', '.join(WRITTEN)}" + (
+            "; a rerun note is written by run with --by and --model" if kind == "rerun" else ""))
+    if ("--verdict" in got) != (kind == "review"):
+        return usage("--verdict is given with --kind review, and only then")
+    if ("--assumes-file" in got) != (kind == "finding"):
+        return usage("--assumes-file is given with --kind finding, and only then")
+    try:
+        text = read_file(got["--text-file"])
+        assumes = read_file(got["--assumes-file"]) if kind == "finding" else None
+    except (OSError, UnicodeDecodeError) as error:
+        return usage(f"a file given cannot be read: {error}")
+    return note(path, kind, got["--by"], got["--model"], got.get("--verdict"), assumes, text)
 
 
 if __name__ == "__main__":
