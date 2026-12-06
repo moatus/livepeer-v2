@@ -4437,7 +4437,8 @@ def check_candidate(_: scenario.Scenario) -> None:
 
 def check_operator_cash(_: scenario.Scenario) -> None:
     """operator-cash.toml (formats/README.md, "Operators that act on their
-    cash"), run the fast way in its three cases: short, ample and staked.
+    cash"), run the fast way in its four cases: short, ample, staked, and
+    staked with a pool that buys after the drain.
     The table and round 3's lines; the staked case's unbond, claims, parts,
     sales and the principal withdrawn in round 24 and sold in round 25, each
     `received` and `lpt_wei` the ledger replay's; the reader's sums; and
@@ -4446,7 +4447,9 @@ def check_operator_cash(_: scenario.Scenario) -> None:
     text = path.read_text()
     cases = {"short": text, "ample": text.replace("cash_micro_usdc = 300000 ", "cash_micro_usdc = 3000000"),
              "staked": text.replace("self_stake_lpt = 0\n", "self_stake_lpt = 100\n")}
-    expect("operator-cash.toml's cases differ from it", [c != text for c in cases.values()], [False, True, True])
+    # The staked case with a pool that buys after the drain: its buy has no file round, and atlas sells as before.
+    cases["pooled"] = cases["staked"] + "\n[buyback]\npool_usdc_micro_usdc = 1000000000\npool_lpt = 200\n"
+    expect("operator-cash.toml's cases differ from it", [c != text for c in cases.values()], [False, True, True, True])
     got = {}
     with tempfile.TemporaryDirectory() as tmp:
         for name, case in cases.items():
@@ -4457,6 +4460,8 @@ def check_operator_cash(_: scenario.Scenario) -> None:
                    (record.RECONCILED, 25))
     held = {n: [line["orchestrators"]["atlas"]["cash"]["held"] for line in g[3]] for n, g in got.items()}
     own = {n: [a for a in g[2] if a["who"] == "atlas" and a["act"] not in ("job", "publish", "clear")] for n, g in got.items()}
+    expect("the pooled case: one buy after the drain, and atlas' acts the staked case's",
+           ([x["action"] for x in got["pooled"][1]["buyback"]["steps"]], own["pooled"]), (["seed", "poke", "buy"], own["staked"]))
     # The note's table: 300,000 stays in rounds 1 and 2 (equal in 2) and leaves in 3; 3,000,000 stays throughout.
     expect("the short case: held, and atlas' acts", (held["short"], own["short"]),
            ([200000, 100000] + [0] * 23, [{"round": 3, "who": "atlas", "act": "withdraw-offer", "capability": "caption",

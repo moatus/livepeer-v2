@@ -1157,10 +1157,12 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
             held = int(line["orchestrators"][name]["cash"]["lpt_wei"])
         if any(a["round"] not in {line["round"] for line in rounds} or a["round"] > s.rounds for a in sales):
             return f"{name} has a sale in a round the record holds no line for, or past the file's {s.rounds}: a drain round sells nothing"
-        steps = {x["round"]: x for x in (run.get("buyback") or {}).get("steps", ()) if x["action"] == "buy"}
-        chain = {line["round"]: line["chain_round"] for line in rounds}
         # A sale to the pool is made at its round's market step. A record with no buys yet is not placed
-        # here: a file that buys and whose record holds no buy is INCOMPLETE on its own (reconcile).
+        # here: a file that buys and whose record holds no buy is INCOMPLETE on its own (reconcile). A buy
+        # after the drain has no file round and no sales to place.
+        steps = {x["round"]: x for x in (run.get("buyback") or {}).get("steps", ())
+                 if x["action"] == "buy"} if s.on_schedule else {}
+        chain = {line["round"]: line["chain_round"] for line in rounds}
         for a in sales if s.on_schedule and steps else ():
             buy = steps.get(a["round"])
             if buy is None or (a["chain_round"], a["time"]) != (chain[a["round"]], buy["time"]):
