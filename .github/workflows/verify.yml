@@ -1,7 +1,10 @@
-# The fast checks, on every pull request and on every push to main:
-# ./dev verify, then the Go vulnerability scan. It reports; it does not
-# stop a push. A work branch is checked through its pull request, once: a
-# push run of the same commit would only check it again.
+# The fast checks: ./dev verify, then the Go vulnerability scan. On the
+# private host they run on every pull request and nothing else: main there
+# moves only by a fast-forward to a commit whose pull request run passed,
+# so a run for the push would only check the same commit again. On GitHub
+# they run on every pull request and on every push to main. A run reports;
+# it does not stop a push. A branch pushed with no pull request is not
+# checked.
 #
 # The same file runs on both hosts, unedited. Safe for a pull request from
 # a fork: it runs on
@@ -34,13 +37,14 @@ jobs:
   verify:
     name: verify
     # The host, told by github.server_url: on GitHub, a hosted runner, which
-    # is thrown away after the job, so a fork's pull request runs too.
-    # Anywhere else, an empty server_url included, the private host: its
-    # own runner (label lp2-verify), where a fork's code must never run. The
-    # if: skips a fork's pull request there, which holds only while this is
-    # the main branch's file (see the top of this file). Neither line is
-    # edited per host.
-    if: github.server_url == 'https://github.com' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # is thrown away after the job, so a fork's pull request runs too, and
+    # so does a push to main. Anywhere else, an empty server_url included,
+    # the private host: its own runner (label lp2-verify), where a fork's
+    # code must never run. The if: runs only a pull request from this
+    # repository there, so it skips a push to main (see the top of this
+    # file) and a fork's pull request; the second holds only while this is
+    # the main branch's file. Neither line is edited per host.
+    if: github.server_url == 'https://github.com' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-24.04' || 'lp2-verify' }}
     timeout-minutes: 20
     steps:
