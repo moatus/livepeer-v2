@@ -58,6 +58,8 @@ VALIDATOR_PAY = ("validators_wei", "treasury_wei", "paid_wei")
 # cash at the round's end, and its LPT on hand.
 CASH = ("received", "sold_wei", "sales", "held", "lpt_wei")
 # A sale at the file's stated price, and the reason leave_when_short took it.
+REASON_OF = {"claim": "due", "withdraw-parts": "due", "withdraw-unbonded": "due", SELL: "holds_lpt",
+             "withdraw-offer": "short", "unbond": "short"}  # the reason a cash-led operator takes each act for
 SELL_LINE = ("round", "who", "act", "lpt_wei", "price_micro_usdc", "outcome", "usdc_out_micro_usdc", "reason")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
@@ -1084,6 +1086,21 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
             return f"{a['who']}'s {a['act']} of round {a['round']} has a reason or is a sale: only a {scenario.SHORT} operator's acts do"
         if a["act"] == SELL and a["price_micro_usdc"] != s.lpt_price_micro_usdc:
             return f"{a['who']}'s sale of round {a['round']} is at {a['price_micro_usdc']}, the file's price {s.lpt_price_micro_usdc}"
+        if a["who"] in short and a["act"] in REASON_OF and a.get("reason") != REASON_OF[a["act"]]:
+            return (f"{a['who']}'s {a['act']} of round {a['round']} has reason {a.get('reason')!r}: a {scenario.SHORT}"
+                    f" operator takes it for {REASON_OF[a['act']]!r}")
+    for name in short:  # each sale is every whole LPT on hand at its round's start, once, in a round the record holds
+        sales = [a for a in acts if a["act"] == SELL and a["who"] == name]
+        held = 0
+        for line in rounds:
+            now = [a for a in sales if a["round"] == line["round"]]
+            whole = held // scenario.LPT_WEI * scenario.LPT_WEI
+            if len(now) > 1 or (now and int(now[0]["lpt_wei"]) != whole):
+                return (f"{name}'s sales of round {line['round']} are {[a['lpt_wei'] for a in now]} wei: it sells every"
+                        f" whole LPT it held at the round's start, {whole} wei, once")
+            held = int(line["orchestrators"][name]["cash"]["lpt_wei"])
+        if any(a["round"] not in {line["round"] for line in rounds} for a in sales):
+            return f"{name} has a sale in a round the record holds no line for"
     validating = any(o.validator for o in s.orchestrators)
     for line in rounds:
         if ("members" in line) != validating:

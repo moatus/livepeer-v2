@@ -4357,6 +4357,19 @@ def check_operator_cash(_: scenario.Scenario) -> None:
     stray = [{**a, "who": "borealis", "node": "borealis"} if a is claim else a for a in acts]
     expect("a reason on an act of an operator that does not act on its cash",
            "only a leave_when_short" in (record.holds_together(s, run, stray, rounds) or ""), True)
+    # A record its strategy could not have written: an act without its reason or with another, a sale of LPT
+    # withdrawn in the same round, and a sale in a round the record holds no line for.
+    leave = next(a for a in acts if a["act"] == "withdraw-offer")
+    last = next(a for a in acts if a["act"] == "sell" and a["round"] == 25)
+    for what, bad, says in (
+            ("a withdrawal without its reason", [{k: v for k, v in a.items() if k != "reason"} if a is leave else a
+                                                 for a in acts], "has reason None"),
+            ("a withdrawal for another reason", [{**a, "reason": "due"} if a is leave else a for a in acts],
+             "has reason 'due'"),
+            ("the principal sold in the round it was withdrawn", [{**a, "round": 24} if a is last else a for a in acts],
+             "sales of round 24"),
+            ("a sale after the last round", acts + [{**last, "round": 26}], "no line for")):
+        expect(what, says in (record.holds_together(s, run, bad, rounds) or ""), True)
     w = fast.FastWorld(s)
     try:
         w.sell(1, world.StakeAct("atlas", world.SELL, {"lpt_wei": 10**11}, "holds_lpt"))

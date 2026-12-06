@@ -672,8 +672,13 @@ The reader refuses a `held` that is not the last `held` plus `received`,
 less `cost`, plus `sales`; `sales` or `sold_wei` that are not the sums of
 the node's sale lines of the round; a sale line whose LPT is not whole or
 whose `usdc_out_micro_usdc` is not floor(`lpt_wei` x price / 10^18); a
-sale at another price than the file's; and a `reason` or a sale on the
-act of an operator that is not `leave_when_short`. Reconciliation is
+sale at another price than the file's; a `reason` or a sale on the
+act of an operator that is not `leave_when_short`; an act of a
+`leave_when_short` operator without the reason it is taken for (`claim`,
+`withdraw-parts` and `withdraw-unbonded` `due`, `sell` `holds_lpt`,
+`withdraw-offer` and `unbond` `short`); and a sale that is not every whole
+LPT the node held at its round's start, once, in a round the record holds
+(`INCOMPLETE`, the record does not hold together). Reconciliation is
 `CALCULATOR_DIFFERS` when `received` is not what the ledger's replay of
 the record pays the node's payout that round, or `lpt_wei` not the
 replay's balance of its account less its sales to then.
