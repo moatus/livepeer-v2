@@ -387,7 +387,8 @@ decides this: a cell's `candidate` is read from its record when the
 scorecard is made. It is outside the digest, so `study check` does not see
 it edited; a rerun compares each cell's `candidate` and `candidate_says`
 as it compares a figure, so a scorecard whose mark was edited reruns as
-differing and is not reproduced.
+differing, and once that rerun's note is written (`--by`, `--model`) it is
+the newest rerun note and the study is not reproduced.
 
 Limits: `by` and `model` are declared, as `Built-by:` is; a forged folder
 is not caught; the tool cannot know how seeds were chosen. Git and the
