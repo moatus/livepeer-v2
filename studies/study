@@ -109,9 +109,10 @@ def standing_of(path: Path) -> str:
 
 
 def check_one(path: Path) -> dict:
-    out = {"standing": None, "facts": None, "candidate": None, "notes": None, "refused": None}
+    out = {"question": None, "standing": None, "facts": None, "candidate": None, "notes": None, "refused": None}
     try:
         study = folder.read(path)
+        out["question"] = study.question
         card = scorecard.current(study)
     except folder.Refused as error:
         out["refused"] = str(error)

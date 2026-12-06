@@ -85,6 +85,10 @@ def check_wrong() -> None:
     expect("a wrong folder for each code the reader gives", {code(p) for p in wrong}, CODES)
     for path in wrong:
         refused(f"wrong/{path.name}", path, WRONG.get(path.name, code(path)))
+    code_, out = study("check", FORMATS / "wrong")  # a folder the reader refuses has no question
+    expect("study check of the wrong folders", (code_, [(x.get("study"), x.get("question"), (x.get("refused") or "")
+                                                         .split(":")[0]) for x in out.get("studies", [])]),
+           (1, [(p.name, None, code(p)) for p in wrong]))
 
 
 # What a wrong folder's refusal names beside its code, where it names more.
@@ -374,6 +378,8 @@ def check_worked() -> None:
             code, out = study(command, at)
             expect(f"a digit changed in the scorecard, study {command}", (code, (out.get("refused") or "")[:18]),
                    (1, "SCORECARD_DIFFERS:"))
+        expect("a refused scorecard, study check still gives the question", study("check", at)[1].get("question"),
+               folder.read(at).question)
         card["cells"][0]["figures"]["no_stake.jobs"] = 52
         card["digest"] = scorecard.digest(card)
         (at / "scorecard.json").write_text(json.dumps(card))
@@ -671,14 +677,19 @@ def check_shipped() -> None:
                     FAILURES.append(f"{path.relative_to(HERE)} holds an absolute path: {found.group()}")
         expect(f"{at.name} keeps no runs/", (at / "runs").exists(), False)
         code, out = study("check", at)
-        expect(f"{at.name}'s standing", (code, out.get("standing")), (0, "draft"))
         s = folder.read(at)
+        expect(f"{at.name}'s standing and question", (code, out.get("standing"), out.get("question")),
+               (0, "draft", s.question))
         card = json.loads((at / "scorecard.json").read_text())
         expect(f"{at.name}'s page is its scorecard's", (at / "page.html").read_text() == scorecard.page(s, card), True)
         with tempfile.TemporaryDirectory() as tmp:  # a scorecard that is not current is written there, not here
             code, out = study("run", shutil.copytree(at, Path(tmp) / at.name))
         expect(f"{at.name} run again", (code, out.get("same"), out.get("differs"), out.get("refused")),
                (0, True, [], None))
+    code, out = study("check", HERE)  # the folder of studies: each by its question
+    expect("study check of the studies that ship", (code, [(x.get("study"), x.get("question"))
+                                                           for x in out.get("studies", [])]),
+           (0, [(at.name, folder.read(at).question) for at in shipped]))
 
 
 def main() -> int:
