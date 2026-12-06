@@ -808,10 +808,7 @@ class Ledger:
     def apply_funded_faces(self, face: dict, tickets: list[str]):
         """Settle identical faces with distinct explicit IDs, flooring each face.
 
-        Every ID is retained in the ordinary ticket registry and used set.
-        The caller supplies IDs instead of face['ticket']; no synthetic ID can
-        collide with a later ordinary redemption. Invalid groups raise before
-        any state changes. This operation is not part of ledger input replay.
+        No synthetic ID can collide with a later ordinary redemption.
         """
         if face.get("action") != "redeem" or not tickets:
             raise ValueError("counted settlement requires redemption faces")

@@ -134,8 +134,7 @@ at that node, not a round-start snapshot.
 then `{amount_wei, withdrawn}` from the stored holder pot, including zero
 parts. Both reads return detached values and compute no reward rule.
 Read a withdrawal's payment from `part(...)["amount_wei"]`.
-Use differences between `result()` snapshots for a claim's minted amount
-and rarer steps.
+Use differences between `result()` snapshots for rarer steps.
 
 A buyback `swap` takes exactly one of `usdc_micro_usdc` (buy LPT) or
 `lpt_wei` (sell LPT), with the same v2 fee in either direction.
@@ -167,8 +166,3 @@ explicit distinct ticket IDs. It requires full funding for every face and no
 pending deposit or node-reserve release. Each ID is recorded normally, so
 ordinary redemption still detects reuse. Per-face floors precede multiplication.
 Invalid groups raise `ValueError`; this operation adds no ledger input fields.
-Claim inputs are shared across attempts for each ended earning round, and
-registration invalidates the cached node set. Snapshot bonds and stakes are
-indexed once per round. The ceiling search may use a decimal estimate only
-when exact integer predicates verify both bounds, otherwise it searches the
-original interval.
