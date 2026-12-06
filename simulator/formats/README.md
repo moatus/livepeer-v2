@@ -677,8 +677,8 @@ act of an operator that is not `leave_when_short`; an act of a
 `leave_when_short` operator without the reason it is taken for (`claim`,
 `withdraw-parts` and `withdraw-unbonded` `due`, `sell` `holds_lpt`,
 `withdraw-offer` and `unbond` `short`); and a sale that is not every whole
-LPT the node held at its round's start, once, in a round the record holds
-(`INCOMPLETE`, the record does not hold together). Reconciliation is
+LPT the node held at its round's start, once, in a round of the file the
+record holds, never a drain round (`INCOMPLETE`, the record does not hold together). Reconciliation is
 `CALCULATOR_DIFFERS` when `received` is not what the ledger's replay of
 the record pays the node's payout that round, or `lpt_wei` not the
 replay's balance of its account less its sales to then.

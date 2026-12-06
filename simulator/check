@@ -4370,6 +4370,9 @@ def check_operator_cash(_: scenario.Scenario) -> None:
              "sales of round 24"),
             ("a sale after the last round", acts + [{**last, "round": 26}], "no line for")):
         expect(what, says in (record.holds_together(s, run, bad, rounds) or ""), True)
+    # A drain round has a line and sells nothing: the file played 24 rounds, and round 25's line is a drain's.
+    expect("a sale in a drain round", "a drain round sells nothing" in
+           (record.holds_together(dataclasses.replace(s, rounds=24), run, acts, rounds) or ""), True)
     w = fast.FastWorld(s)
     try:
         w.sell(1, world.StakeAct("atlas", world.SELL, {"lpt_wei": 10**11}, "holds_lpt"))

@@ -1089,7 +1089,7 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
         if a["who"] in short and a["act"] in REASON_OF and a.get("reason") != REASON_OF[a["act"]]:
             return (f"{a['who']}'s {a['act']} of round {a['round']} has reason {a.get('reason')!r}: a {scenario.SHORT}"
                     f" operator takes it for {REASON_OF[a['act']]!r}")
-    for name in short:  # each sale is every whole LPT on hand at its round's start, once, in a round the record holds
+    for name in short:  # each sale is every whole LPT on hand at its round's start, once, in a file round the record holds
         sales = [a for a in acts if a["act"] == SELL and a["who"] == name]
         held = 0
         for line in rounds:
@@ -1099,8 +1099,8 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
                 return (f"{name}'s sales of round {line['round']} are {[a['lpt_wei'] for a in now]} wei: it sells every"
                         f" whole LPT it held at the round's start, {whole} wei, once")
             held = int(line["orchestrators"][name]["cash"]["lpt_wei"])
-        if any(a["round"] not in {line["round"] for line in rounds} for a in sales):
-            return f"{name} has a sale in a round the record holds no line for"
+        if any(a["round"] not in {line["round"] for line in rounds} or a["round"] > s.rounds for a in sales):
+            return f"{name} has a sale in a round the record holds no line for, or past the file's {s.rounds}: a drain round sells nothing"
     validating = any(o.validator for o in s.orchestrators)
     for line in rounds:
         if ("members" in line) != validating:
