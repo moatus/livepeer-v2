@@ -39,6 +39,47 @@ def boolean(value: bool) -> bool:
     return value
 
 
+def network_share_held(ledger, node, amount):
+    """R-03: hold the network's part of redeemed fees."""
+    ledger.network += amount
+
+
+def burn_share_placed(taken, ledger=None, spent=0, held=0, record=None):
+    """R-16 rule 7 and R-28 rule 1: burn the designated share."""
+    return taken
+
+
+RULE_STEPS = {
+    "network-share-held": ("R-03", network_share_held),
+    "burn-share-placed": ("R-16, R-28", burn_share_placed),
+}
+
+
+class RuleSet:
+    """The rulebook, optionally with one locally named candidate's steps."""
+
+    def __init__(self, candidate=None):
+        self.candidate = candidate
+        self.steps = {name: function for name, (_, function) in RULE_STEPS.items()}
+        if candidate is not None:
+            import re
+            import importlib.util
+            from pathlib import Path
+            if not isinstance(candidate, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", candidate):
+                raise ValueError("invalid candidate name")
+            path = Path(__file__).resolve().parent / "candidates" / (candidate + ".py")
+            spec = importlib.util.spec_from_file_location("calculator_candidate", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            unknown = module.STEPS.keys() - self.steps.keys()
+            if unknown:
+                raise ValueError("UNKNOWN_CANDIDATE_STEP: " + ", ".join(sorted(unknown)))
+            self.steps.update(module.STEPS)
+
+    def call(self, name, *args, **kwargs):
+        return self.steps[name](*args, **kwargs)
+
+
 @dataclass(frozen=True)
 class Parameters:
     emission_base_wei: int
@@ -65,6 +106,7 @@ class Parameters:
     buyback_max_slippage_ppm: int = 10_000
     buyback_every_rounds: int = 1
     bought_rewards: bool = False
+    rule_set: RuleSet = RuleSet()
     parameter_groups: int = 10
 
     @classmethod
@@ -540,6 +582,7 @@ class Ledger:
         self.settings = Settings(parameters, inputs.get("authority"), inputs.get("addresses"))
         self.operators = Operators()
         self.lpt = LptReplay(inputs, parameters, self.settings, self.operators)
+        self.lpt.ledger = self
         self.previous_round = 0
         self.tickets = {}
         self.deposits, self.earmarks, self.paid = {}, {}, {}
@@ -746,7 +789,7 @@ class Ledger:
                     cut, self.fee_snapshots[round_number].get(node, self.parameters.default_fee_share_millionths))
                 self.fee_pots[s["round"]][node] += pot
                 self.paid[self.payouts[node]] += kept
-                self.network += gross - cut
+                self.parameters.rule_set.call("network-share-held", self, node, gross - cut)
                 self.fees[s["round"]][node] += gross
                 self.used.add(s["ticket"])
         else:
@@ -754,6 +797,7 @@ class Ledger:
                 spent = integer(s['usdc_micro_usdc'])
                 if spent > self.network:
                     raise ValueError('ledger input error: buy exceeds network USDC')
+                self.lpt.held_before_buy = self.network
                 self.network -= spent
             code = self.lpt.act(s, self.payouts, self.fees, self.observed)
         if code:
@@ -804,7 +848,7 @@ class Ledger:
             cut, self.fee_snapshots[r].get(node, self.parameters.default_fee_share_millionths))
         self.fee_pots[face["round"]][node] += pot * remaining
         self.paid[self.payouts[node]] += kept * remaining
-        self.network += (gross - cut) * remaining
+        self.parameters.rule_set.call("network-share-held", self, node, (gross - cut) * remaining)
         self.fees[face["round"]][node] += amount
         for ticket in tickets[1:]:
             self.tickets[ticket] = details
@@ -863,7 +907,7 @@ class Ledger:
         """Return a detached snapshot in the existing ledger output format."""
         fee_result = dict(fee_pots_micro_usdc=self.fee_pots, fees_withdrawn_micro_usdc=self.withdrawn,
                           pots_released_micro_usdc=self.releases) if self.fee_enabled else {}
-        return deepcopy({**fee_result, **self.lpt.result(), "deposits_micro_usdc": self.deposits, "earmarks_micro_usdc": self.earmarks,
+        return deepcopy({**({"owed_micro_usdc": {n: getattr(self, "owed", {}).get(n, 0) for n in self.payouts}} if self.parameters.rule_set.candidate else {}), **fee_result, **self.lpt.result(), "deposits_micro_usdc": self.deposits, "earmarks_micro_usdc": self.earmarks,
                 "paid_micro_usdc": self.paid, "released_micro_usdc": self.released,
                 "network_micro_usdc": self.network, "fees_micro_usdc": self.fees,
                 "total_fees_micro_usdc": {r: sum(nodes.values()) for r, nodes in self.fees.items()},
@@ -1079,10 +1123,12 @@ class LptReplay:
             self.bal[s['to']] += amount
         elif a == 'buy':
             b, t, v = self.settings.values_at(8, r)
-            burned = integer(s['lpt_wei']) * b // MILLION
-            pool = integer(s['lpt_wei']) - burned
+            taken = integer(s['lpt_wei']) * b // MILLION
+            pool = integer(s['lpt_wei']) - taken
             treasury, validators = pool * t // MILLION, pool * v // MILLION
             record = self.bought.setdefault(str(r), dict(nodes_wei=0, validators_wei=0, paid_wei=0, burned=False))
+            burned = self.p.rule_set.call("burn-share-placed", taken,
+                self.ledger, integer(s['usdc_micro_usdc']), self.held_before_buy, record)
             record['nodes_wei'] += pool - treasury - validators
             record['validators_wei'] += validators
             self.bal['Treasury'] += treasury
@@ -1421,7 +1467,7 @@ def buyback(inputs: dict, parameters: Parameters) -> dict:
                         last_buy = now_round
                         held -= usdc_in
                         pool.move(now, usdc_in, 0, lpt_out)
-                        burned = lpt_out * burn // MILLION
+                        burned = parameters.rule_set.call("burn-share-placed", lpt_out * burn // MILLION)
                         supply -= burned
                         bought.append({"step": label, "usdc_in_micro_usdc": usdc_in,
                                        "lpt_out_wei": lpt_out, "burned_wei": burned,

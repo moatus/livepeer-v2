@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from reference import Parameters, calculate
+from reference import Parameters, RuleSet, RULE_STEPS, calculate
 
 
 DEFAULT_VECTORS = Path(__file__).resolve().parent.parent / "vectors/october-main-text-v9.json"
@@ -41,6 +41,15 @@ def rulebook_errors(profile: str, ids: set, kinds: set) -> None:
         raise ValueError(f"{profile} cites rules with no entry: {', '.join(unwritten)}")
 
 
+def contains(actual, expected):
+    """Compare every stated field, including fields of ordered observations."""
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(k in actual and contains(actual[k], v) for k, v in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(actual) == len(expected) and all(contains(a, e) for a, e in zip(actual, expected))
+    return actual == expected
+
+
 def check(path: Path) -> int:
     try:
         document = json.loads(path.read_text())
@@ -57,10 +66,13 @@ def check(path: Path) -> int:
                                        "october-main-text-v4", "october-main-text-v5",
                                        "october-main-text-v6", "october-main-text-v7", "october-main-text-v8", "october-main-text-v9"):
             raise ValueError("unknown rulebook profile")
+        candidate = document.get("candidate")
+        shared = json.loads((DEFAULT_VECTORS.parent / (document["profile"] + ".json")).read_text()) if candidate else document
         parameters = Parameters.from_strings(
-            document["parameters"],
+            shared["parameters"],
             parameter_groups=10 if document["profile"] in ("october-main-text-v5", "october-main-text-v6", "october-main-text-v7", "october-main-text-v8", "october-main-text-v9") else 9)
         parameters = replace(parameters, bought_rewards=document["profile"] in ("october-main-text-v8", "october-main-text-v9"))
+        parameters = replace(parameters, rule_set=RuleSet(candidate))
         cases = document["cases"]
         if not cases:
             raise ValueError("no cases to check")
@@ -72,7 +84,14 @@ def check(path: Path) -> int:
         ids = [case["id"] for case in cases]
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate case ID")
-        rulebook_errors(document["profile"], set(ids), {case["kind"] for case in cases})
+        if candidate:
+            page = DEFAULT_VECTORS.parent.parent / "candidates" / candidate / "page.md"
+            names = set(re.findall(r"`([a-z0-9]+(?:-[a-z0-9]+)+)`", page.read_text()))
+            missing = names - set(ids) - {c["id"] for c in shared["cases"]} - RULE_STEPS.keys()
+            if missing:
+                raise ValueError(f"candidate page names missing examples or steps: {sorted(missing)}")
+        else:
+            rulebook_errors(document["profile"], set(ids), {case["kind"] for case in cases})
         # Strip expected outputs before constructing any calculator input.
         rounds = {case["id"]: case["inputs"] for case in cases if case["kind"] == "round"}
     except (KeyError, OSError, TypeError, ValueError) as error:
@@ -92,7 +111,7 @@ def check(path: Path) -> int:
                 if keys not in ({"ceiling_wei"}, {"validators_wei", "treasury_wei"}):
                     raise ValueError("unknown ceiling output shape")
                 actual = {key: actual[key] for key in expected}
-            if actual != expected:
+            if not (contains(actual, expected) if candidate else actual == expected):
                 raise ValueError(f"expected {json.dumps(expected, sort_keys=True)}; "
                                  f"got {json.dumps(actual, sort_keys=True)}")
         except (KeyError, TypeError, ValueError) as error:

@@ -14,5 +14,8 @@ if [ "$#" -eq 0 ]; then
     python3 -B "$(dirname "$0")/check_vectors.py" "$(dirname "$0")/../vectors/october-main-text-v4.json" || exit 1
     python3 -B "$(dirname "$0")/check_vectors.py" "$(dirname "$0")/../vectors/october-main-text-v7.json" || exit 1
     python3 -B "$(dirname "$0")/check_vectors.py" "$(dirname "$0")/../vectors/october-main-text-v8.json" || exit 1
+    for file in "$(dirname "$0")"/../candidates/*/examples.json; do
+        python3 -B "$(dirname "$0")/check_vectors.py" "$file" || exit 1
+    done
 fi
 exec python3 -B "$(dirname "$0")/check_vectors.py" "$@"
