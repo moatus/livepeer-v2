@@ -1337,6 +1337,9 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     refused, differs = [], None
     cash = {o.name for o in s.orchestrators if o.cash_micro_usdc is not None}
     paid = dict.fromkeys(cash, 0)  # each payout's USDC to the round before
+    # The replay's result at a chain round's end, read once for all its cash nodes: their stakes are
+    # observed one after another at the round's end, with no other step between.
+    ended: tuple[str, dict] | None = None
     try:
         for i, x in enumerate(steps, 1):
             if x["action"] == "withdraw_parts":
@@ -1356,7 +1359,9 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
                     differs = (line["round"], f"the calculator's replay gives {x['node']} {got['stake_wei']} wei of stake"
                                               f" in chain round {x['round']}, the record {want}")
                 elif x["node"] in cash:
-                    differs = cash_differs(replay, line, x["node"], paid, acts)
+                    if ended is None or ended[0] != x["round"]:
+                        ended = (x["round"], replay.result())
+                    differs = cash_differs(ended[1], line, x["node"], paid, acts)
             elif x["action"] == "withdraw_parts" and pays != int(a["received_wei"]):
                 differs = (a["round"], f"the calculator's replay pays {a['who']} {pays} wei of parts from {a['node']},"
                                        f" earned in chain rounds {', '.join(x['rounds'])}, withdrawn in round {a['round']}; the chain paid"
@@ -1373,11 +1378,10 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     return steps, None, differs
 
 
-def cash_differs(replay, line: dict, node: str, paid: dict[str, int], acts: list[dict]) -> tuple[int, str] | None:
-    """A node's `cash` in a round line against the replay at that round's
-    end: what the replay paid its payout since the round before (`paid`,
-    updated), and its account's LPT less every sale to then."""
-    out = replay.result()
+def cash_differs(out: dict, line: dict, node: str, paid: dict[str, int], acts: list[dict]) -> tuple[int, str] | None:
+    """A node's `cash` in a round line against the replay's result at that
+    round's end, `out`: what the replay paid its payout since the round
+    before (`paid`, updated), and its account's LPT less every sale to then."""
     got = int(out["paid_micro_usdc"].get(node, 0))
     received, paid[node] = got - paid[node], got
     sold = sum(int(a["lpt_wei"]) for a in sales_of(acts, {node}) if a["round"] <= line["round"])
