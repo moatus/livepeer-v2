@@ -1,7 +1,8 @@
 # The fast checks: ./dev verify, then the Go vulnerability scan. On the
-# private host they run on every pull request and nothing else: main there
-# moves only by a fast-forward to a commit whose pull request run passed,
-# so a run for the push would only check the same commit again. On GitHub
+# private host they run on every pull request from this repository and
+# nothing else: main there moves only by a fast-forward to a commit whose
+# pull request run passed, so a run for the push would only check the same
+# commit again. On GitHub
 # they run on every pull request and on every push to main. A run reports;
 # it does not stop a push. A branch pushed with no pull request is not
 # checked.
