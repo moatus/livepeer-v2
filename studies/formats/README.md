@@ -26,6 +26,27 @@ are the ones its two cells give when run.
 
 Whole numbers only: micro-USDC, wei, millionths. Every file is UTF-8.
 
+## Quick start
+
+From the root of the checkout, with a copy of `node-share/` without its
+`notes/` as the folder:
+
+```sh
+studies/study run <folder>
+studies/study note <folder> --kind finding --by <name> --model <provider/model> \
+  --assumes-file <file> --text-file <file>
+studies/study check <folder>
+```
+
+`run` writes the scorecard; `note` writes the finding, its `assumes` and
+`text` read from the two files; `check` gives the standing, `draft` here.
+
+To read a node's LPT, give each orchestrator an `owner` and a strategy
+that claims (`claim_due`): `owners.lpt_wei` then has a row for each. A buy
+after the drain is credited too late for any claim in the run; with
+`buys = "on_schedule"` and, after the last round of demand, at least
+`reward_delay_rounds` rounds with none, nodes claim what the buys credit.
+
 ## The study folder
 
 ```text
@@ -238,7 +259,7 @@ in every round line. With no such node, every `no_stake` figure is
 | `no_stake.cash_run_micro_usdc`, `no_stake.cash_to_delay_micro_usdc` | micro_usdc | Derived: the least starting cash that never runs out, over the file's rounds and over its first `reward_delay_rounds`, each job's cost paid before it and its part of the round's `kept` received after it |
 | `minted_wei` | wei | The nodes' `minted_wei` and the rounds' `validator_pay` |
 | `burned_wei` | wei | The buys' `burned_wei` |
-| `net_wei` | wei | `minted_wei` less `burned_wei` |
+| `net_wei` | wei | `minted_wei` less `burned_wei`: the run's own change in supply. LPT a buy credits to nodes and no node claims stays in Claims until R-28's closing burn, which the run does not reach |
 | `earned_unminted_wei` | wei | `eligible_wei` less `minted_wei`: earned at a full score, not minted by the end |
 | `buy.usdc_micro_usdc`, `buy.lpt_wei`, `buy.held_after_micro_usdc` | micro_usdc, wei, micro_usdc | `run.json`'s `buyback`: what the buys spent and bought, and the network's USDC held after |
 | `buy.bonded_wei`, `buy.free_wei` | wei | LPT bought and bonded: 0 under the rulebook, under a candidate the record's field for it; free is bought less burned less bonded |

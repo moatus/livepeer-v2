@@ -220,6 +220,18 @@ and `--seed`; each command's header says how it lays out stake and fees.
 [`simulator/formats/`](simulator/formats/README.md) says everything a
 scenario may say and what the record holds.
 
+To ask a question of the simulator and compare the answers, write a study:
+the question, a grid of settings and variants run the fast way, and a
+scorecard of the same figures for each, with notes on what it found.
+
+```sh
+studies/study run <folder>     # every cell: scorecard.json and page.html
+studies/study check <folder>   # its standing
+```
+
+[`studies/formats/`](studies/formats/README.md) says what a study holds,
+starting with a quick start.
+
 ## Run a node
 
 [`programs/container/`](programs/container/README.md) builds one image that

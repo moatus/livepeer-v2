@@ -251,7 +251,9 @@ each trader's trades of the round, in the file's order (none in a drain
 round or the last one), and after them the operators' sales of LPT
 ("Operators that act on their cash"); then one `buy()`, and a `poke()` only when that buy
 was refused. The run's own account calls both (anyone may, R-16). Whatever
-is held at the end is recorded. A run without blocks puts the seed at time
+is held at the end is recorded. A buy with nothing held, as in a round
+after demand stops, is refused `NOTHING_HELD`: that is normal and leaves
+the run `RECONCILED`. A run without blocks puts the seed at time
 0, the poke at 1, and its n-th round's step at 1 + n × 3,600, that round's
 tickets just before its buy.
 
