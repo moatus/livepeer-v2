@@ -1,0 +1,675 @@
+{
+  "profile": "october-main-text-v9",
+  "candidate": "buy-and-bond",
+  "cases": [
+    {
+      "id": "bond-by-fees",
+      "kind": "ledger",
+      "inputs": {
+        "authority": "G",
+        "lpt_supply_wei": "10000000000000000000000000",
+        "members": {
+          "8": [
+            "X",
+            "Y",
+            "Z"
+          ]
+        },
+        "steps": [
+          {
+            "step": "1",
+            "round": "1",
+            "action": "register",
+            "node": "X"
+          },
+          {
+            "step": "2",
+            "round": "1",
+            "action": "register",
+            "node": "Y"
+          },
+          {
+            "step": "3",
+            "round": "1",
+            "action": "register",
+            "node": "Z"
+          },
+          {
+            "step": "4",
+            "round": "1",
+            "action": "register",
+            "node": "S"
+          },
+          {
+            "step": "5",
+            "round": "1",
+            "action": "set_cut",
+            "node": "Z",
+            "cut_millionths": "200000"
+          },
+          {
+            "step": "6",
+            "round": "1",
+            "action": "grant_lpt",
+            "to": "X",
+            "amount_wei": "2000000000000000000"
+          },
+          {
+            "step": "7",
+            "round": "1",
+            "action": "grant_lpt",
+            "to": "Y",
+            "amount_wei": "5000000000000000000"
+          },
+          {
+            "step": "8",
+            "round": "1",
+            "action": "grant_lpt",
+            "to": "O",
+            "amount_wei": "13000000000000000000"
+          },
+          {
+            "step": "9",
+            "round": "1",
+            "action": "grant_lpt",
+            "to": "D",
+            "amount_wei": "80000000000000000000"
+          },
+          {
+            "step": "10",
+            "round": "1",
+            "action": "bond",
+            "holder": "X",
+            "node": "X",
+            "amount_wei": "2000000000000000000"
+          },
+          {
+            "step": "11",
+            "round": "1",
+            "action": "bond",
+            "holder": "Y",
+            "node": "Y",
+            "amount_wei": "5000000000000000000"
+          },
+          {
+            "step": "12",
+            "round": "1",
+            "action": "bond",
+            "holder": "O",
+            "node": "Z",
+            "amount_wei": "13000000000000000000"
+          },
+          {
+            "step": "13",
+            "round": "1",
+            "action": "bond",
+            "holder": "D",
+            "node": "Z",
+            "amount_wei": "80000000000000000000"
+          },
+          {
+            "step": "14",
+            "round": "1",
+            "action": "announce",
+            "caller": "G",
+            "group": "3",
+            "values": [
+              "840",
+              "840"
+            ]
+          },
+          {
+            "step": "15",
+            "round": "8",
+            "action": "fund",
+            "payer": "P",
+            "deposit_micro_usdc": "750000000",
+            "earmark_micro_usdc": "0"
+          },
+          {
+            "step": "16",
+            "round": "8",
+            "action": "fund",
+            "payer": "S",
+            "deposit_micro_usdc": "250000000",
+            "earmark_micro_usdc": "0"
+          },
+          {
+            "step": "17",
+            "round": "8",
+            "action": "redeem",
+            "ticket": "t1",
+            "payer": "P",
+            "node": "X",
+            "created_round": "8",
+            "face_micro_usdc": "100000000"
+          },
+          {
+            "step": "18",
+            "round": "8",
+            "action": "redeem",
+            "ticket": "t2",
+            "payer": "P",
+            "node": "Y",
+            "created_round": "8",
+            "face_micro_usdc": "50000000"
+          },
+          {
+            "step": "19",
+            "round": "8",
+            "action": "redeem",
+            "ticket": "t3",
+            "payer": "P",
+            "node": "Z",
+            "created_round": "8",
+            "face_micro_usdc": "600000000"
+          },
+          {
+            "step": "20",
+            "round": "8",
+            "action": "redeem",
+            "ticket": "t4",
+            "payer": "S",
+            "node": "S",
+            "created_round": "8",
+            "face_micro_usdc": "250000000"
+          },
+          {
+            "step": "21",
+            "round": "8",
+            "action": "observe_stake",
+            "node": "Z"
+          },
+          {
+            "step": "22",
+            "round": "8",
+            "action": "buy",
+            "usdc_micro_usdc": "500000000",
+            "lpt_wei": "99600698103990321649"
+          },
+          {
+            "step": "23",
+            "round": "9",
+            "action": "observe_stake",
+            "node": "X"
+          },
+          {
+            "step": "24",
+            "round": "9",
+            "action": "observe_stake",
+            "node": "Y"
+          },
+          {
+            "step": "25",
+            "round": "9",
+            "action": "observe_stake",
+            "node": "Z"
+          },
+          {
+            "step": "26",
+            "round": "9",
+            "action": "observe_stake",
+            "node": "S"
+          }
+        ]
+      },
+      "expected": {
+        "bought_wei": {
+          "8": {
+            "bonded_wei": {
+              "X": "9960069810399032164",
+              "Y": "4980034905199516082",
+              "Z": "59760418862394192989",
+              "S": "24900174525997580412"
+            }
+          }
+        },
+        "owed_micro_usdc": {
+          "X": "0",
+          "Y": "0",
+          "Z": "0",
+          "S": "0"
+        },
+        "lpt_wei": {
+          "Treasury": "2"
+        },
+        "lpt_supply_wei": "10000000000000000000000000",
+        "observed": [
+          {
+            "step": "21",
+            "stake_wei": "93000000000000000000"
+          },
+          {
+            "step": "23",
+            "stake_wei": "11960069810399032164"
+          },
+          {
+            "step": "24",
+            "stake_wei": "9980034905199516082"
+          },
+          {
+            "step": "25",
+            "stake_wei": "152760418862394192989"
+          },
+          {
+            "step": "26",
+            "stake_wei": "24900174525997580412"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bond-with-cuts",
+      "kind": "ledger",
+      "inputs": {
+        "authority": "G",
+        "lpt_supply_wei": "10000000000000000000000000",
+        "members": {
+          "8": [
+            "X",
+            "Y",
+            "Z"
+          ]
+        },
+        "steps": [
+          {
+            "step": "1",
+            "round": "1",
+            "action": "register",
+            "node": "X"
+          },
+          {
+            "step": "2",
+            "round": "1",
+            "action": "register",
+            "node": "Y"
+          },
+          {
+            "step": "3",
+            "round": "1",
+            "action": "register",
+            "node": "Z"
+          },
+          {
+            "step": "4",
+            "round": "1",
+            "action": "register",
+            "node": "S"
+          },
+          {
+            "step": "5",
+            "round": "1",
+            "action": "set_cut",
+            "node": "Z",
+            "cut_millionths": "200000"
+          },
+          {
+            "step": "6",
+            "round": "1",
+            "action": "grant_lpt",
+            "to": "X",
+            "amount_wei": "2000000000000000000"
+          },
+          {
+            "step": "7",
+            "round": "1",
+            "action": "grant_lpt",
+            "to": "Y",
+            "amount_wei": "5000000000000000000"
+          },
+          {
+            "step": "8",
+            "round": "1",
+            "action": "grant_lpt",
+            "to": "O",
+            "amount_wei": "13000000000000000000"
+          },
+          {
+            "step": "9",
+            "round": "1",
+            "action": "grant_lpt",
+            "to": "D",
+            "amount_wei": "80000000000000000000"
+          },
+          {
+            "step": "10",
+            "round": "1",
+            "action": "bond",
+            "holder": "X",
+            "node": "X",
+            "amount_wei": "2000000000000000000"
+          },
+          {
+            "step": "11",
+            "round": "1",
+            "action": "bond",
+            "holder": "Y",
+            "node": "Y",
+            "amount_wei": "5000000000000000000"
+          },
+          {
+            "step": "12",
+            "round": "1",
+            "action": "bond",
+            "holder": "O",
+            "node": "Z",
+            "amount_wei": "13000000000000000000"
+          },
+          {
+            "step": "13",
+            "round": "1",
+            "action": "bond",
+            "holder": "D",
+            "node": "Z",
+            "amount_wei": "80000000000000000000"
+          },
+          {
+            "step": "14",
+            "round": "1",
+            "action": "announce",
+            "caller": "G",
+            "group": "3",
+            "values": [
+              "840",
+              "840"
+            ]
+          },
+          {
+            "step": "15",
+            "round": "1",
+            "action": "announce",
+            "caller": "G",
+            "group": "8",
+            "values": [
+              "600000",
+              "250000",
+              "250000"
+            ]
+          },
+          {
+            "step": "16",
+            "round": "8",
+            "action": "fund",
+            "payer": "P",
+            "deposit_micro_usdc": "750000000",
+            "earmark_micro_usdc": "0"
+          },
+          {
+            "step": "17",
+            "round": "8",
+            "action": "fund",
+            "payer": "S",
+            "deposit_micro_usdc": "250000000",
+            "earmark_micro_usdc": "0"
+          },
+          {
+            "step": "18",
+            "round": "8",
+            "action": "redeem",
+            "ticket": "t1",
+            "payer": "P",
+            "node": "X",
+            "created_round": "8",
+            "face_micro_usdc": "100000000"
+          },
+          {
+            "step": "19",
+            "round": "8",
+            "action": "redeem",
+            "ticket": "t2",
+            "payer": "P",
+            "node": "Y",
+            "created_round": "8",
+            "face_micro_usdc": "50000000"
+          },
+          {
+            "step": "20",
+            "round": "8",
+            "action": "redeem",
+            "ticket": "t3",
+            "payer": "P",
+            "node": "Z",
+            "created_round": "8",
+            "face_micro_usdc": "600000000"
+          },
+          {
+            "step": "21",
+            "round": "8",
+            "action": "redeem",
+            "ticket": "t4",
+            "payer": "S",
+            "node": "S",
+            "created_round": "8",
+            "face_micro_usdc": "250000000"
+          },
+          {
+            "step": "22",
+            "round": "8",
+            "action": "observe_stake",
+            "node": "Z"
+          },
+          {
+            "step": "23",
+            "round": "8",
+            "action": "buy",
+            "usdc_micro_usdc": "500000000",
+            "lpt_wei": "99600698103990321649"
+          }
+        ]
+      },
+      "expected": {
+        "bought_wei": {
+          "8": {
+            "bonded_wei": {
+              "X": "5976041886239419298",
+              "Y": "2988020943119709649",
+              "Z": "35856251317436515793",
+              "S": "14940104715598548247"
+            },
+            "nodes_wei": "19920139620798064330",
+            "validators_wei": "9960069810399032165"
+          }
+        },
+        "owed_micro_usdc": {
+          "X": "0",
+          "Y": "0",
+          "Z": "0",
+          "S": "0"
+        },
+        "lpt_wei": {
+          "Treasury": "9960069810399032167"
+        },
+        "lpt_supply_wei": "10000000000000000000000000",
+        "observed": [
+          {
+            "step": "22",
+            "stake_wei": "93000000000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bond-rollover",
+      "kind": "ledger",
+      "inputs": {
+        "lpt_supply_wei": "10000000000000000000000000",
+        "steps": [
+          {
+            "step": "1",
+            "round": "1",
+            "action": "register",
+            "node": "A"
+          },
+          {
+            "step": "2",
+            "round": "1",
+            "action": "register",
+            "node": "B"
+          },
+          {
+            "step": "3",
+            "round": "1",
+            "action": "register",
+            "node": "C"
+          },
+          {
+            "step": "4",
+            "round": "3",
+            "action": "fund",
+            "payer": "P",
+            "deposit_micro_usdc": "120000000",
+            "earmark_micro_usdc": "0"
+          },
+          {
+            "step": "5",
+            "round": "3",
+            "action": "redeem",
+            "ticket": "t1",
+            "payer": "P",
+            "node": "A",
+            "created_round": "3",
+            "face_micro_usdc": "40000000"
+          },
+          {
+            "step": "6",
+            "round": "3",
+            "action": "redeem",
+            "ticket": "t2",
+            "payer": "P",
+            "node": "B",
+            "created_round": "3",
+            "face_micro_usdc": "80000000"
+          },
+          {
+            "step": "7",
+            "round": "3",
+            "action": "buy",
+            "usdc_micro_usdc": "10000000",
+            "lpt_wei": "2000000000000000000"
+          },
+          {
+            "step": "8",
+            "round": "4",
+            "action": "observe_stake",
+            "node": "A"
+          },
+          {
+            "step": "9",
+            "round": "4",
+            "action": "fund",
+            "payer": "P",
+            "deposit_micro_usdc": "60000000",
+            "earmark_micro_usdc": "0"
+          },
+          {
+            "step": "10",
+            "round": "4",
+            "action": "redeem",
+            "ticket": "t3",
+            "payer": "P",
+            "node": "C",
+            "created_round": "4",
+            "face_micro_usdc": "60000000"
+          },
+          {
+            "step": "11",
+            "round": "4",
+            "action": "buy",
+            "usdc_micro_usdc": "80000000",
+            "lpt_wei": "16000000000000000000"
+          },
+          {
+            "step": "12",
+            "round": "5",
+            "action": "observe_stake",
+            "node": "A"
+          }
+        ]
+      },
+      "expected": {
+        "bought_wei": {
+          "3": {
+            "bonded_wei": {
+              "A": "666666666666666666",
+              "B": "1333333333333333333"
+            }
+          },
+          "4": {
+            "bonded_wei": {
+              "A": "3333333358333333020",
+              "B": "6666666716666666041",
+              "C": "5999999925000000937"
+            }
+          }
+        },
+        "owed_micro_usdc": {
+          "A": "0",
+          "B": "0",
+          "C": "0"
+        },
+        "lpt_wei": {
+          "Treasury": "3"
+        },
+        "lpt_supply_wei": "10000000000000000000000000",
+        "observed": [
+          {
+            "step": "8",
+            "stake_wei": "666666666666666666"
+          },
+          {
+            "step": "12",
+            "stake_wei": "4000000024999999686"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bond-price",
+      "kind": "buyback",
+      "inputs": {
+        "lpt_supply_wei": "10000000000000000000000000",
+        "steps": [
+          {
+            "step": "1",
+            "round": "1",
+            "time": "0",
+            "action": "seed",
+            "usdc_micro_usdc": "1000000",
+            "lpt_wei": "293"
+          },
+          {
+            "step": "2",
+            "round": "1",
+            "time": "0",
+            "action": "poke"
+          },
+          {
+            "step": "3",
+            "round": "1",
+            "time": "0",
+            "action": "job",
+            "face_micro_usdc": "13980"
+          },
+          {
+            "step": "4",
+            "round": "1",
+            "time": "3600",
+            "action": "buy"
+          }
+        ]
+      },
+      "expected": {
+        "bought": [
+          {
+            "step": "4",
+            "usdc_in_micro_usdc": "6894",
+            "lpt_out_wei": "2",
+            "burned_wei": "0"
+          }
+        ],
+        "held_micro_usdc": "96",
+        "lpt_supply_wei": "10000000000000000000000000"
+      }
+    }
+  ]
+}
