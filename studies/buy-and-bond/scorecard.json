@@ -10,7 +10,7 @@
    }
   ]
  },
- "core": "7a7493f64cab8086e430bff2174f8f3721a2d2bc",
+ "core": "1217a6b069972ab0093855434e07358d4e3d342d",
  "entries": [
   {
    "key": "no_stake.jobs",
@@ -476,7 +476,7 @@
     "kinds.operators.lpt_wei": "298652860983973010",
     "kinds.delegators.usdc_micro_usdc": 0,
     "kinds.delegators.lpt_wei": "0",
-    "kinds.unallocated_wei": "-298652860983973010",
+    "kinds.unallocated_wei": "0",
     "owners.usdc_micro_usdc": {
      "rows": {
       "atlas-operator": 520000,
@@ -577,7 +577,7 @@
     "kinds.operators.lpt_wei": "298652860983973010",
     "kinds.delegators.usdc_micro_usdc": 0,
     "kinds.delegators.lpt_wei": "0",
-    "kinds.unallocated_wei": "-298652860983973010",
+    "kinds.unallocated_wei": "0",
     "owners.usdc_micro_usdc": {
      "rows": {
       "atlas-operator": 520000,
@@ -665,7 +665,7 @@
     "kinds.operators.lpt_wei": "298652860983973010",
     "kinds.delegators.usdc_micro_usdc": 0,
     "kinds.delegators.lpt_wei": "0",
-    "kinds.unallocated_wei": "-298652860983973010",
+    "kinds.unallocated_wei": "0",
     "owners.usdc_micro_usdc": {
      "rows": {
       "atlas-operator": 0,
@@ -751,7 +751,7 @@
     "kinds.operators.lpt_wei": "298652860983973010",
     "kinds.delegators.usdc_micro_usdc": 0,
     "kinds.delegators.lpt_wei": "0",
-    "kinds.unallocated_wei": "-298652860983973010",
+    "kinds.unallocated_wei": "0",
     "owners.usdc_micro_usdc": {
      "rows": {
       "atlas-operator": 0,
@@ -1034,8 +1034,8 @@
      "highest": "0"
     },
     "kinds.unallocated_wei": {
-     "lowest": "-298652860983973010",
-     "highest": "-298652860983973010"
+     "lowest": "0",
+     "highest": "0"
     },
     "owners.usdc_micro_usdc": {
      "rows": {
@@ -1176,8 +1176,8 @@
      "highest": "0"
     },
     "kinds.unallocated_wei": {
-     "lowest": "-298652860983973010",
-     "highest": "-298652860983973010"
+     "lowest": "0",
+     "highest": "0"
     },
     "owners.usdc_micro_usdc": {
      "rows": {
@@ -1216,5 +1216,5 @@
    }
   }
  ],
- "digest": "72451bab9ac0f5957893cf7a64c56b263f9b2b5162d03be7c71d5e2a3120a9c5"
+ "digest": "99e5712a69d89a61e5807f3c52a02127976420d1b05ed660e48b61d64d780353"
 }
