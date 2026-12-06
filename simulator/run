@@ -369,6 +369,12 @@ def main(argv: list[str]) -> int:
     if way is None:
         say(json.dumps(estimate.live(s).as_json(s.name)))
         return 0
+    if way is live:
+        try:
+            scenario.live_way(s)  # before anything is fetched or built
+        except scenario.ScenarioError as error:
+            say(f"refused: {error}")
+            return 1
 
     def stopped(*_):
         raise KeyboardInterrupt

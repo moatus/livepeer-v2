@@ -3,8 +3,8 @@
 It computes no rule. The run is one calculator ledger (reference.Ledger),
 stepped as the run goes, and every act becomes its steps: a job is k
 `redeem` steps of its node's face, created and redeemed in the round it was
-sent; a transfer, a claim and a withdrawal of parts are the steps of the
-same names; a [deployment] value is the authority's `announce` at setup,
+sent; a transfer, a claim, a withdrawal of parts, an unbond and a
+withdrawal of unbonded LPT are the steps of the same names; a [deployment] value is the authority's `announce` at setup,
 and the file's round 1 is the round after the one the calculator says it
 counts from. Every figure is the calculator's:
 
@@ -22,6 +22,11 @@ counts from. Every figure is the calculator's:
 - a holder's bonds staying at each node (`staying_by_holder`) and the
   parts it may withdraw: the positive parts of each claim (`part_holders`)
   it has not withdrawn;
+- the unbonded LPT a holder may withdraw now, from `withdraw_unbonded` on a
+  copy of the ledger;
+- what an operator with cash received in a round, its payout's
+  `paid_micro_usdc` at the round's end less at the end of the round before,
+  and its LPT on hand, its account's `lpt_wei` less all it has sold;
 - the rounds a node may claim: of its ended rounds with fees and stake, not
   yet claimed, those whose claim the calculator takes on a probe of the
   ledger that shares its round snapshots, which do not change. One the
@@ -40,8 +45,10 @@ What it assumes, against a run on a chain: a job settles in the round it
 was sent; the jobs sent at once in a round all overlap, so an offer serves
 as many of them as its capacity and refuses the rest `no_capacity`, booking
 nothing, while jobs sent one after another never overlap; no latency, no
-gas. Any other act on stake (bond, unbond, rebond, withdraw-unbonded,
-withdraw-fees) stops the run: the fast world has no ledger step for it.
+gas. Any other act on stake (bond, rebond, withdraw-fees) stops the run:
+the fast world has no ledger step for it. A sale at the file's stated
+price is the simulator's own and no ledger step: it receives
+floor(lpt_wei x price / 10^18) micro-USDC.
 With [buyback] buys = "on_schedule", every round's market step is the
 calculator's buyback case (record.market_steps) at the fast way's times: the
 seed at 0 and the poke at 1 in the setup round, and each round's step at
@@ -86,7 +93,7 @@ import os
 import figures
 import record
 import scenario
-from world import VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, addressing, fails
+from world import SELL, VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, addressing, fails
 
 AUTHORITY = "G"  # the Parameters' authority, which announces [deployment]
 # R-25's group numbers, by the names scenario.ADJUSTABLE gives them.
@@ -103,7 +110,7 @@ KEEPER_STAND_IN = ("A stopped keeper is not shown: without blocks a late round c
                    " counts rounds started (R-18) ([[faults]])")
 TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
 # Acts on stake the fast world carries, as the calculator's ledger steps.
-CARRIED = ("transfer", "claim", "withdraw-parts", *VALIDATOR_ACTS)
+CARRIED = ("transfer", "claim", "withdraw-parts", "unbond", "withdraw-unbonded", *VALIDATOR_ACTS)
 # A node's acts on its terms and offers the fast world carries: the first two as ledger steps.
 OPERATED = ("set-cut", "set-fee-share", "offer", "withdraw-offer")
 # Builder Core's failure kind for a job the node took payment for and whose
@@ -147,9 +154,15 @@ class FastWorld:
         self.fees_by_round: dict[str, list[int]] = {o.name: [] for o in s.orchestrators}
         self.unclaimed: dict[str, list[int]] = {o.name: [] for o in s.orchestrators}
         self.claimed: dict[str, list[int]] = {o.name: [] for o in s.orchestrators}
-        # Each delegator's parts it may withdraw: by node, the claimed rounds, in order, whose stored
-        # part is above zero and that it has not withdrawn. A stored part does not change.
+        # Each holder's parts it may withdraw, every delegator's and each operator's acting on its cash: by
+        # node, the claimed rounds, in order, whose stored part is above zero and that it has not withdrawn.
+        # A stored part does not change.
         self.parts: dict[str, dict[str, list[int]]] = {d.name: {} for d in s.delegators}
+        self.parts.update({o.name: {} for o in s.orchestrators if o.strategy == scenario.SHORT})
+        # Each operator with cash: its payout's USDC paid to the last round's end, and the LPT it has sold.
+        self.cash = {o.name: {"paid": 0, "sold_wei": 0} for o in s.orchestrators if o.cash_micro_usdc is not None}
+        self.unbonded: set[str] = set()  # the holders with an unbond that succeeded
+        self.withdrawable: tuple[int, dict[str, int]] | None = None
         self.public: tuple[int, dict[str, NodeView]] | None = None
         self.bonds_by_holder: dict[str, dict[str, int]] | None = None  # the ledger's, until a step may change them
         self.app_names = {a.name for a in s.apps}
@@ -352,6 +365,10 @@ class FastWorld:
         nodes = self.public[1]
         if name in self.parts:
             me = self.holder(name)
+            if name in self.nodes:  # an operator acting on its cash: also its unbonded LPT it may withdraw
+                me["withdrawable_wei"] = self.withdrawable_now(name)
+            if name in self.votes:
+                me.update(member=name in self.observe([])[0], votes=dict(self.votes[name]))
         elif name in self.votes:
             me = {"member": name in self.observe([])[0], "votes": dict(self.votes[name])}
         elif name in self.app_names:
@@ -407,6 +424,21 @@ class FastWorld:
         parts = self.parts[name]
         due = {node: list(parts[node]) for node in sorted(parts, key=str.encode) if parts[node]}
         return {"bonds_wei": {n: mine[n] for n in self.nodes if n in mine}, "parts_due": due}
+
+    def withdrawable_now(self, name: str) -> int:
+        """The unbonded LPT a holder may withdraw now: what the calculator's
+        withdraw_unbonded would give it, on one copy of the ledger a round."""
+        if name not in self.unbonded:
+            return 0
+        r = self.chain_round
+        if self.withdrawable is None or self.withdrawable[0] != r:
+            probe, out = copy.deepcopy(self.ledger), {}
+            for holder in sorted(self.unbonded, key=str.encode):
+                before = int(probe.result()["lpt_wei"][holder])
+                got = probe.apply({"step": "probe", "round": str(r), "action": "withdraw_unbonded", "holder": holder})
+                out[holder] = 0 if got else int(probe.result()["lpt_wei"][holder]) - before
+            self.withdrawable = (r, out)
+        return self.withdrawable[1][name]
 
     def apply(self, act: Job) -> dict:
         """A job as k redeem steps of its node's face: its outcome, the
@@ -506,6 +538,14 @@ class FastWorld:
                 self.terms[a["node"]][act.act == "set-fee-share"] = value
         elif act.act == "transfer":
             got = self.step(r, "transfer", holder=act.who, **{"from": a["from"]}, to=a["to"], amount_wei=str(a["amount_wei"]))
+        elif act.act == "unbond":
+            got = self.step(r, "unbond", holder=act.who, node=a["node"], amount_wei=str(a["amount_wei"]))
+            if got is None:
+                self.unbonded.add(act.who)
+                self.withdrawable = None
+        elif act.act == "withdraw-unbonded":
+            got = self.step(r, "withdraw_unbonded", holder=act.who)
+            self.withdrawable = None
         elif act.act == "claim":
             score = self.observe([a["node"]])[1][a["node"]] if self.validating else figures.SCORE
             got = self.step(r, "claim", caller=act.who, node=a["node"], earned_round=str(a["earned_round"]),
@@ -531,6 +571,19 @@ class FastWorld:
         if got is not None:
             return {"outcome": "refused", "code": got["code"], "results": {}}
         return {"outcome": "succeeded", "code": None, "results": results}
+
+    def sell(self, r: int, act: StakeAct) -> dict:
+        """A sale of whole LPT at the file's stated price, at the market step:
+        no pool trade and no ledger step. Its line; a sale that would receive
+        nothing stops the run."""
+        if act.act != SELL or act.who not in self.cash:
+            raise FastWorldError(f"{act!r}: only an operator with cash sells, at the file's stated price")
+        price = self.s.lpt_price_micro_usdc
+        out = act.args["lpt_wei"] * price // scenario.LPT_WEI
+        if not out:
+            raise record.RecordError(f"{act.who}'s sale of {act.args['lpt_wei']} wei of LPT in round {r} would receive nothing")
+        self.cash[act.who]["sold_wei"] += act.args["lpt_wei"]
+        return record.sell_line(r, act, price, out)
 
     def announce_group(self, a: scenario.Announcement) -> dict:
         """The authority's announcement of one group in this chain round, as
@@ -751,6 +804,16 @@ class FastWorld:
         out["held_after_micro_usdc"] = calc["held_micro_usdc"]
         return out
 
+    def cash_read(self, out: dict) -> dict[str, dict[str, int]]:
+        """Each operator with cash at the round's end, from the ledger's
+        result: its payout's USDC paid in the round, and its LPT on hand."""
+        read = {}
+        for n, x in self.cash.items():
+            paid = int(out["paid_micro_usdc"].get(n, 0))  # its payout is its node's own name
+            read[n] = {"received": paid - x["paid"], "lpt_wei": int(out.get("lpt_wei", {}).get(n, 0)) - x["sold_wei"]}
+            x["paid"] = paid
+        return read
+
     def explored(self, last: bool = False) -> list[tuple[int, dict]]:
         """No explorer: no figures of it."""
         return []
@@ -766,7 +829,8 @@ class FastWorld:
         if {n: sum(g * c for g, c in t.items()) for n, t in self.tickets.items() if t} != fees:
             raise FastWorldError(f"chain round {r}: the jobs' tickets do not add up to the round's fees")
         read = RoundRead(r, fees, self.stake, self.settled, minted_wei=self.minted, tickets_micro_usdc=self.tickets,
-                         market=self.market_read, offers={n: dict(v) for n, v in self.offers.items()})
+                         market=self.market_read, offers={n: dict(v) for n, v in self.offers.items()},
+                         cash=self.cash_read(out) if self.cash else None)
         if self.bb is not None:
             self.lines.append({"chain_round": r, "orchestrators": {n: {"tickets_micro_usdc": {str(g): k for g, k in x.items()}}
                                                                    for n, x in self.tickets.items()}})

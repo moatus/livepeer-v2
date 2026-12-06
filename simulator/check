@@ -2388,7 +2388,9 @@ def check_fast_stake(_: scenario.Scenario) -> None:
         acts, rounds, _ = fast_run(s, text, Path(tmp), w)
     start = w.run_record()
     moves = [a for a in acts if a["act"] != "job"]
-    count = {k: sum(1 for a in moves if a["act"] == k) for k in fast.CARRIED if k not in world.VALIDATOR_ACTS}
+    # A holder's acts the fast world carries; an operator's unbond and withdrawal of it are operator-cash.toml's.
+    count = {k: sum(1 for a in moves if a["act"] == k) for k in fast.CARRIED
+             if k not in (*world.VALIDATOR_ACTS, "unbond", "withdraw-unbonded")}
     expect("[deployment] in force from", (start["first_chain_round"], {c["counts_from_chain_round"] for c in start["changed_parameters"]}),
            (9, {8}))
     expect("every act on stake succeeded", ({a["outcome"] for a in moves}, all(count.values())), ({"succeeded"}, True))
@@ -4267,6 +4269,135 @@ back_round = 4
 """
 
 
+def check_operator_cash(_: scenario.Scenario) -> None:
+    """operator-cash.toml (formats/README.md, "Operators that act on their
+    cash"), run the fast way in its three cases: short, ample and staked.
+    The table and round 3's lines; the staked case's unbond, claims, parts,
+    sales and the principal withdrawn in round 24 and sold in round 25, each
+    `received` and `lpt_wei` the ledger replay's; the reader's sums; and
+    the refusals of the keys, the price and a live run."""
+    path = FORMATS / "operator-cash.toml"
+    text = path.read_text()
+    cases = {"short": text, "ample": text.replace("cash_micro_usdc = 300000 ", "cash_micro_usdc = 3000000"),
+             "staked": text.replace("self_stake_lpt = 0\n", "self_stake_lpt = 100\n")}
+    expect("operator-cash.toml's cases differ from it", [c != text for c in cases.values()], [False, True, True])
+    got = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, case in cases.items():
+            s = scenario.parse(case)
+            rec = fast_record(s, case, Path(tmp))
+            got[name] = (s, rec.run, rec.acts, rec.rounds)
+            expect(f"operator-cash.toml, {name}: the fast way, every round", (rec.run["outcome"]["code"], len(rec.rounds)),
+                   (record.RECONCILED, 25))
+    held = {n: [line["orchestrators"]["atlas"]["cash"]["held"] for line in g[3]] for n, g in got.items()}
+    own = {n: [a for a in g[2] if a["who"] == "atlas" and a["act"] not in ("job", "publish", "clear")] for n, g in got.items()}
+    # The note's table: 300,000 stays in rounds 1 and 2 (equal in 2) and leaves in 3; 3,000,000 stays throughout.
+    expect("the short case: held, and atlas' acts", (held["short"], own["short"]),
+           ([200000, 100000] + [0] * 23, [{"round": 3, "who": "atlas", "act": "withdraw-offer", "capability": "caption",
+                                           "outcome": "succeeded", "reason": "short"}]))
+    expect("the ample case: held, and atlas' acts", (held["ample"], own["ample"]),
+           ([3000000 - 100000 * r for r in range(1, 26)], []))
+    _, _, acts, rounds = got["short"]
+    three = json.dumps(rounds[2]["orchestrators"]["atlas"], separators=(",", ":"))
+    expect("round 3: atlas' node ends", three.endswith('"offers":{},"switches":[],"cash":{"received":500000,"sold_wei":"0",'
+                                                      '"sales":0,"held":0,"lpt_wei":"0"}}'), True)
+    expect("borealis keeps no cash", [line["orchestrators"]["borealis"].get("cash") for line in rounds], [None] * 25)
+    expect("from round 4 studio's jobs go to borealis",
+           {a["to"] for a in acts if a["act"] == "job" and a["round"] >= 4}, {"borealis"})
+    # The staked case.
+    s, run, acts, rounds = got["staked"]
+    mine = own["staked"]
+    at = lambda act: [a["round"] for a in mine if a["act"] == act]  # noqa: E731
+    cash = [line["orchestrators"]["atlas"]["cash"] for line in rounds]
+    expect("the staked case: its unbond in round 3", [a for a in mine if a["act"] == "unbond"],
+           [{"round": 3, "who": "atlas", "act": "unbond", "node": "atlas", "amount_wei": "100000000000000000000",
+             "outcome": "succeeded", "reason": "short"}])
+    expect("the staked case: atlas' stake, 0 from round 4",
+           [line["orchestrators"]["atlas"]["stake_wei"] for line in rounds], ["100000000000000000000"] * 3 + ["0"] * 22)
+    expect("the staked case: claims, parts, withdrawals of unbonded LPT and sales by round",
+           (at("claim"), at("withdraw-parts"), at("withdraw-unbonded"), at("sell")),
+           ([8, 9, 10], [9, 10, 11], [24], [10, 11, 12, 25]))
+    expect("the staked case: every act succeeded, each with its reason",
+           {(a["act"], a["outcome"], a["reason"]) for a in mine},
+           {("withdraw-offer", "succeeded", "short"), ("unbond", "succeeded", "short"), ("claim", "succeeded", "due"),
+            ("withdraw-parts", "succeeded", "due"), ("withdraw-unbonded", "succeeded", "due"), ("sell", "succeeded", "holds_lpt")})
+    expect("the staked case: 100 LPT withdrawn in round 24", int(cash[23]["lpt_wei"]) - int(cash[22]["lpt_wei"]), 100 * scenario.LPT_WEI)
+    expect("the staked case: round 25 sells 100 LPT for 400,000,000",
+           [(a["lpt_wei"], a["usdc_out_micro_usdc"]) for a in mine if a["act"] == "sell" and a["round"] == 25],
+           [("100000000000000000000", 400000000)])
+    # received and lpt_wei are the ledger replay's in every round: a changed digit in any round is CALCULATOR_DIFFERS.
+    for r in (1, 10, 24):
+        for key, value in (("received", cash[r - 1]["received"] + 1), ("lpt_wei", str(int(cash[r - 1]["lpt_wei"]) + 1))):
+            bad = copy.deepcopy(rounds)
+            bad[r - 1]["orchestrators"]["atlas"]["cash"][key] = value
+            expect(f"the staked case, round {r}: {key} one more than the replay's",
+                   (record.reconcile(s, run, acts, bad)["code"], record.reconcile(s, run, acts, bad)["round"]),
+                   (record.CALCULATOR_DIFFERS, r))
+    # The reader's sums: held follows from the line before; sales and sold_wei are its sale lines'.
+    record.check_rollups(s, acts, rounds)
+    for r, key, value in ((5, "held", 1), (10, "sales", 1), (10, "sold_wei", "1")):
+        bad = copy.deepcopy(rounds)
+        x = bad[r - 1]["orchestrators"]["atlas"]["cash"]
+        x[key] = x[key] + value if isinstance(value, int) else str(int(x[key]) + 1)
+        try:
+            record.check_rollups(s, acts, bad)
+            FAILURES.append(f"a round-{r} {key} one more than its lines give was taken")
+        except record.RecordError as error:
+            expect(f"a round-{r} {key} one more than its lines give", f"round {r}:" in str(error), True)
+    sale = next(a for a in acts if a["act"] == "sell")
+    for what, line in (("a sale's proceeds one more", {**sale, "usdc_out_micro_usdc": sale["usdc_out_micro_usdc"] + 1}),
+                       ("a sale of part of an LPT", {**sale, "lpt_wei": str(int(sale["lpt_wei"]) + 1)}),
+                       ("a sale without its reason", {k: v for k, v in sale.items() if k != "reason"})):
+        try:
+            record.check_act(line)
+            FAILURES.append(f"{what} was read")
+        except record.RecordError:
+            pass
+    claim = next(a for a in acts if a["act"] == "claim")
+    stray = [{**a, "who": "borealis", "node": "borealis"} if a is claim else a for a in acts]
+    expect("a reason on an act of an operator that does not act on its cash",
+           "only a leave_when_short" in (record.holds_together(s, run, stray, rounds) or ""), True)
+    w = fast.FastWorld(s)
+    try:
+        w.sell(1, world.StakeAct("atlas", world.SELL, {"lpt_wei": 10**11}, "holds_lpt"))
+        FAILURES.append("a sale that receives nothing was made")
+    except record.RecordError:
+        pass
+    # The keys' refusals beyond the wrong files, and each pool file's own rule.
+    refused(("cover_rounds 0", text.replace("cover_rounds = 2", "cover_rounds = 0")),
+            ("cover_rounds 841", text.replace("cover_rounds = 2", "cover_rounds = 841")),
+            ("cover_rounds missing", text.replace("cover_rounds = 2\n", "")),
+            ("cash below 0", text.replace("cash_micro_usdc = 300000", "cash_micro_usdc = -1")),
+            ("cash not a whole number", text.replace("cash_micro_usdc = 300000", "cash_micro_usdc = 1.5")),
+            ("a price of 0", text.replace("lpt_price_micro_usdc = 4000000", "lpt_price_micro_usdc = 0")),
+            code=scenario.SCENARIO_UNREADABLE)
+    expect("cover_rounds 840 and cash 0 read", [(o.cover_rounds, o.cash_micro_usdc) for o in scenario.parse(
+        text.replace("cover_rounds = 2", "cover_rounds = 840").replace("cash_micro_usdc = 300000", "cash_micro_usdc = 0")).orchestrators],
+        [(840, 0), (0, None)])
+    for name, says in (("SCENARIO_UNREADABLE-price-with-pool.toml", "is given while"),
+                       ("SCENARIO_UNREADABLE-short-with-pool.toml", "is not built")):
+        try:
+            scenario.read(FORMATS / "wrong" / name)
+        except scenario.ScenarioError as error:
+            expect(f"wrong/{name} is refused for its own rule", says in error.detail, True)
+    # The live way: the reader takes the file, and a live run refuses it before anything is fetched or built.
+    live = FORMATS / "wrong" / "live" / "SCENARIO_UNREADABLE-cash.toml"
+    expect("wrong/live/: the reader takes each file", [scenario.read(x).name for x in sorted(live.parent.glob("*.toml"))],
+           ["live-cash"])
+    run_command = run_module()
+    fetched = []
+    out = io.StringIO()
+    def prepare(*args):
+        fetched.append(args)
+        raise run_command.upstream.NotReady("this check fetches and builds nothing")
+    with (mock.patch.object(run_command.upstream, "prepare", prepare),
+          mock.patch.object(run_command, "live", lambda *a: fetched.append(a)), contextlib.redirect_stdout(out)):
+        code_ = run_command.main([str(live)])
+        code_price = run_command.main([str(path)])
+    expect("a live run of an operator's cash, and of a stated price: refused, before anything is fetched or built",
+           (code_, code_price, out.getvalue().count("refused: SCENARIO_UNREADABLE"), fetched), (1, 1, 2, []))
+
+
 def fault_run(text: str, into: Path, w: fast.FastWorld | None = None) -> tuple[scenario.Scenario, Path]:
     s = scenario.parse(text)
     return s, fast_record(s, text, into, w).folder
@@ -5143,6 +5274,7 @@ def steps(s: scenario.Scenario) -> int:
                        ("the market on a chain", check_live_market),
                        ("what is held just after a buy", check_held_at_buy),
                        ("orchestrators that act", check_operators),
+                       ("operators that act on their cash", check_operator_cash),
                        ("faults: the example and the fast way", check_fault_format),
                        ("faults: the stop's moment and the cohort", check_stop_moment),
                        ("faults: what a fault excuses", check_fault_reconcile),

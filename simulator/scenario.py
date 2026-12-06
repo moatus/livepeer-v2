@@ -28,6 +28,7 @@ LPT_WEI = 10**18
 MILLION = 10**6
 MAX_FACES = 100  # a price is 1 to 100 whole faces of its node
 ONE_AFTER_ANOTHER, AT_ONCE = "one_after_another", "at_once"  # an app's `send`
+SHORT = "leave_when_short"  # the strategy that acts on its operator's cash
 STAY = "stay_with_last"  # the route whose option, first_route, names another route
 # An app's `via`: Builder Core embedded (the default), or the inference gateway,
 # whose task is `steps` calls one after another, each carrying the last answer.
@@ -39,7 +40,7 @@ DEPLOYMENT = "full-local.json"  # the deployment a live run pins, in deployments
 # delegator strategy's options are in strategies.STRATEGIES, beside the strategy.
 OPTIONS = {"switch_capability": ("patience_rounds",), "draw_stake": ("step_millionths",),
            "leave_when_unpaid": ("unpaid_rounds", "least_fees_micro_usdc"), "flip_terms": ("flip_rounds",),
-           "set_terms": ("reward_cut_millionths", "fee_kept_millionths")}
+           "set_terms": ("reward_cut_millionths", "fee_kept_millionths"), "leave_when_short": ("cover_rounds",)}
 # Each validator strategy's options, the same way: required ones, then optional ones.
 VALIDATOR_OPTIONS = {"late": (("late_rounds",), ()), "colluding": ((), ("validator_group",))}
 
@@ -116,6 +117,10 @@ class Orchestrator:
     reward_cut_millionths: int = 0  # set_terms' options: the reward cut and fee share it holds
     fee_kept_millionths: int = 0
     owner: str | None = None  # the actor whose accounts it is among, for the report only; in no view
+    # Its operator's working capital at the start, micro-USDC: None keeps no cash
+    # (formats/README.md, "Operators that act on their cash").
+    cash_micro_usdc: int | None = None
+    cover_rounds: int = 0  # leave_when_short's option: the rounds of its last loss its cash must cover
 
     def terms(self, capability: str) -> Offer | None:
         """Its terms for a capability: of its offers, else of may_offer."""
@@ -258,6 +263,8 @@ class Scenario:
     traders: tuple[Trader, ...] = ()
     announcements: tuple[Announcement, ...] = ()  # in the order they are sent
     faults: tuple[Fault, ...] = ()  # in the file's order
+    # The stated price a leave_when_short operator sells its LPT at, micro-USDC per whole LPT; None when not set.
+    lpt_price_micro_usdc: int | None = None
 
     @property
     def gateway_apps(self) -> tuple[App, ...]:
@@ -311,7 +318,7 @@ def draw(seed: int, name: str, round_: int, purpose: str) -> int:
 
 TOP = {"name": str, "seed": int, "rounds": int, "capabilities": dict,
        "orchestrators": list, "apps": list, "delegators": list, "deployment": dict,
-       "buyback": dict, "traders": list, "announcements": list, "faults": list}
+       "buyback": dict, "traders": list, "announcements": list, "faults": list, "lpt_price_micro_usdc": int}
 TOP_REQUIRED = ("name", "seed", "rounds", "capabilities")
 CAPABILITY = {"runner": str, "hold_ms": int}
 # An orchestrator's or app's `count` is read by members(), before its entry.
@@ -319,7 +326,8 @@ ORCHESTRATOR = {"name": str, "self_stake_lpt": int, "offers": list, "ticket_face
                 "may_offer": list, "enter_round": int, "switch_cost_micro_usdc": int, "patience_rounds": int,
                 "step_millionths": int, "unpaid_rounds": int, "least_fees_micro_usdc": int,
                 "validator": str, "late_rounds": int, "validator_group": str, "fail_millionths": int,
-                "flip_rounds": int, "reward_cut_millionths": int, "fee_kept_millionths": int, "owner": str}
+                "flip_rounds": int, "reward_cut_millionths": int, "fee_kept_millionths": int, "owner": str,
+                "cash_micro_usdc": int, "cover_rounds": int}
 OFFER = {"capability": str, "price_micro_usdc": int, "capacity": int, "cost_micro_usdc": int}
 APP = {"name": str, "budget_micro_usdc": int, "route": str, "demand": dict, "vary_millionths": int,
        "demand_from": list, "send": str, "first_route": str, "owner": str, "via": str, "steps": int}
@@ -353,11 +361,13 @@ OPTIONAL = {"ticket_face_micro_usdc", "vary_millionths", "count", "demand_from",
             "first_route", "buys", "may_offer", "enter_round",
             "switch_cost_micro_usdc", "patience_rounds", "step_millionths", "unpaid_rounds", "least_fees_micro_usdc",
             "validator", "late_rounds", "validator_group", "fail_millionths", "flip_rounds", "owner",
-            "reward_cut_millionths", "fee_kept_millionths", "via", "steps"}
+            "reward_cut_millionths", "fee_kept_millionths", "via", "steps", "cash_micro_usdc", "cover_rounds",
+            "lpt_price_micro_usdc"}
 # Whole numbers that must be at least one; every other whole number is at least zero.
 POSITIVE = {"rounds", "capacity", "ticket_face_micro_usdc", "count", "pool_usdc_micro_usdc", "pool_lpt",
             "usdc_in_micro_usdc", "lpt_in", "add_usdc_micro_usdc", "add_lpt", "enter_round", "patience_rounds",
-            "step_millionths", "unpaid_rounds", "late_rounds", "flip_rounds", "steps"}
+            "step_millionths", "unpaid_rounds", "late_rounds", "flip_rounds", "steps", "cover_rounds",
+            "lpt_price_micro_usdc"}
 
 
 def read(path: str | Path) -> Scenario:
@@ -425,6 +435,8 @@ def parse(text: str) -> Scenario:
         if raw.get("fail_millionths", 0) > MILLION:
             raise ScenarioError(SCENARIO_UNREADABLE, name, "fail_millionths is at most 1000000")
         options(raw, strategy)
+        if strategy == SHORT and "cash_micro_usdc" not in raw:
+            raise ScenarioError(SCENARIO_UNREADABLE, name, f"{SHORT} acts on its cash: it needs cash_micro_usdc")
         if not raw.get("enter_round", 1) <= top["rounds"]:
             raise ScenarioError(SCENARIO_UNREADABLE, name, f"enter_round is 1 to {top['rounds']}")
         orchestrators.append(Orchestrator(name, raw["self_stake_lpt"], face, tuple(checked["offers"]), strategy,
@@ -435,7 +447,7 @@ def parse(text: str) -> Scenario:
                                           raw.get("late_rounds", 0), raw.get("validator_group", ""),
                                           raw.get("fail_millionths", 0), raw.get("flip_rounds", 0),
                                           raw.get("reward_cut_millionths", 0), raw.get("fee_kept_millionths", 0),
-                                          owner(raw, name)))
+                                          owner(raw, name), raw.get("cash_micro_usdc"), raw.get("cover_rounds", 0)))
         if orchestrators[-1].enter_round > 1 and not orchestrators[-1].self_stake_lpt:
             raise ScenarioError(SCENARIO_UNREADABLE, name, "a node that enters later bonds its own stake: self_stake_lpt"
                                 " is at least one")
@@ -518,10 +530,42 @@ def parse(text: str) -> Scenario:
     if traders and not (pool and pool.buys == "on_schedule"):
         raise ScenarioError(SCENARIO_UNREADABLE, traders[0].name, 'a trader needs [buyback] with buys = "on_schedule"')
     changed = deployment(top.get("deployment", {}))
+    sells(top, orchestrators, pool)
     return Scenario(top["name"], top["seed"], top["rounds"], capabilities,
                     tuple(orchestrators), tuple(apps), tuple(delegators), changed, pool, hold_ms, tuple(traders),
                     calendar(table_list(top, "announcements"), changed, top["rounds"]),
-                    faults(table_list(top, "faults"), {o.name: o.enter_round for o in orchestrators}, top["rounds"]))
+                    faults(table_list(top, "faults"), {o.name: o.enter_round for o in orchestrators}, top["rounds"]),
+                    top.get("lpt_price_micro_usdc"))
+
+
+def sells(top: dict, orchestrators: list, pool: Buyback | None) -> None:
+    """leave_when_short sells its LPT at the file's stated price: the price is
+    given with such an operator and with no other file. Its sale to the test
+    pool is not built: with buys on schedule the file is refused."""
+    seller = next((o.name for o in orchestrators if o.strategy == SHORT), None)
+    priced, pooled = "lpt_price_micro_usdc" in top, bool(pool and pool.buys == "on_schedule")
+    if seller and pooled and priced:
+        raise ScenarioError(SCENARIO_UNREADABLE, seller, f'lpt_price_micro_usdc is given while [buyback] buys = "on_schedule"'
+                            f" prices {SHORT}'s sales")
+    if seller and pooled:
+        raise ScenarioError(SCENARIO_UNREADABLE, seller, f'{SHORT} with [buyback] buys = "on_schedule": its sale to the'
+                            " test pool is not built")
+    if seller and not priced:
+        raise ScenarioError(SCENARIO_UNREADABLE, seller, f"{SHORT} sells its LPT at lpt_price_micro_usdc, which is missing")
+    if not seller and priced:
+        raise ScenarioError(SCENARIO_UNREADABLE, "the file", f"lpt_price_micro_usdc prices the sales of a {SHORT}"
+                            " operator, and the file has none")
+
+
+def live_way(s: Scenario) -> None:
+    """What a live run refuses of a file the reader takes, before it fetches
+    or builds anything: an operator's cash and the stated price of a sale
+    (formats/README.md, "Operators that act on their cash") are the fast
+    way's alone."""
+    cash = next((o.name for o in s.orchestrators if o.cash_micro_usdc is not None), None)
+    if cash or s.lpt_price_micro_usdc is not None:
+        raise ScenarioError(SCENARIO_UNREADABLE, cash or "the file", "an operator's cash and the stated price of a sale"
+                            " are run the fast way only: a live run of them is not built")
 
 
 def gateway_app(raw: dict, name: str, demands: list[dict], capabilities: dict, orchestrators: list) -> None:
@@ -824,6 +868,8 @@ def options(raw: dict, strategy: str) -> None:
     for option in ("step_millionths", "reward_cut_millionths", "fee_kept_millionths"):
         if raw.get(option, 0) > MILLION:
             raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"{option} is at most 1000000")
+    if raw.get("cover_rounds", 0) > MOST_ROUNDS:
+        raise ScenarioError(SCENARIO_UNREADABLE, raw["name"], f"cover_rounds is at most {MOST_ROUNDS}")
 
 
 def delegator_options(raw: dict, takes: dict) -> tuple[tuple[str, int | str], ...]:

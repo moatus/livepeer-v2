@@ -388,8 +388,9 @@ At a round where one fault of a node ends and another begins, the starts come fi
 
 **The round's steps**, in both ways: (1) the faults that begin or end at this round; (2) the views; (3) the
 apps' jobs; (4) the orchestrators' and delegators' acts; (5) the
-authority's announcements; (6) the market step; (7) the round ends. A drain
-round runs steps 1 and 6 only.
+authority's announcements; (6) the market step, and after it the round's
+sales at a stated price ("Operators that act on their cash"); (7) the
+round ends. A drain round runs steps 1 and 6 only.
 
 **Strategies.** A strategy is a name; its options are keys of the entry
 that no other strategy takes, each required with it (`UNKNOWN_FIELD` on
@@ -588,6 +589,101 @@ round of the jobs. So `switch_capability` and `draw_stake`, which read the
 nodes' fees, may act a round later live than fast; `undercut` and
 `leave_when_unpaid` read offers and the operator's own record, which both
 ways give alike.
+
+**Operators that act on their cash.** An orchestrator entry, of any
+strategy, may give `cash_micro_usdc` (0 or more; not a whole number:
+`SCENARIO_UNREADABLE`): its operator's working capital at the start.
+Without it no cash is kept. Cash is the simulator's own bookkeeping, not a
+rule: the cash at a round's end, `held`, is the cash at the end of the
+round before (`cash_micro_usdc` before its first round), plus what it
+received, less its `cost`, plus its sales.
+
+- **Received** is only the USDC the ledger pays its payout in the round's
+  redemptions: its node's half less any fee-share pot (R-03, R-24), the
+  ledger's `paid_micro_usdc`, not `kept`. A fee pot, LPT it has not sold
+  and unbonded LPT still in its wait (R-15) are not cash.
+- A run without a chain settles a ticket in its job's round, so cash is
+  never better than the chain would allow under that assumption. Costs are
+  `cost`, paid in the round of the jobs. Both are stand-ins, listed in
+  run.json's `stand_ins` with the working capital and the stated price,
+  each only when the file sets it.
+
+A strategy for it, `leave_when_short`, needs `cash_micro_usdc`
+(`SCENARIO_UNREADABLE` without it), its option `cover_rounds` (1 to 840;
+missing or 0: `SCENARIO_UNREADABLE`; on another strategy: `UNKNOWN_FIELD`),
+and the file's top-level `lpt_price_micro_usdc` (1 or more, micro-USDC per
+whole LPT, no default), the price its sales are made at. The price is
+`SCENARIO_UNREADABLE` when missing with such an operator, and when given
+with no such operator. `leave_when_short` with `[buyback]` `buys =
+"on_schedule"` is `SCENARIO_UNREADABLE`, the price given beside it
+included: its sale to the test pool is not built.
+
+From the view it reads its own node's offers and `claimable_rounds`; its
+`me` holds, beside `own_by_round`, only its own records:
+`cash_micro_usdc`, its cash at the round's start (the last round line's
+`held`); `loss_micro_usdc`, its `cost` less what it received in its last
+ended round, at least 0; `lpt_wei`, the LPT it holds unsold (the last
+round line's); and, as a holder's, `bonds_wei`, its bond staying at each
+node, `parts_due`, and `withdrawable_wei`, the unbonded LPT it may withdraw
+now. It reads no rule's parameter and nothing of the pool, so it runs
+unchanged under any rule set. Each round:
+
+1. it claims as `claim_due` does, withdraws its parts due as `follow_fees`
+   does, and, when `withdrawable_wei` is above 0, takes
+   `withdraw-unbonded`; reason `due`;
+2. it sells every whole LPT of `lpt_wei`, if there is at least one; reason
+   `holds_lpt`. The sale is made at the market step, so LPT withdrawn in a
+   round is sold in the next;
+3. it is short when `cash_micro_usdc < cover_rounds x loss_micro_usdc`.
+   Then it withdraws every offer, in byte order, and unbonds its whole
+   bond staying at its node, if above 0; reason `short`. Otherwise it
+   stays, which is no act.
+
+Once it has left it never offers again, but it still claims, withdraws and
+sells. It never sets its reward cut or fee share, and never changes a
+price. It decides after the round's jobs are served, so under a steady
+loss *l* its `held` stays at 0 or above with `cover_rounds = 2` only when
+it starts with at least 2*l*: otherwise `held` goes below 0, an
+accounting deficit of costs paid beyond its cash, recorded as it is.
+
+A **sale** is of whole LPT at the stated price, a line of its own made at
+the market step, after the round's trader trades, in the file's order of
+operators:
+`{"round":r,"who":<node>,"act":"sell","lpt_wei":w,"price_micro_usdc":p,"outcome":"succeeded","usdc_out_micro_usdc":u,"reason":"holds_lpt"}`,
+where `u` is floor(`w` x `p` / 10^18). It is no pool trade and no ledger
+step. A sale that would receive nothing stops the run `INCOMPLETE`. A
+drain round sells nothing. Every other act of `leave_when_short` ends with
+`"reason"`, after what it carries; no other strategy's act has one. A run
+without a chain takes `unbond` and `withdraw-unbonded` as the calculator's
+ledger steps: an unbond counts from the next round, and its LPT is
+withdrawable from the round of the unbond plus the unbonding period
+(R-15).
+
+In the record, a node whose entry gives `cash_micro_usdc` has `cash` as
+the last key of its node in every round line:
+`{"received":int,"sold_wei":str,"sales":int,"held":int,"lpt_wei":str}`:
+what it received in the round, the LPT its sale lines of the round sold
+and what they brought, its cash at the round's end, and its LPT on hand,
+its account's LPT in the ledger less all it has sold. A node whose entry
+gives none has no `cash`. A file that sets none of these keys gives the
+same `acts.jsonl` and `rounds.jsonl` as before.
+
+The reader refuses a `held` that is not the last `held` plus `received`,
+less `cost`, plus `sales`; `sales` or `sold_wei` that are not the sums of
+the node's sale lines of the round; a sale line whose LPT is not whole or
+whose `usdc_out_micro_usdc` is not floor(`lpt_wei` x price / 10^18); a
+sale at another price than the file's; and a `reason` or a sale on the
+act of an operator that is not `leave_when_short`. Reconciliation is
+`CALCULATOR_DIFFERS` when `received` is not what the ledger's replay of
+the record pays the node's payout that round, or `lpt_wei` not the
+replay's balance of its account less its sales to then.
+
+A live run refuses a file that sets `cash_micro_usdc` or
+`lpt_price_micro_usdc`, `SCENARIO_UNREADABLE`, before it fetches or builds
+anything: live cash would be a round behind the fast way's, so an operator
+would leave a round apart in the two ways, and their jobs would differ
+from then on. `formats/operator-cash.toml` is the worked example,
+`formats/wrong/live/` the file the reader takes and a live run refuses.
 
 A delegator's `strategy` is one of:
 

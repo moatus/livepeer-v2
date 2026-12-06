@@ -19,7 +19,8 @@ drain. A round's steps, in both ways:
 5. the authority's announcements of the round (the file's [[announcements]]);
 6. the market step, with [buyback] buys = "on_schedule": the chain's clock
    moves one TWAP interval, each trader's trades of the round, then one buy,
-   and a poke when the buy was refused;
+   and a poke when the buy was refused; then the operators' sales at the
+   file's stated price, decided at step 4, in the file's order of operators;
 7. the round ends: the world's read of it becomes its line of the record
    (record.py). Live, the explorer's figures for the round before are
    looked for while this round's end is waited for, and join the record
@@ -35,6 +36,7 @@ import dataclasses
 import record
 import scenario
 import strategies
+import world as world_
 
 QUIET_AFTER = 20  # a longer run prints every tenth of its rounds
 # The record's round lines, how many there were, the scores by node read
@@ -98,6 +100,9 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> None:
         decided = {o.name: [] if s.down(o.name, r) else
                    strategies.operate(o, operator_view(o, world, rec, r), lambda purpose, n=o.name: s.draw(n, r, purpose))
                    for o in s.orchestrators if o.enter_round <= r}
+        # A sale is decided with the operator's acts and made at the market step.
+        sales = [a for o in s.orchestrators for a in decided.get(o.name, []) if a.act == world_.SELL]
+        decided = {n: [a for a in acts if a.act != world_.SELL] for n, acts in decided.items()}
         decided.update({d.name: strategies.delegate(d, seen(world, rec, d.name), lambda purpose, n=d.name: s.draw(n, r, purpose))
                         for d in s.delegators})
         do(world, rec, r, decided)
@@ -107,7 +112,7 @@ def play(s: scenario.Scenario, world, rec: record.Record, say=print) -> None:
             rec.act(record.announce_line(a, done["outcome"], done["code"]))
             if done["outcome"] != "succeeded":
                 raise record.RecordError(f"the {a.group} announcement of round {r} was refused {done['code']}")
-        market(s, world, rec, r)
+        market(s, world, rec, r, sales)
         line = rec.round(r, world.end_round())
         explored(world, rec)
         if s.rounds <= QUIET_AFTER or r % (s.rounds // 10) == 0 or r == s.rounds:
@@ -173,15 +178,17 @@ def seen(world, rec: record.Record, name: str):
     return dataclasses.replace(view, nodes=SCORES[4])
 
 
-def market(s: scenario.Scenario, world, rec: record.Record, r: int | None) -> None:
-    """Step 6, the market step, when the file buys on schedule: in the file's
+def market(s: scenario.Scenario, world, rec: record.Record, r: int | None, sales: list | tuple = ()) -> None:
+    """Step 6, the market step: when the file buys on schedule, in the file's
     round r (the trades of that round), a drain round past the file's last,
-    or None, the round after the last played (no trades)."""
-    if not s.on_schedule:
-        return
-    trades = [(t.name, x) for t in s.traders for x in s.trades(t, r)] if r is not None and r <= s.rounds else []
-    for line in world.market(r, trades):
-        rec.act(line)
+    or None, the round after the last played (no trades); then the round's
+    sales at the file's stated price, in the order given."""
+    if s.on_schedule:
+        trades = [(t.name, x) for t in s.traders for x in s.trades(t, r)] if r is not None and r <= s.rounds else []
+        for line in world.market(r, trades):
+            rec.act(line)
+    for act in sales:
+        rec.act(world.sell(r, act))
 
 
 def operator_view(o: scenario.Orchestrator, world, rec: record.Record, r: int):
@@ -203,7 +210,14 @@ def operator_view(o: scenario.Orchestrator, world, rec: record.Record, r: int):
         done.append(own_round(o, rec, rr, lines[rr]["orchestrators"][o.name]))
         rr += 1
     own = done + [own_round(o, rec, x, lines[x]["orchestrators"][o.name] if x in lines else None) for x in range(rr, r + 1)]
-    return dataclasses.replace(view, me={**view.me, "own_by_round": own})
+    cash = {}
+    if o.cash_micro_usdc is not None:
+        # Its cash, loss and LPT on hand at the round's start, from its round lines' `cash` (both ways read the record).
+        last = rec.rounds[-1]["orchestrators"][o.name] if rec.rounds else None
+        cash = {"cash_micro_usdc": last["cash"]["held"] if last else o.cash_micro_usdc,
+                "loss_micro_usdc": max(0, last["cost"] - last["cash"]["received"]) if last else 0,
+                "lpt_wei": int(last["cash"]["lpt_wei"]) if last else 0}
+    return dataclasses.replace(view, me={**view.me, "own_by_round": own, **cash})
 
 
 def own_round(o: scenario.Orchestrator, rec: record.Record, rr: int, node: dict | None) -> dict:

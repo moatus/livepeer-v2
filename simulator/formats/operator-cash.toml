@@ -1,0 +1,33 @@
+# Operators that act on their cash (README, "Operators that act on their
+# cash"). atlas offers caption at its face, 250,000, and each job costs it
+# 150,000: four jobs a round pay its payout 4 x 125,000 = 500,000 (the node
+# cut of 500,000, R-03) and cost 600,000, a loss of 100,000 a round. With
+# 300,000 of working capital and cover_rounds = 2 it stays in rounds 1 and
+# 2 and leaves in round 3, when its cash, 100,000, is below 2 x 100,000;
+# then studio's jobs go to borealis. borealis holds, with no cash kept.
+name = "operator-cash"
+seed = 51
+rounds = 25
+lpt_price_micro_usdc = 4000000            # a stated price: 4 USDC per LPT, no pool
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 0
+strategy = "leave_when_short"
+cover_rounds = 2
+cash_micro_usdc = 300000                  # its working capital at the start
+offers = [ { capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 150000 } ]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 1000
+offers = [ { capability = "caption", price_micro_usdc = 500000, capacity = 4, cost_micro_usdc = 100000 } ]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 4 }

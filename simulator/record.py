@@ -14,7 +14,7 @@ from pathlib import Path
 
 import figures
 import scenario
-from world import ACTS, ADDRESS_ACTS, VALIDATOR_ACTS, RoundRead, StakeAct
+from world import ACTS, ADDRESS_ACTS, REASONS, SELL, VALIDATOR_ACTS, RoundRead, StakeAct
 
 RECONCILED = "RECONCILED"
 SETTLED_OVER_BOOKED = "SETTLED_OVER_BOOKED"
@@ -35,7 +35,7 @@ LEDGER_ACTS = {
 }
 # Acts that move no LPT or USDC in the ledger: offers and addresses are the simulator's own, and
 # a vote or an opt-in reaches the ledger as the score its claim read.
-NO_LEDGER_STEP = ("offer", "withdraw-offer", "publish", "clear", "opt-in", "vote", "stop", "start", "swap", "mint")
+NO_LEDGER_STEP = ("offer", "withdraw-offer", "publish", "clear", "opt-in", "vote", "stop", "start", "swap", "mint", SELL)
 
 JOB = ("round", "who", "act", "capability", "to", "outcome", "booked_micro_usdc")
 # A refused job's codes for which the node took no payment, so it books 0: Builder
@@ -53,6 +53,12 @@ APP = ("booked", "settled", "unserved")
 VALIDATED_ROUND = ROUND + ("members", "validator_pay")
 VALIDATED_NODE = NODE + ("score",)
 VALIDATOR_PAY = ("validators_wei", "treasury_wei", "paid_wei")
+# A node whose entry gives cash_micro_usdc has `cash` as its last key: what its
+# payout received in the round, the LPT it sold and what the sales brought, its
+# cash at the round's end, and its LPT on hand.
+CASH = ("received", "sold_wei", "sales", "held", "lpt_wei")
+# A sale at the file's stated price, and the reason leave_when_short took it.
+SELL_LINE = ("round", "who", "act", "lpt_wei", "price_micro_usdc", "outcome", "usdc_out_micro_usdc", "reason")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
 # After explorer, keys a record from before them lacks: warnings, read as [] without it, the
@@ -157,7 +163,16 @@ def stake_line(round_: int, act: StakeAct, outcome: str, code: str | None, resul
         for key in RESULTS.get(act.act, ()):
             value = (results or {})[key]
             line[key] = str(value) if key.endswith("_wei") else value
+    if act.reason is not None:
+        line["reason"] = act.reason
     return line
+
+
+def sell_line(round_: int, act: StakeAct, price: int, received: int) -> dict:
+    """A sale of whole LPT at the file's stated price: what it sold, the
+    price, and what it received, with its reason."""
+    return {"round": round_, "who": act.who, "act": SELL, "lpt_wei": str(act.args["lpt_wei"]), "price_micro_usdc": price,
+            "outcome": "succeeded", "usdc_out_micro_usdc": received, "reason": act.reason}
 
 
 def announce_line(a: scenario.Announcement, outcome: str, code: str | None) -> dict:
@@ -317,6 +332,15 @@ def stand_ins(s: scenario.Scenario) -> list[str]:
     out += [f"{o.name} fails {o.fail_millionths:,} millionths of the jobs sent to it, drawn per job: the simulator's"
             " launcher around the runner example fails the job after the node took its payment"
             for o in s.orchestrators if o.fail_millionths]
+    out += [f"{o.name}'s operator starts with {o.cash_micro_usdc:,} micro-USDC of working capital (cash_micro_usdc): its"
+            " cash is the simulator's bookkeeping, what the ledger pays its payout in a redemption, less its costs, plus"
+            " its sales; a fee pot, unsold LPT and LPT still unbonding are not cash" for o in s.orchestrators
+            if o.cash_micro_usdc is not None]
+    if any(o.cash_micro_usdc is not None for o in s.orchestrators):
+        out.append(CASH_TIMING_STAND_IN)
+    if s.lpt_price_micro_usdc is not None:
+        out.append(f"LPT is sold at a stated price of {s.lpt_price_micro_usdc:,} micro-USDC per LPT"
+                   " (lpt_price_micro_usdc): no pool trade and no ledger step")
     return out
 
 
@@ -366,6 +390,8 @@ OBSERVED_STAND_IN = ("What a validator observes: for each node and ended round, 
 # The same stand-in as a record made before a capacity refusal stopped counting as a failure gives it.
 OBSERVED_STAND_IN_BEFORE = ("What a validator observes: for each node and ended round, the jobs the apps sent it and how"
                             " many did not succeed, as the apps recorded them; nothing else (the simulator's, not a rule)")
+CASH_TIMING_STAND_IN = ("An operator's costs (cost_micro_usdc) are paid in the round of its jobs, and what a ticket pays"
+                        " its payout counts as cash in the round the job was sent")
 DOWN_STAND_IN = ("A down node's offers leave every view at once, so no job is sent to it: a real app may first"
                  " fail a job before discovery drops the node ([[faults]])")
 
@@ -410,11 +436,16 @@ def offers_in_force(s: scenario.Scenario, acts: list[dict], round_: int) -> dict
     return {n: dict(sorted(v.items(), key=lambda kv: kv[0].encode())) for n, v in out.items()}
 
 
-def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[dict], carried: int) -> dict:
+def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[dict], carried: int,
+               held: dict[str, int] | None = None) -> dict:
     """A round's line of rounds.jsonl: what was read of its chain round, the
     calculator's figures for those fees and stakes, and the round's acts.
     `cost` is the jobs served at the file's cost of a job, and each switch
-    at the node's switch_cost_micro_usdc."""
+    at the node's switch_cost_micro_usdc. A node whose entry gives
+    cash_micro_usdc ends with `cash`: what the world read it received and
+    holds in LPT, its sale lines of the round summed, and `held`, its cash at
+    the end of the round before (`held`, by node; its entry's before its
+    first line) plus received, less cost, plus sales."""
     calc = figures.round_figures(read.chain_round, read.fees_micro_usdc, read.stake_wei, s.in_force(round_),
                                  read.tickets_micro_usdc)
     jobs_by_app: dict[str, list[dict]] = {}  # the round's jobs by app, its served jobs by node, its acts by who
@@ -469,6 +500,15 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
         line["members"] = list(read.members)
         line["validator_pay"] = {"validators_wei": str(pay["validators_wei"]), "treasury_wei": str(pay["treasury_wei"]),
                                  "paid_wei": {m: str(v) for m, v in pay["paid_wei"].items()}}
+    for o in s.orchestrators:
+        if o.cash_micro_usdc is not None:
+            got = (read.cash or {}).get(o.name, {"received": 0, "lpt_wei": 0})
+            sold = [a for a in acts if a["round"] == round_ and a["who"] == o.name and a["act"] == SELL]
+            sales = sum(a["usdc_out_micro_usdc"] for a in sold)
+            before = (held or {}).get(o.name, o.cash_micro_usdc)
+            orchestrators[o.name]["cash"] = {"received": got["received"], "sold_wei": str(sum(int(a["lpt_wei"]) for a in sold)),
+                                             "sales": sales, "held": before + got["received"] - orchestrators[o.name]["cost"] + sales,
+                                             "lpt_wei": str(got["lpt_wei"])}
     return line
 
 
@@ -511,13 +551,27 @@ def check_act(line: dict) -> None:
                 keys(f"a {act} line", line, ("round", "who", "act", *sends, *WHERE, "outcome", *received))
                 return
         raise RecordError(f"a {act} line sends {line!r}")
+    if act == SELL:
+        keys("a sell line", line, SELL_LINE)
+        count = lambda v, least: isinstance(v, int) and not isinstance(v, bool) and v >= least  # noqa: E731
+        if (line["outcome"] != "succeeded" or not (isinstance(line["lpt_wei"], str) and WEI.fullmatch(line["lpt_wei"]))
+                or int(line["lpt_wei"]) % scenario.LPT_WEI or not int(line["lpt_wei"]) or not count(line["price_micro_usdc"], 1)
+                or line["reason"] != "holds_lpt"
+                or line["usdc_out_micro_usdc"] != int(line["lpt_wei"]) * line["price_micro_usdc"] // scenario.LPT_WEI
+                or not count(line["usdc_out_micro_usdc"], 1)):
+            raise RecordError(f"a sell line: whole LPT at its price, receiving the floor of their product: {line!r}")
+        return
     if act not in ACTS:
         raise RecordError(f"an act line's act: {act!r}")
     tail = ("code",) if line["outcome"] != "succeeded" else RESULTS.get(act, ())
     if act == "claim" and "score" not in line:
         tail = tail[:-1] if tail[-1:] == ("score",) else tail  # a record from before scores
+    if "reason" in line:
+        if line["reason"] not in REASONS:
+            raise RecordError(f"a {act} line's reason: {line['reason']!r}")
+        tail += ("reason",)
     keys(f"a {act} line", line, ("round", "who", "act", *ACTS[act], "outcome", *tail))
-    for key in (*ACTS[act], *tail):
+    for key in (*ACTS[act], *(k for k in tail if k != "reason")):
         value = line[key]
         if key.endswith(("_millionths", "_micro_usdc")) or key == "capacity":
             good = isinstance(value, int) and not isinstance(value, bool) and value >= (1 if key != "cut_millionths"
@@ -554,7 +608,15 @@ def check_round(line: dict) -> None:
                               f" its members {line['members']}")
     for name, node in line["orchestrators"].items():
         keys(f"round {line['round']} node {name}", node, (NODE_WITH_OFFERS if "offers" in node else NODE)
-             + (("score",) if validated else ()))
+             + (("score",) if validated else ()) + (("cash",) if "cash" in node else ()))
+        if "cash" in node:
+            cash = node["cash"]
+            keys(f"round {line['round']} node {name} cash", cash, CASH)
+            whole = lambda v, least: isinstance(v, int) and not isinstance(v, bool) and v >= least  # noqa: E731
+            if not (whole(cash["received"], 0) and whole(cash["sales"], 0) and isinstance(cash["held"], int)
+                    and not isinstance(cash["held"], bool)
+                    and all(isinstance(cash[k], str) and WEI.fullmatch(cash[k]) for k in ("sold_wei", "lpt_wei"))):
+                raise RecordError(f"round {line['round']} node {name}: cash {cash!r}")
         if validated and not (isinstance(node["score"], int) and 0 <= node["score"]):
             raise RecordError(f"round {line['round']} node {name}: score {node['score']!r}")
         tickets = node["tickets_micro_usdc"]
@@ -682,13 +744,16 @@ def read(folder: Path) -> tuple[scenario.Scenario, dict, list[dict], list[dict]]
 CALCULATED = ("capped_wei", "kept", "eligible_wei")  # the calculator's: reconciliation compares them (CALCULATOR_DIFFERS)
 
 
-def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], booked: int = 0, settled: int = 0) -> None:
+def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], booked: int = 0, settled: int = 0,
+                  held: dict[str, int] | None = None) -> None:
     """Each round line's own sums against what they are summed from: the
     totals, costs, bookings, unserved counts and carried are recomputed from
     the line's node fees and stakes, its settlements and the acts, and a line
     whose stored figure differs is refused. Carried is recomputed here, apart
     from the writer's own running sum. `booked` and `settled` are the totals
-    of the rounds before the first line given, whose acts are not given."""
+    of the rounds before the first line given, whose acts are not given, and
+    `held` each node's cash at that round's end. A node's `cash` is its sale
+    lines summed, and its `held` the last plus received, less cost, plus sales."""
     by_round = by_round_of(acts)
     counted = None  # the last round whose acts are counted in `booked`
     for line in rounds:
@@ -705,8 +770,11 @@ def check_rollups(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bo
                          tickets_micro_usdc={n: tickets_of(o) for n, o in nodes.items()}, market=line.get("market"),
                          offers={n: {c: (x["price_micro_usdc"], x["capacity"]) for c, x in o["offers"].items()}
                                  for n, o in nodes.items()} if all("offers" in o for o in nodes.values()) else None,
-                         **validated_of(line))
-        want = round_line(s, r, read, by_round.get(r, []), booked - settled)
+                         **validated_of(line),
+                         cash={n: {"received": o["cash"]["received"], "lpt_wei": int(o["cash"]["lpt_wei"])}
+                               for n, o in nodes.items() if isinstance(o.get("cash"), dict)})
+        want = round_line(s, r, read, by_round.get(r, []), booked - settled, held)
+        held = {n: o["cash"]["held"] for n, o in nodes.items() if isinstance(o.get("cash"), dict)}
         want["capped_wei"] = line["capped_wei"]
         for n, o in want["orchestrators"].items():
             for figure in CALCULATED[1:]:
@@ -805,9 +873,10 @@ class Record:
         mine = [a for r in range(last + 1, round_ + 1) for a in self.by_round.get(r, ())]
         booked = self.booked + sum(a["booked_micro_usdc"] for a in jobs_of(mine))
         settled = self.settled + sum(sum(v.values()) for v in read.settled_micro_usdc.values())
-        line = round_line(self.s, round_, read, self.by_round.get(round_, []), booked - settled)
+        held = {n: o["cash"]["held"] for n, o in self.rounds[-1]["orchestrators"].items() if "cash" in o} if self.rounds else None
+        line = round_line(self.s, round_, read, self.by_round.get(round_, []), booked - settled, held)
         check_round(line)
-        check_rollups(self.s, mine, [line], self.booked, self.settled)
+        check_rollups(self.s, mine, [line], self.booked, self.settled, held)
         self.booked, self.settled = booked, settled
         self.rounds.append(line)
         if read.explorer is not None:
@@ -1009,6 +1078,12 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
         if got != want:
             return (f"round {line['round']}: the offers in force are {got}, the file's with the offers and withdrawals"
                     f" that succeeded {want}")
+    short = {o.name for o in s.orchestrators if o.strategy == scenario.SHORT}
+    for a in acts:
+        if ("reason" in a or a["act"] == SELL) and a["who"] not in short:
+            return f"{a['who']}'s {a['act']} of round {a['round']} has a reason or is a sale: only a {scenario.SHORT} operator's acts do"
+        if a["act"] == SELL and a["price_micro_usdc"] != s.lpt_price_micro_usdc:
+            return f"{a['who']}'s sale of round {a['round']} is at {a['price_micro_usdc']}, the file's price {s.lpt_price_micro_usdc}"
     validating = any(o.validator for o in s.orchestrators)
     for line in rounds:
         if ("members" in line) != validating:
@@ -1196,10 +1271,12 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     which says nothing of the record's figures (an act the ledger has no
     step for or refuses); and the first difference, (file round, what
     differs), found before the ledger's first refusal: what comes after it
-    is not compared. A buy of `buys` is a step of it (ledger_steps). Once
-    nothing is refused and nothing differs, `part_totals`, when given, takes
-    each holder's node parts stored in the replay, the withdrawn ones among
-    them, in wei."""
+    is not compared. A buy of `buys` is a step of it (ledger_steps). A node
+    with `cash`: in every round, `received` is what the replay paid its
+    payout in that round, and `lpt_wei` its account's LPT less all its sale
+    lines to then. Once nothing is refused and nothing differs,
+    `part_totals`, when given, takes each holder's node parts stored in the
+    replay, the withdrawn ones among them, in wei."""
     steps, why = ledger_steps(s, acts, rounds, buys)
     if why:
         return steps, why, None
@@ -1211,6 +1288,8 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
                         if a["act"] == "withdraw-parts" and a["outcome"] == "succeeded"])
     replay = Ledger(ledger_inputs(steps), parameters)
     refused, differs = [], None
+    cash = {o.name for o in s.orchestrators if o.cash_micro_usdc is not None}
+    paid = dict.fromkeys(cash, 0)  # each payout's USDC to the round before
     try:
         for i, x in enumerate(steps, 1):
             if x["action"] == "withdraw_parts":
@@ -1229,6 +1308,8 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
                 if str(got["stake_wei"]) != want:
                     differs = (line["round"], f"the calculator's replay gives {x['node']} {got['stake_wei']} wei of stake"
                                               f" in chain round {x['round']}, the record {want}")
+                elif x["node"] in cash:
+                    differs = cash_differs(replay, line, x["node"], paid, acts)
             elif x["action"] == "withdraw_parts" and pays != int(a["received_wei"]):
                 differs = (a["round"], f"the calculator's replay pays {a['who']} {pays} wei of parts from {a['node']},"
                                        f" earned in chain rounds {', '.join(x['rounds'])}, withdrawn in round {a['round']}; the chain paid"
@@ -1243,6 +1324,25 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     if part_totals is not None:
         part_totals.update(replay.node_part_totals())
     return steps, None, differs
+
+
+def cash_differs(replay, line: dict, node: str, paid: dict[str, int], acts: list[dict]) -> tuple[int, str] | None:
+    """A node's `cash` in a round line against the replay at that round's
+    end: what the replay paid its payout since the round before (`paid`,
+    updated), and its account's LPT less every sale to then."""
+    out = replay.result()
+    got = int(out["paid_micro_usdc"].get(node, 0))
+    received, paid[node] = got - paid[node], got
+    sold = sum(int(a["lpt_wei"]) for a in acts if a["act"] == SELL and a["who"] == node and a["round"] <= line["round"])
+    lpt = int(out.get("lpt_wei", {}).get(node, 0)) - sold
+    cash = line["orchestrators"][node]["cash"]
+    if cash["received"] != received:
+        return line["round"], (f"the calculator's replay pays {node}'s payout {received:,} micro-USDC in chain round"
+                               f" {line['chain_round']}, its cash received {cash['received']:,}")
+    if int(cash["lpt_wei"]) != lpt:
+        return line["round"], (f"the calculator's replay leaves {node} {lpt} wei of LPT at the end of chain round"
+                               f" {line['chain_round']} once its sales are taken out, its cash {cash['lpt_wei']}")
+    return None
 
 
 def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[dict]) -> dict:

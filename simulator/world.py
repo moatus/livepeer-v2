@@ -102,6 +102,12 @@ OPERATOR_ACTS = {
     "withdraw-offer": ("capability",),
 }
 OFFER_ACTS = ("offer", "withdraw-offer")
+# An operator's sale of its whole LPT (`lpt_wei`) at the file's stated price:
+# the simulator's own, no pool trade and no ledger step, made at the market step.
+SELL = "sell"
+# Why leave_when_short took an act: its claims and withdrawals fall due, it
+# holds LPT, or its cash runs short.
+REASONS = ("due", "holds_lpt", "short")
 ACTS = {**STAKE_ACTS, **OPERATOR_ACTS}
 VALIDATOR_ACTS = ("opt-in", "vote")
 # A node's address on the Registry (R-01): published while the node has an
@@ -126,10 +132,12 @@ def addressing(published: set[str], offers: dict[str, dict], order: list[str]) -
 @dataclass(frozen=True)
 class StakeAct:
     """One act of ACTS by `who` (on stake, rewards, a node's terms or its
-    offers): `args` by the names ACTS gives, nodes by name, amounts as int."""
+    offers), or a SELL: `args` by the names ACTS gives, nodes by name,
+    amounts as int. `reason` is why a strategy that says so took it."""
     who: str
     act: str
     args: dict
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +169,10 @@ class RoundRead:
     scores: dict[str, int] | None = None
     members: list[str] | None = None
     validator_pay: dict | None = None
+    # Per node whose entry gives cash_micro_usdc: what its payout was paid in
+    # the round's redemptions, {"received": micro-USDC}, and its LPT on hand at
+    # the round's end, {"lpt_wei": the ledger's balance less all it has sold}.
+    cash: dict[str, dict[str, int]] | None = None
 
 
 class Tally:

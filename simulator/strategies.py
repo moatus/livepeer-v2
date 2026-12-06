@@ -9,8 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+import dataclasses
+
 import scenario
-from world import Job, StakeAct, View
+from world import SELL, Job, StakeAct, View
 
 
 def lowest_price(view: View, capability: str, job: int, draw, app=None) -> tuple[str, int] | None:
@@ -384,6 +386,36 @@ def leave_when_unpaid(o: scenario.Orchestrator, view: View, draw) -> list[StakeA
     return acts
 
 
+def leave_when_short(o: scenario.Orchestrator, view: View, draw) -> list[StakeAct]:
+    """Leaves when its cash runs short. It reads its own node's offers and
+    claimable rounds, and from `me` its own records alone: its cash at the
+    round's start, its loss in its last ended round (cost less received, at
+    least 0), its LPT on hand, its bond staying at each node, its parts due
+    and the unbonded LPT it may withdraw now. Each round: it claims as
+    claim_due does, withdraws its parts due, and withdraws its unbonded LPT
+    when there is any (reason `due`); it sells every whole LPT it holds, if
+    at least one, made at the market step (`holds_lpt`); and when its cash
+    is below cover_rounds times its loss it withdraws every offer, in byte
+    order, and unbonds its whole bond staying at its node, if above 0
+    (`short`). Once it has left it never offers again; it never sets its
+    reward cut or fee share, nor changes a price. It reads no rule's
+    parameter and nothing of the pool."""
+    me, mine = view.me, view.nodes[o.name]
+    due = claim_due(o, view, draw) + parts(o, view)
+    if me.get("withdrawable_wei", 0) > 0:
+        due.append(StakeAct(o.name, "withdraw-unbonded", {}))
+    acts = [dataclasses.replace(a, reason="due") for a in due]
+    whole = me.get("lpt_wei", 0) // scenario.LPT_WEI * scenario.LPT_WEI
+    if whole:
+        acts.append(StakeAct(o.name, SELL, {"lpt_wei": whole}, "holds_lpt"))
+    if me["cash_micro_usdc"] < o.cover_rounds * me["loss_micro_usdc"]:
+        acts += [dataclasses.replace(a, reason="short") for c in by_name(mine.offers) for a in withdraw(o, c)]
+        bond = me.get("bonds_wei", {}).get(o.name, 0)
+        if bond:
+            acts.append(StakeAct(o.name, "unbond", {"node": o.name, "amount_wei": bond}, "short"))
+    return acts
+
+
 def terms(o: scenario.Orchestrator, view: View, cut: int, kept: int) -> list[StakeAct]:
     """The acts that bring its reward cut and fee share as they stand to
     these, the fee share first, each only when it differs."""
@@ -433,7 +465,7 @@ def claim_after_clean_round(o: scenario.Orchestrator, view: View, draw) -> list[
 ORCHESTRATOR_STRATEGIES = {"hold": hold, "claim_due": claim_due, "undercut": undercut,
                            "switch_capability": switch_capability, "draw_stake": draw_stake,
                            "leave_when_unpaid": leave_when_unpaid, "set_terms": set_terms, "flip_terms": flip_terms,
-                           "claim_after_clean_round": claim_after_clean_round}
+                           "claim_after_clean_round": claim_after_clean_round, scenario.SHORT: leave_when_short}
 
 
 def delegate(delegator: scenario.Delegator, view: View, draw) -> list:

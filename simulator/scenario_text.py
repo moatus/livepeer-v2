@@ -167,6 +167,9 @@ WORDS = {
     "fail_millionths": "Jobs that fail, millionths", "flip_rounds": "Rounds between flips",
     "reward_cut_millionths": "Reward cut, millionths", "fee_kept_millionths": "Fees kept, millionths",
     "owner": "Owner", "count": "How many",
+    "cash_micro_usdc": "Operator's working capital at the start, micro-USDC",
+    "cover_rounds": "Rounds of its last loss its cash must cover",
+    "lpt_price_micro_usdc": "Stated price of a sale of LPT, micro-USDC per LPT",
     # an offer, of the capability put where {} is
     "capability": "Capability of this offer", "price_micro_usdc": "{} price, micro-USDC per job",
     "capacity": "{} capacity, jobs at once", "cost_micro_usdc": "{} cost to the node, micro-USDC per job",
