@@ -41,6 +41,7 @@ a row here.
 | Seam | What crosses it | Paths | Review | Freeze | Status |
 |---|---|---|---|---|---|
 | rules | The rules we build against, and the numbers they must produce | `rulebook/` `vectors/` | council | yes | in force |
+| candidates | Rules proposed and not adopted: each one's page and its cases worked by hand, which only the calculator computes | `candidates/` | agent | yes | in force |
 | interfaces | The public shape of every contract | `contracts/interfaces/` | owner | yes | in force |
 | money | Minting LPT, and holding or moving USDC | `contracts/src/money/` | owner | no | in force |
 | authority | Who may act for a node, who may change a parameter, and who may replace a contract's code or stop a side | `contracts/src/authority/` | owner | no | in force |

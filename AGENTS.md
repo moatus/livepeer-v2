@@ -148,6 +148,7 @@ change needs only the title and `Agent team`. The first plain line of
 | `SEAMS.md` | The seam map the checks and the report read |
 | `rulebook/` | The rules, one entry per rule, each citing the litepaper page |
 | `vectors/` | The shared examples: inputs and the exact numbers they must produce |
+| `candidates/` | Rules proposed and not adopted, one folder each: a page written as a rulebook entry and its cases worked by hand. Only the calculator computes one, in `calculator/candidates/`; no contract implements it |
 | `calculator/` | The independent integer calculator |
 | `contracts/` | Foundry project: `interfaces/`, `src/money/`, `src/authority/`, `src/math/`, tests |
 | `programs/` | Helper programs that run beside the node |
