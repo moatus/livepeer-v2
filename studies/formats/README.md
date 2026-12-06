@@ -268,7 +268,7 @@ in every round line. With no such node, every `no_stake` figure is
 | `capital_used_millionths` | millionths | The sweep's `capital_used`, floored to millionths |
 | `largest_stake_share_end_millionths`, `largest_stake_share_max_millionths` | millionths | The sweep's `largest_stake_share_end` and `largest_stake_share_max`, floored |
 | `kinds.apps.usdc_micro_usdc`, `kinds.apps.lpt_wei`, and the same for `kinds.operators` and `kinds.delegators` | micro_usdc, wei | `report.py`'s accounts: settled, kept less cost, fee parts, minted parts. A validator's pay is in the LPT of the holders it is paid to, and is no key of its own |
-| `kinds.unallocated_wei` | wei | `report.py`'s accounts: minted LPT no kind holds |
+| `kinds.unallocated_wei` | wei | `report.py`'s accounts: minted LPT no kind holds, a candidate's bought bonds left out of the kinds' LPT. `missing` when the run's buys credited LPT to the nodes' or validators' pots (R-28), which the holders' parts hold together with minted LPT |
 | `owners.usdc_micro_usdc`, `owners.lpt_wei` | micro_usdc, wei | Given by owner: `report.py`'s owners, by `owner`, each one's net USDC and LPT. A scenario that names no owner has the null, `not_applicable` |
 | `self_pay.break_even_micro_usdc_per_lpt`, `self_pay.k_millionths` | micro_usdc, millionths | Nothing yet: `missing`. A self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds |
 
@@ -349,7 +349,7 @@ and no other (else `NOTE_UNREADABLE`):
 | `context` | `text` | Something a reader should know beside the figures |
 | `challenge` | `text` | A doubt about the study, its settings or its finding |
 | `review` | `verdict`, `finding`, `text` | A reading of a finding: `verdict` is `holds`, `holds-if` or `does-not-hold`; `finding` is the number of the finding it is of, which the tool writes |
-| `rerun` | `same`, `commit`, `differed` | Written only by `study run`: `same` is whether the run gave the scorecard's figures; `commit` the 40 hex digits of the commit it ran on; `differed` each figure that differed, as `{cell, figure, scorecard, rerun}`, the cell named in text, the figure by its key, and its two values as JSON text; empty exactly when `same` is true |
+| `rerun` | `same`, `commit`, `differed` | Written only by `study run`: `same` is whether the run gave the scorecard's figures, and each cell's `candidate` and `candidate_says`; `commit` the 40 hex digits of the commit it ran on; `differed` each figure that differed, and each `candidate` or `candidate_says` that did, as `{cell, figure, scorecard, rerun}`, the cell named in text, the figure by its key (or `candidate`, `candidate_says`), and its two values as JSON text; empty exactly when `same` is true |
 | `acceptance` | `text` | Written only on the owner's instruction, holding the owner's words |
 
 `text` and `assumes` are not empty. A review is of the newest finding
@@ -383,7 +383,11 @@ stays and no longer counts.
 list that shows that cell's figures, and each JSON object a command prints
 about the study names it and says `one implementation: the calculator; no
 contract`. A figure is not marked apart from its cell. The run's record
-decides this, and no field turns it off.
+decides this: a cell's `candidate` is read from its record when the
+scorecard is made. It is outside the digest, so `study check` does not see
+it edited; a rerun compares each cell's `candidate` and `candidate_says`
+as it compares a figure, so a scorecard whose mark was edited reruns as
+differing and is not reproduced.
 
 Limits: `by` and `model` are declared, as `Built-by:` is; a forged folder
 is not caught; the tool cannot know how seeds were chosen. Git and the
