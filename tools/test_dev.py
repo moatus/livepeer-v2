@@ -105,6 +105,23 @@ class Verify(Fixture):
         self.assertEqual(code, 1, out)
         self.assertIn("failed   door rule one-funds-door", out)
 
+    def test_a_calculator_import_outside_the_simulators_door_fails(self):
+        self.add("simulator/check", PASS, executable=True)
+        self.add("simulator/fast.py", '"""Uses reference.Ledger."""\nimport json\n    from reference import Ledger\nimport reference\n')
+        code, out = self.dev("verify")
+        self.assertEqual(code, 1, out)
+        self.assertIn("failed   door rule one-calculator-door", out)
+        self.assertIn("simulator/fast.py:3", out)
+        self.assertIn("simulator/fast.py:4", out)
+        self.assertNotIn("simulator/fast.py:1 ", out)
+
+    def test_a_calculator_import_in_the_simulators_door_passes(self):
+        self.add("simulator/check", PASS, executable=True)
+        self.add("simulator/figures.py", "def calculator():\n    from reference import calculate\n    return calculate\n")
+        code, out = self.dev("verify")
+        self.assertEqual(code, 0, out)
+        self.assertIn("passed   door rule one-calculator-door", out)
+
     def test_decision_spec_mission_and_phase_numbers_fail(self):
         self.add("demo/check", PASS, executable=True)
         self.add("demo/run", "# D-07, S-07, mission 10, phase 3\n", executable=True)

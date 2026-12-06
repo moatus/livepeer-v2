@@ -72,6 +72,7 @@ fails `./dev verify`.
 | one-mint-path | `[._ ]mint\(` | `contracts/src/` | `contracts/src/money/` | There is one path that mints LPT |
 | one-funds-door | `[tT]ransfer(From)?\(` | `contracts/src/` | `contracts/src/money/` | Tokens are held and moved in one place |
 | one-upgrade-path | `upgradeToAndCall\(` | `contracts/src/` | `contracts/src/authority/` | Code in force is replaced in one place |
+| one-calculator-door | `^\s*(?=.*\breference\b)(from\s+\S+\s+)?import\b` | `simulator/` | `simulator/figures.py` | The simulator reads the calculator through one file, which names the rule set on every call |
 <!-- END ONLY-HERE RULES -->
 
 These searches are deliberately crude. They catch a second door being opened
