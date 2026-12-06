@@ -41,11 +41,13 @@ studies/study check <folder>
 `run` writes the scorecard; `note` writes the finding, its `assumes` and
 `text` read from the two files; `check` gives the standing, `draft` here.
 
-To read a node's LPT, give each orchestrator an `owner` and a strategy
-that claims (`claim_due`): `owners.lpt_wei` then has a row for each. A buy
-after the drain is credited too late for any claim in the run; with
-`buys = "on_schedule"` and, after the last round of demand, at least
-`reward_delay_rounds` rounds with none, nodes claim what the buys credit.
+To read each node's LPT, give each orchestrator an `owner` no other entry
+has, and a strategy that claims (`claim_due`): `owners.lpt_wei` sums by
+owner, so it then has a row for each node. A buy after the drain is
+credited too late for any claim in the run. With `buys = "on_schedule"`
+and at least `reward_delay_rounds` rounds after the last buy that credits
+anything, nodes claim their shares of what the buys credit, under R-28;
+what they do not earn stays in Claims.
 
 ## The study folder
 
