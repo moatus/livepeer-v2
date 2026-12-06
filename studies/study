@@ -70,8 +70,8 @@ def run(path: Path) -> int:
         shutil.rmtree(path / sweep.RUNS, ignore_errors=True)  # a run folder holds no commit: every cell is made anew
         say(f"{path}: {len(study.cells)} cell(s), each run the fast way")
         card = scorecard.build(study, scorecard.run_cells(study, path, say), commit)
-        sweep.write(path / scorecard.SCORECARD, json.dumps(card, indent=1, ensure_ascii=False) + "\n")
         sweep.write(path / scorecard.PAGE, scorecard.page(study, card))
+        sweep.write(path / scorecard.SCORECARD, json.dumps(card, indent=1, ensure_ascii=False) + "\n")  # the last word
         out["digest"], out["standing"] = card["digest"], scorecard.DRAFT
         say(f"wrote {scorecard.SCORECARD} and {scorecard.PAGE}: {card['digest']}")
         return printed(out, 0)
@@ -79,7 +79,7 @@ def run(path: Path) -> int:
         out["refused"] = str(error)
         say(str(error))
         return printed(out, 1)
-    except (scorecard.CouldNotRun, KeyboardInterrupt) as error:
+    except (scorecard.CouldNotRun, OSError, KeyboardInterrupt) as error:
         out["refused"] = f"could not run: {error or 'stopped'}"
         say(out["refused"])
         return printed(out, 2)

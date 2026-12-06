@@ -353,6 +353,13 @@ def check_worked() -> None:
         expect("the pair run again", (code, out.get("same"), out.get("differs")), (0, True, []))
         expect("a rerun leaves the scorecard as it was", json.loads((at / "scorecard.json").read_text()), card)
         check_not_reconciled(at)
+        short = {**card, "cells": card["cells"][:1], "differences": []}
+        short["digest"] = scorecard.digest(short)
+        (at / "scorecard.json").write_text(json.dumps(short))
+        code, out = study("run", at)
+        expect("a scorecard short of a cell, run again", (code, out.get("same"), {d["cell"] for d in out.get("differs") or []}),
+               (1, False, {"small/node-65/41"}))
+        (at / "scorecard.json").write_text(json.dumps(card))
         text = (at / "scorecard.json").read_text()
         changed = text.replace('"no_stake.jobs": 51', '"no_stake.jobs": 52', 1)
         expect("the scorecard holds the figure changed", changed != text, True)
@@ -416,19 +423,44 @@ def check_clock() -> None:
 
 
 def check_refused_before_running() -> None:
-    """A value the file does not hold, and a candidate, refuse the study before
-    anything runs."""
+    """A value the file does not hold, a value the scenario reader refuses and
+    a candidate refuse the study before anything runs, naming the first cell
+    refused in the cells' order."""
+    variant_set = 'set = { "deployment.node_cut_millionths" = 650000 }'
     with tempfile.TemporaryDirectory() as tmp:
-        for name, old, new, why in (
-                ("no-value", "deployment.node_cut_millionths", "deployment.missing", folder.NOT_SET),
-                ("candidate", 'set = { "deployment.node_cut_millionths" = 650000 }', 'candidate = "bonded-buy"',
-                 scorecard.NO_CANDIDATE)):
+        for name, changes, cell, why in (
+                ("no-value", [replace("deployment.node_cut_millionths", "deployment.missing")], "small/node-65/41",
+                 folder.NOT_SET),
+                ("out-of-range", [replace("= 650000 }", "= 1000001 }")], "small/node-65/41", "VALUE_OUT_OF_RANGE"),
+                ("candidate", [replace(variant_set, 'candidate = "bonded-buy"')], "small/node-65/41",
+                 scorecard.NO_CANDIDATE),
+                ("a refused baseline before a candidate",
+                 [replace(variant_set, 'candidate = "bonded-buy"'), replace("rounds = 12", "rounds = 0",
+                                                                             "settings/small.toml")],
+                 "small/baseline/41", "SCENARIO_UNREADABLE")):
             at = copied(tmp, name)
-            replace(old, new)(at)
+            for change in changes:
+                change(at)
             code, out = study("run", at)
             expect(f"{name}: refused", (code, ":".join((out.get("refused") or "").split(":")[:3])),
-                   (1, f"{folder.SETTING_REFUSED}: small/node-65/41: {why}"))
+                   (1, f"{folder.SETTING_REFUSED}: {cell}: {why}"))
             expect(f"{name}: no run is left", (at / "runs").exists() or (at / "scorecard.json").exists(), False)
+
+
+def check_page_first() -> None:
+    """The page is written before the scorecard, which is the run's last word:
+    a page that cannot be written leaves no scorecard and says could not run,
+    and the next run writes both."""
+    with tempfile.TemporaryDirectory() as tmp:
+        at = copied(tmp, "blocked")
+        (at / "page.html").mkdir()
+        code, out = study("run", at)
+        expect("a page that cannot be written", (code, (out.get("refused") or "")[:13],
+                                                 (at / "scorecard.json").exists()), (2, "could not run", False))
+        (at / "page.html").rmdir()
+        code, out = study("run", at)
+        expect("run again once it can be", (code, out.get("same"), (at / "page.html").is_file(),
+                                            (at / "scorecard.json").is_file()), (0, None, True, True))
 
 
 def check_shipped() -> None:
@@ -461,6 +493,7 @@ def main() -> int:
                        ("the example's pair gives the worked figures", check_worked),
                        ("like with like", check_clock),
                        ("refused before anything runs", check_refused_before_running),
+                       ("the page before the scorecard", check_page_first),
                        ("the studies that ship, run again", check_shipped)):
         before = len(FAILURES)
         print(name)

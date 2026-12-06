@@ -15,6 +15,8 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import multiprocessing
+import os
 import subprocess
 import tomllib
 from pathlib import Path
@@ -49,12 +51,12 @@ def refused(code: str, detail: str, cell: str | None = None, cause: str | None =
 def before_running(study: folder.Study) -> None:
     """What refuses a cell before anything runs: a candidate this checkout
     does not hold (it holds none yet), and the scenario reader's refusal of
-    a cell's text. So a refused study leaves no run."""
+    a cell's text, the first cell refused in the cells' order. So a refused
+    study leaves no run."""
     for c in study.cells:
         if c.candidate is not None:
             raise refused(SETTING_REFUSED, f"{c.name}: {NO_CANDIDATE}: this checkout holds no candidate rule set, and"
                           f" none named {c.candidate}", c.name, NO_CANDIDATE)
-    for c in study.cells:
         try:
             scenario.parse(c.text)
         except scenario.ScenarioError as error:
@@ -148,8 +150,7 @@ def build(study: folder.Study, folders: list[Path], commit: str) -> dict:
                           " that is not the rulebook's and that the cast does not exercise (validator_set_size, where"
                           " no validator is named), so that every cell announces one and starts on the same round")
     cells = []
-    for c, f, run in zip(study.cells, folders, runs):
-        got = measures.scored(f)
+    for c, f, run, got in zip(study.cells, folders, runs, scored(folders)):
         figures = {k: encoded(got[k], e.unit) for k, e in measures.FIGURES.items()}
         candidate = run.get("candidate")
         cells.append({"setting": c.setting, "variant": c.variant, "seed": c.seed, "candidate": candidate,
@@ -166,6 +167,21 @@ def build(study: folder.Study, folders: list[Path], commit: str) -> dict:
     card["ranges"] = ranges(study, cells, card["differences"])
     card["digest"] = digest(card)
     return card
+
+
+def scored(folders: list[Path]) -> list[dict]:
+    """Each run folder's figures by the registry, in order: read in parallel,
+    as the sweep makes its runs, since reading a large cast's record and
+    accounts takes seconds."""
+    if len(folders) < 2:
+        return [measures.scored(f) for f in folders]
+    context = multiprocessing.get_context("fork" if "fork" in multiprocessing.get_all_start_methods() else None)
+    pool = context.Pool(min(os.cpu_count() or 1, len(folders)), initializer=sweep.quiet)
+    try:
+        return pool.map(measures.scored, folders)
+    finally:
+        pool.terminate()
+        pool.join()
 
 
 def difference(e: measures.Figure, b: object, v: object) -> object:
@@ -269,14 +285,18 @@ def cell_name(c: dict) -> str:
 def compare(card: dict, again: dict) -> list[dict]:
     """Each figure of each cell the rerun gave otherwise, every value and
     every null's reason, as the rerun note writes it: {cell, figure,
-    scorecard, rerun}, the values as JSON text."""
-    out = []
+    scorecard, rerun}, the values as JSON text. Cells are matched by name, and
+    a cell one side lacks differs in every figure, its absent side `null`
+    (no figure is a bare null)."""
     text = lambda x: json.dumps(x, sort_keys=True, separators=(",", ":"))  # noqa: E731
-    for c, d in zip(card["cells"], again["cells"]):
-        for k in dict.fromkeys([*c["figures"], *d["figures"]]):
-            a, b = c["figures"].get(k), d["figures"].get(k)
-            if text(a) != text(b):
-                out.append({"cell": cell_name(c), "figure": k, "scorecard": text(a), "rerun": text(b)})
+    mine = {cell_name(c): c["figures"] for c in card["cells"]}
+    rerun = {cell_name(c): c["figures"] for c in again["cells"]}
+    out = []
+    for name in dict.fromkeys([*rerun, *mine]):
+        a, b = mine.get(name, {}), rerun.get(name, {})
+        for k in dict.fromkeys([*a, *b]):
+            if text(a.get(k)) != text(b.get(k)):
+                out.append({"cell": name, "figure": k, "scorecard": text(a.get(k)), "rerun": text(b.get(k))})
     return out
 
 
