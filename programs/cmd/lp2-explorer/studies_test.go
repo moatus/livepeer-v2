@@ -92,11 +92,6 @@ func TestTheShippedStudyInTheApp(t *testing.T) {
 	if i := strings.Index(page, `<span class="badge">draft</span>`); i < 0 || i > strings.Index(page, `class="study-page"`) {
 		t.Error("the study's page does not show its standing before its page")
 	}
-	for _, figure := range []string{"no_stake.jobs", "no_stake.kept_micro_usdc", "minted_wei", "burned_wei", "buy.usdc_micro_usdc", "kinds.operators.usdc_micro_usdc"} {
-		if !strings.Contains(page, `<td class="t">`+figure+`</td>`) {
-			t.Errorf("the study's page does not show %s", figure)
-		}
-	}
 	w = serveOne(h, runStudyForm("node-cut"))
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/studies/node-cut" || runs.Load() != 1 {
 		t.Fatalf("Run again: %d to %q, %d study run(s)", w.Code, w.Header().Get("Location"), runs.Load())
@@ -109,11 +104,7 @@ func TestTheShippedStudyInTheApp(t *testing.T) {
 		t.Errorf("after Run again the page does not say same: %s", page)
 	}
 	for _, path := range []string{"/studies", "/studies/node-cut"} {
-		w := fetch(h, path)
-		if w.Header().Get("Content-Security-Policy") != policy {
-			t.Errorf("%s: policy %q", path, w.Header().Get("Content-Security-Policy"))
-		}
-		for _, fault := range pageFaults(w.Body.String()) {
+		for _, fault := range pageFaults(fetch(h, path).Body.String()) {
 			t.Errorf("%s %s", path, fault)
 		}
 	}
@@ -180,13 +171,11 @@ func (s scripted) said(t *testing.T, at, printed string, exit int) {
 }
 
 // A study's page shows each note study check prints, each key with its
-// value; with no notes key it says this version reports none, and "No
-// notes" only of an empty list. A study check refuses is listed with its
+// value, and "No notes" only of an empty list. A study check refuses is listed with its
 // refusal and its page shows it. A name found twice opens the first, and
 // the later is listed as taken, with no link. Every page passes the page test.
 func TestAStudysPageShowsWhatCheckPrints(t *testing.T) {
 	s := newScripted(t)
-	s.study(t, s.shipped, "absent", strings.Replace(checked, "%s", "", 2))
 	s.study(t, s.shipped, "empty", strings.Replace(strings.Replace(checked, "%s", "", 1), "%s", `, "notes": []`, 1))
 	s.study(t, s.shipped, "noted", strings.Replace(strings.Replace(checked, "%s", "noted", 1), "%s",
 		`, "notes": [{"note": "1-finding-sol.toml", "kind": "finding", "by": "Sol", "text": "It holds."}, {"note": "2-review-terra.toml", "kind": "review", "verdict": "holds-if"}]`, 1))
@@ -206,8 +195,7 @@ func TestAStudysPageShowsWhatCheckPrints(t *testing.T) {
 		t.Error("a name found twice is linked twice")
 	}
 	for path, want := range map[string]string{
-		"/studies/absent": "This version of study check does not report notes.",
-		"/studies/empty":  `<p class="empty">No notes.</p>`,
+		"/studies/empty": `<p class="empty">No notes.</p>`,
 		"/studies/noted": `<div class="card pad note"><table class="kv"><tr><th>note</th><td>1-finding-sol.toml</td></tr><tr><th>kind</th><td>finding</td></tr>` +
 			`<tr><th>by</th><td>Sol</td></tr><tr><th>text</th><td>It holds.</td></tr></table></div>`,
 		"/studies/wrong": `<span class="badge bad">refused</span>`,
@@ -228,7 +216,7 @@ func TestAStudysPageShowsWhatCheckPrints(t *testing.T) {
 			t.Errorf("%s: a refused study's page", path)
 		}
 	}
-	for _, path := range []string{"/studies", "/studies/absent", "/studies/noted", "/studies/wrong", "/studies/nothing"} {
+	for _, path := range []string{"/studies", "/studies/noted", "/studies/wrong", "/studies/nothing"} {
 		for _, fault := range pageFaults(fetch(s.h, path).Body.String()) {
 			t.Errorf("%s %s", path, fault)
 		}

@@ -53,13 +53,12 @@ const notRun = "not run"
 // studyRun is a run of `study run <folder>` the app started, while it
 // goes. Once it has ended the app keeps only what its page shows of it.
 type studyRun struct {
-	name    string // the study's page name
-	folder  string
-	proc    *os.Process
-	out     bytes.Buffer // its standard output, read once it has ended
-	said    lines        // its standard error, lines for a person
-	done    chan struct{}
-	stopped bool // it was sent its SIGTERM; under the app's lock
+	name   string // the study's page name
+	folder string
+	proc   *os.Process
+	out    bytes.Buffer // its standard output, read once it has ended
+	said   lines        // its standard error, lines for a person
+	done   chan struct{}
 }
 
 // lines is a writer whose text can be read while it is written.
@@ -447,11 +446,9 @@ func (a *app) writeStudy(w http.ResponseWriter, status int, name, folder, line s
 	default:
 		p.Question, p.Standing, p.Refused = printed.text("question"), printed.text("standing"), printed.text("refused")
 		p.Checked = shown(printed.without("notes"))
-		notes, said := printed.get("notes")
+		notes, _ := printed.get("notes")
 		list, isList := notes.([]any)
 		switch {
-		case !said:
-			p.NotesSaid = "This version of study check does not report notes."
 		case isList && len(list) == 0:
 			p.NotesSaid = "No notes."
 		case isList:
@@ -570,9 +567,6 @@ func (a *app) stopStudy() chan struct{} {
 	if s == nil {
 		return nil
 	}
-	if !s.stopped {
-		s.stopped = true
-		syscall.Kill(-s.proc.Pid, syscall.SIGTERM)
-	}
+	syscall.Kill(-s.proc.Pid, syscall.SIGTERM)
 	return s.done
 }

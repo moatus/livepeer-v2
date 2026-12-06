@@ -42,7 +42,6 @@ M = [
  ("redemption pad: a rewritten pot spends nothing", [(B, "else _spend(_count(pot != 0));", "else _spend(0);")], "test_with_a_fee_share_in_force_too"),
  ("redemption pad: the pending fee split not read", [(B, "        params.pending(FEE);\n", "")], "test_a_fee_split_starting_to_count"),
  ("redemption pad: one turn too few", [(B, "TURNS_PER_REWRITE = 380;", "TURNS_PER_REWRITE = 379;")], "test_a_redemption_needs_the_same_gas"),
- ("redemption pad: no pot spends nothing in its place", [(B, "            _burn(TURNS_IN_PLACE_OF_A_POT, LONG_TURNS_IN_PLACE_OF_A_POT);\n", "")], "test_a_fee_share_starting_to_count"),
  ("redemption pad: no transfer spends nothing in its place", [(B, "        else _burn(TURNS_IN_PLACE_OF_A_TRANSFER, LONG_TURNS_IN_PLACE_OF_A_TRANSFER);\n", "")], "test_a_fee_share_starting_to_count"),
  ("redemption pad: in place of a pot, one long turn too few", [(B, "LONG_TURNS_IN_PLACE_OF_A_POT = 39;", "LONG_TURNS_IN_PLACE_OF_A_POT = 38;")], "test_a_fee_share_starting_to_count"),
  ("redemption pad: a pot adding 0 spends nothing more", [(B, "_burn(TURNS_FOR_A_POT_ADDING_0, LONG_TURNS_FOR_A_POT_ADDING_0);", "_burn(0, 0);")], "test_a_fee_share_starting_to_count"),

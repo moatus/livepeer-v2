@@ -35,32 +35,11 @@ numbers: nodes and wallets are named by rank.
   in whole jobs at whole cents (cast.py, work). A node with no fees offers
   `idle`.
 
-The arguments a delegator study varies (cast.py): --active, the share of
-each holding, a wallet's and each pool's, that follows --strategy
-(follow_fees by default) reading --window rounds (7), the rest holding (0
-by default: all hold); --unbonding, `unbonding_period_rounds` (21, the
-rulebook's); --rounds (20); --seed (1). The active holders' choices, each
-written into every active entry only when given: --look-every-rounds,
---least-gain-millionths and --placing (formats/README.md, "A delegator's
-choices"). --holders, the pooled holders each node's holding is split
-among (3), so that a look once in n rounds is staggered across them: one
-fewer than --look-every-rounds is refused. A wallet stays one holder
-(`count` 1) of its own on each node, as the actor it is: with
---look-every-rounds n, every wallet looks in the same rounds, 1, n + 1
-and on.
-
-Conditions on demand (cast.py): --ramp, a node's share of all fees moved
-evenly to --ramp-share over --ramp-rounds from --ramp-from (round 1), the
-total held, or `newcomer`, a node that enters the round after
---ramp-from with its own bond only, the least stake of any node, since no
-holder can start on a node that enters later; a node paid nothing is given
-work of its own. --shock, a node's fees cut by --shock-share from
---shock-round, the others' unchanged; --drift, the share of fee share that
-changes hands each month of 30 rounds among the nodes paid, drawn from the
-seed. Each is written as demand steps on the apps, with a comment line,
-and every share asked within 0.01 of all fees and every node's jobs within
-its capacity, or refused (64). The same
-snapshot and arguments write the same bytes.
+The arguments a delegator study varies and the conditions on demand are
+cast.py's (Holders, Conditions), with their defaults. A wallet stays one
+holder (`count` 1) of its own on each node, as the actor it is: with
+--look-every-rounds n, every wallet looks in the same rounds, 1, n + 1 and
+on. The same snapshot and arguments write the same bytes.
 
 It prints the cast's starting capital used as written, the stake and fee
 shares of the ten largest nodes, and the wallets' share of stake.

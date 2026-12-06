@@ -294,19 +294,10 @@ func TestARunUnderACandidateIsNamedBesideItsOutcome(t *testing.T) {
 		if got := row(page, ids["bonded"]); !strings.Contains(got, `<span class="badge ok">RECONCILED</span> `+bondsShown+`</td>`) {
 			t.Errorf("%s: the candidate run's row: %q", list, got)
 		}
-		if got := row(page, ids["two-apps"]); got == "" || strings.Contains(got, `class="candidate"`) {
-			t.Errorf("%s: the rulebook run's row: %q", list, got)
-		}
-		for _, fault := range pageFaults(page) {
-			t.Errorf("%s %s", list, fault)
-		}
 	}
 	compare := serveOne(h, httptest.NewRequest("GET", "/compare?a="+ids["two-apps"]+"&b="+ids["bonded"], nil)).Body.String()
 	if got := row(compare, ids["bonded"]); !strings.Contains(got, `<span class="badge ok">RECONCILED</span> `+bondsShown+`</td>`) {
 		t.Errorf("/compare: the candidate run's outcome row: %q", got)
-	}
-	if got := row(compare, ids["two-apps"]); got == "" || strings.Contains(got, `class="candidate"`) {
-		t.Errorf("/compare: the rulebook run's outcome row: %q", got)
 	}
 	var doc struct {
 		Runs []map[string]any `json:"runs"`

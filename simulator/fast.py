@@ -97,7 +97,7 @@ import os
 import figures
 import record
 import scenario
-from world import SELL, VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, addressing, fails
+from world import VALIDATOR_ACTS, Job, NodeView, OfferView, RoundRead, StakeAct, Tally, View, addressing, fails
 
 AUTHORITY = "G"  # the Parameters' authority, which announces [deployment]
 # R-25's group numbers, by the names scenario.ADJUSTABLE gives them.
@@ -577,14 +577,9 @@ class FastWorld:
 
     def sell(self, r: int, act: StakeAct) -> dict:
         """A sale of whole LPT at the file's stated price, at the market step:
-        no pool trade and no ledger step. Its line; a sale that would receive
-        nothing stops the run."""
-        if act.act != SELL or act.who not in self.cash:
-            raise FastWorldError(f"{act!r}: only an operator with cash sells, at the file's stated price")
+        no pool trade and no ledger step. Its line."""
         price = self.s.lpt_price_micro_usdc
         out = act.args["lpt_wei"] * price // scenario.LPT_WEI
-        if not out:
-            raise record.RecordError(f"{act.who}'s sale of {act.args['lpt_wei']} wei of LPT in round {r} would receive nothing")
         self.cash[act.who]["sold_wei"] += act.args["lpt_wei"]
         return record.sell_line(r, act, price, out)
 
@@ -656,8 +651,6 @@ class FastWorld:
         current = {"chain_round": c, "orchestrators": {n: {"tickets_micro_usdc": {str(g): k for g, k in x.items()}}
                                                        for n, x in self.tickets.items()}}
         lines = []
-        if any(act.act != SELL or act.who not in self.cash for act in sales):
-            raise FastWorldError(f"{sales!r}: only an operator with cash sells, its LPT to the pool")
         for who, trade in [*trades, *((a.who, scenario.Trade(r, "swap", lpt_wei=a.args["lpt_wei"])) for a in sales)]:
             line = record.trade_line(r, who, trade, {"chain_round": c, "time": t, "block": None, "index": None}, {})
             self.traded.append(line)

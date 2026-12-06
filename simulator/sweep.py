@@ -53,7 +53,6 @@ class Made:
     """One run asked for: its text as run, its folder, whether it ran now,
     and a refusal, a sentence, when it could not be made."""
     seed: int | None
-    overrides: list
     text: str | None = None
     folder: Path | None = None
     ran: bool = False
@@ -174,7 +173,7 @@ def run_all(runs: list[tuple[str | Path, list[tuple[list, str]], int | None]], i
         shutil.rmtree(stale, ignore_errors=True)
     made, todo = [], {}
     for source, overrides, seed in runs:
-        m = Made(seed, list(overrides))
+        m = Made(seed)
         made.append(m)
         text = Path(source).read_text() if isinstance(source, Path) else source
         sets = list(overrides) + ([(["seed"], str(seed))] if seed is not None else [])

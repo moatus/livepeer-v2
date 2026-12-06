@@ -147,7 +147,6 @@ class Null:
 
 
 NOT_APPLICABLE, MISSING = "not_applicable", "missing"
-UNITS = ("count", "micro_usdc", "wei", "millionths", "word")
 
 
 @dataclasses.dataclass(frozen=True)

@@ -172,10 +172,9 @@ stops that step and leaves no run. When the run ends,
 those pages keep its last read until the next Deploy. A deploy needs what
 a live run needs.
 
-Studies lists each study, a question answered by a grid of fast runs and
-one scorecard: the one in `studies/`, yours in `.cache/simulator/studies/`,
-and those of each folder given as `simulator/explorer --studies <folder>`,
-by question and by standing as `studies/study check` gives it. A study's
+Studies lists each study: the one in `studies/`, yours in
+`.cache/simulator/studies/`, and those of each folder given as
+`simulator/explorer --studies <folder>`, by question and by standing as `studies/study check` gives it. A study's
 page shows that standing with its facts, then the comparison its
 `page.html` holds, then its notes. Run again runs `studies/study run` on it
 and then says whether every figure came out the same, what differed, or
@@ -212,10 +211,9 @@ simulator/cast-capital-used --capital-used 0.7 --nodes 12 --out <file>     # N n
 simulator/cast-network <snapshot.json> --wallets 10 --out <file>           # one node per active pool of a network snapshot
 ```
 
-Several files given to `simulator/sweep` are one axis of its table. Both
-casts take what a study of holders varies: `--active` (the share of each
-holding that moves), `--strategy`, `--window`, `--unbonding`, `--rounds`
-and `--seed`; each command's header says how it lays out stake and fees.
+Several files given to `simulator/sweep` are one axis of its table. Each
+cast's header lists the arguments it takes and says how it lays out stake
+and fees.
 
 [`simulator/formats/`](simulator/formats/README.md) says everything a
 scenario may say and what the record holds.

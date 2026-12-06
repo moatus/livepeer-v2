@@ -57,10 +57,10 @@ VALIDATOR_PAY = ("validators_wei", "treasury_wei", "paid_wei")
 # payout received in the round, the LPT it sold and what the sales brought, its
 # cash at the round's end, and its LPT on hand.
 CASH = ("received", "sold_wei", "sales", "held", "lpt_wei")
-# A sale at the file's stated price, and the reason leave_when_short took it;
-# with buys on schedule its sale is a `swap` of its LPT to the pool.
 REASON_OF = {"claim": "due", "withdraw-parts": "due", "withdraw-unbonded": "due", SELL: "holds_lpt", "swap": "holds_lpt",
              "withdraw-offer": "short", "unbond": "short"}  # the reason a cash-led operator takes each act for
+# A sale at the file's stated price, and the reason leave_when_short took it;
+# with buys on schedule its sale is a `swap` of its LPT to the pool.
 SELL_LINE = ("round", "who", "act", "lpt_wei", "price_micro_usdc", "outcome", "usdc_out_micro_usdc", "reason")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
        "orchestrators", "strategies", "stand_ins", "changed_parameters", "accounts", "explorer", "outcome")
