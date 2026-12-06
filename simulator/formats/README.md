@@ -2,10 +2,10 @@
 
 What a scenario file may say and what a run record holds. This folder is a
 freeze seam (`SEAMS.md`): a new key, kind of participant, route, strategy or
-record field is added here, with an example and a wrong file, together with
-the reader and the code that acts on it, in one change before anything that
-builds on it, so that no commit reads a key it then ignores. A key is added,
-never renamed.
+record field is added here, with an example, and a wrong file for each
+scenario refusal it adds, together with the reader and the code that acts on
+it, in one change before anything that builds on it, so that no commit reads
+a key it then ignores. A key is added, never renamed.
 `../check` reads every file here on every change.
 
 | File | Is |
@@ -23,7 +23,7 @@ never renamed.
 | `round-2.jsonl` | `first-loop.toml`'s round 2 without `newsroom`, as a run without a chain records it in `rounds.jsonl` and `acts.jsonl`: one line per job, then the round's line |
 | `refused.jsonl` | Job lines of `acts.jsonl` that did not succeed: a job paid and then failed, one the node could not take, and demand no node offers |
 | `run.json` | A live run's `run.json`: what ran, under what, the explorer's figures for each chain round, and the outcome |
-| `moving-stake.toml` | A scenario with `[deployment]`, orchestrator strategies and delegators that move stake: every key below but a delegator's choices (`look_every_rounds`, `least_gain_millionths`, `placing`), which `../weekly-fifth.toml` writes |
+| `moving-stake.toml` | A scenario with `[deployment]`, orchestrator strategies and delegators that move stake |
 | `decisions.json` | One round's view of `moving-stake.toml` and the acts each kind of strategy decides from it, with its draws |
 | `stake-acts.jsonl` | Lines of `acts.jsonl` for every act on stake and rewards, succeeded and refused |
 | `claim-round.jsonl` | Two rounds of `moving-stake.toml` in `acts.jsonl` and `rounds.jsonl`: the second holds the nodes' claims of the first and what they minted |
@@ -42,7 +42,6 @@ never renamed.
 | `bonded-small.toml` | A scenario run under the candidate rule set `buy-and-bond`: two nodes that both earn fees, one with no stake, and buys on schedule, so a later round counts what each buy bonded |
 | `bonded-small/` | `bonded-small.toml` run `--fast`, as its run folder: `run.json` names the candidate and each buy's `credited` holds its `bonded_wei` by node |
 | `wrong/live/<CODE>.toml`, `wrong/live/<CODE>-<what>.toml` | Files the reader takes and a live run refuses, before anything is fetched or built, with the code its name begins with |
-| `wrong/record-bonded-no-candidate.json` | `bonded-small/run.json` without its `candidate`: the record's reader refuses `bonded_wei` in a record that names no candidate |
 
 Whole numbers only: micro-USDC, whole LPT, millionths; wei as decimal
 strings in the record.
@@ -421,9 +420,9 @@ At a round where one fault of a node ends and another begins, the starts come fi
 
 **The round's steps**, in both ways: (1) the faults that begin or end at this round; (2) the views; (3) the
 apps' jobs; (4) the orchestrators' and delegators' acts; (5) the
-authority's announcements; (6) the market step, and after it the round's
-sales of LPT, to the pool within it or at a stated price after it
-("Operators that act on their cash"); (7) the round ends. A drain round runs steps 1 and 6 only.
+authority's announcements; (6) the market step, with the round's sales of
+LPT: to the pool before its buy when the file buys on schedule, otherwise
+at the file's stated price ("Operators that act on their cash"); (7) the round ends. A drain round runs steps 1 and 6 only.
 
 **Strategies.** A strategy is a name; its options are keys of the entry
 that no other strategy takes, each required with it (`UNKNOWN_FIELD` on
@@ -1112,7 +1111,7 @@ this limit. A strategy that changes a price during a run is not covered.
 | `RECONCILED` | None of the four below |
 | `SETTLED_OVER_BOOKED` | At a round's end, an app's settled to date on a node exceeds its booked to date |
 | `BOOKED_UNSETTLED` | When the drain ends, an app's booked less settled on a node is not the faces of its `lost` cohort tickets there: an `unresolved` cohort ticket, a ticket booked after the restart, or one outside every cohort, that did not settle. A fault's cost is a field, never another outcome |
-| `CALCULATOR_DIFFERS` | Live, in a file with validators, a chain round's votes that succeeded in `acts.jsonl` are not the votes `run.json`'s `voted` shows the chain took in it, one more or one fewer; a round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept` (read from the chain as the run ends: the record holds each ticket's gross, not the chain's split, so `run --reconcile` does not repeat this check, and says so); a claim minted other than the calculator's pay for its earning round's fees and stake at its `score` (its `eligible_wei` at 10^6); an opt-in or a vote refused, or not, other than the calculator's `validators` case for the record's opt-ins, votes and stakes, or with another code, or a round's `members`, a node's `score` or a claim's `score` not that case's, or a round's `validator_pay` not the calculator's for its members and their stakes, or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the deployment's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places; or, with the record's acts replayed through the calculator's ledger from the file's starting bonds, a round line's `stake_wei` for a node, or a succeeded `withdraw-parts` act's `received_wei`, is not the ledger's (a record with an act the ledger has no step for, or refuses, is not checked this way) |
+| `CALCULATOR_DIFFERS` | Live, in a file with validators, a chain round's votes that succeeded in `acts.jsonl` are not the votes `run.json`'s `voted` shows the chain took in it, one more or one fewer; a round line's `kept`, `eligible_wei` or `capped_wei` is not the calculator's for its fees and stake; live, a node's node amounts in `FeeSettled` over the run are not the sum of its `kept` (read from the chain as the run ends: the record holds each ticket's gross, not the chain's split, so `run --reconcile` does not repeat this check, and says so); a claim minted other than the calculator's pay for its earning round's fees and stake at its `score` (its `eligible_wei` at 10^6); an opt-in or a vote refused, or not, other than the calculator's `validators` case for the record's opt-ins, votes and stakes, or with another code, or a round's `members`, a node's `score` or a claim's `score` not that case's, or a round's `validator_pay` not the calculator's for its members and their stakes, or a node's `minted_wei` is not what its claims of the round minted; or the explorer's fees, stake, eligible reward, fee share, stake share or capped amount for that chain round is not the record's; or `run.json`'s buyback split is not the run's, or a buy's purchase or refusal, or the network's USDC held after it, is not the calculator's buyback case for every ticket the record settled, each at the chain round it settled in after the node cut announcements before it, and the chain's steps at their rounds and times, or what was held before less what the buys spent is not what was held after; with buys on schedule, a buy's purchase or refusal, a poke's refusal, a round line's `market` or the network's USDC held at the end is not the calculator's case for the record's trades, tickets and announcements at the chain's places; or, with the record's acts replayed through the calculator's ledger from the file's starting bonds, a round line's `stake_wei` for a node, or a succeeded `withdraw-parts` act's `received_wei`, is not the ledger's (a record with an act the ledger has no step for, or refuses, is not checked this way) |
 | `INCOMPLETE` | The run stopped early, a live record of a file with validators has no `voted`, a round line lacks the validator section its file records or holds one its file does not, the explorer's index did not reach the chain's last block, the explorer does not show a node, app or delegator by its name, the file has `[buyback]` and no buy ran, `run.json`'s pool is not the file's, or its buyback steps are not a seed, a poke and a buy that was bought or refused (on schedule: the seed and the poke at setup, then a buy in each round the record holds and one in the chain round after, each followed by a poke exactly when refused), a trade would receive nothing, an announcement was refused, a fault did not happen as written (live: a node never stopped and started again, still listed after the wait, or a keeper round shorter than 50 + `late_blocks` blocks), a job was sent to a down node, a claim names a chain round the record has no line for, or the record does not hold together: a claim succeeded outside its earning round's claim window (the earning round plus the reward delay in force, to 21 rounds after, R-12), or a value the file's `[deployment]` changes is missing from `run.json`'s `changed_parameters` or `stand_ins`. The reader refuses such a record too |
 
 **`RECONCILED` under a candidate** keeps its code and its checks, each made

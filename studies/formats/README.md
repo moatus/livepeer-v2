@@ -378,7 +378,7 @@ of challenges, the cells, seeds and settings and their prices, the
 commit, and what an acceptance skipped. A note about an earlier digest
 stays and no longer counts.
 
-**Under a candidate** the standing reads `reviewed, under candidate
+**Under a candidate** the standing reads `<standing>, under candidate
 <name>`, and each cell of the scorecard, each row or column of a page or a
 list that shows that cell's figures, and each JSON object a command prints
 about the study names it and says `one implementation: the calculator; no

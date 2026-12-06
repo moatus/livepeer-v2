@@ -4376,14 +4376,11 @@ def check_candidate(_: scenario.Scenario) -> None:
     compared = subprocess.run([str(HERE / "compare"), str(BONDED_RECORD), str(folder)], capture_output=True, text=True,
                               timeout=FAST_DEADLINE).stdout.splitlines()
     expect("compare names the candidate and what it rests on", f"rule set: A {said}; B {said}" in compared, True)
-    wrong = json.loads((FORMATS / "wrong" / "record-bonded-no-candidate.json").read_text())
     try:
-        record.check_run(wrong)
-        FAILURES.append("wrong/record-bonded-no-candidate.json was read")
+        record.check_run({k: v for k, v in kept[1].items() if k != "candidate"})
+        FAILURES.append("the kept run.json without its candidate was read")
     except record.RecordError as error:
-        expect("wrong/record-bonded-no-candidate.json: refused for its bonds", record.BONDED in str(error), True)
-    expect("it is the kept run.json without its candidate", {**wrong, "candidate": "buy-and-bond"} == kept[1]
-           and list(wrong) == [k for k in kept[1] if k != "candidate"], True)
+        expect("the kept run.json without its candidate: refused for its bonds", record.BONDED in str(error), True)
     refused(("a candidate that is a number", BONDED_SMALL.read_text().replace('candidate = "buy-and-bond"', "candidate = 7")),
             code=scenario.NO_CANDIDATE)
     try:
