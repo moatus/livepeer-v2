@@ -102,11 +102,11 @@ type app struct {
 	mu       sync.Mutex
 	children map[*child]bool // each run whose child the app holds
 	seq      int
-	live     *child               // the newest live run, held or ended
-	closing  bool                 // the app is stopping its runs: it starts no other
-	net      *taken               // the reader of the live run's chain; nil while none is read
-	studying *studyRun            // the study run going, one at a time (studies.go)
-	studied  map[string]*studyRun // the last study run of each study's folder, kept until the app stops
+	live     *child                   // the newest live run, held or ended
+	closing  bool                     // the app is stopping its runs: it starts no other
+	net      *taken                   // the reader of the live run's chain; nil while none is read
+	studying *studyRun                // the study run going, one at a time (studies.go)
+	studied  map[string]*studyRunPart // what the last study run of each study's folder ended with, kept until the app stops
 }
 
 // child is a run the app started, until its process ends.
@@ -151,6 +151,9 @@ func openApp(dir, listen string, studies []string, given map[string]bool) (*app,
 		if fi, err := os.Stat(at); err != nil || !fi.IsDir() {
 			return nil, fmt.Errorf("--studies %s is not a folder: it names a folder of studies, each a folder holding study.toml", d)
 		}
+		if isStudy(at) {
+			return nil, fmt.Errorf("--studies %s is a study, not a folder of studies: give the folder that holds it", d)
+		}
 		a.others = append(a.others, at)
 	}
 	return a, nil
@@ -158,7 +161,7 @@ func openApp(dir, listen string, studies []string, given map[string]bool) (*app,
 
 func newApp(dir string) *app {
 	return &app{dir: dir, data: filepath.Join(filepath.Dir(dir), ".cache", "simulator"), studies: filepath.Join(filepath.Dir(dir), "studies"),
-		wait: previewWait, now: time.Now, every: cycleEvery, children: map[*child]bool{}, studied: map[string]*studyRun{}}
+		wait: previewWait, now: time.Now, every: cycleEvery, children: map[*child]bool{}, studied: map[string]*studyRunPart{}}
 }
 
 // command makes the command for one of the simulator's programs: the one

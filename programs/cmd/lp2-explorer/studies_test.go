@@ -40,18 +40,21 @@ func fetch(h http.Handler, path string) *httptest.ResponseRecorder {
 	return serveOne(h, httptest.NewRequest("GET", path, nil))
 }
 
-// pageBody is the body of a study's page.html as the app cuts it.
+// pageBody is what lies between <body> and </body> in a study's
+// page.html, read here with no help from the app's cutter: page.html
+// carries no script, so the whole body is the study's page.
 func pageBody(t *testing.T, folder string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(folder, "page.html"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, ok := reportBody(raw)
-	if !ok || !strings.Contains(string(raw), "<style>") || len(body) < 1000 {
-		t.Fatalf("page.html of %s cut as %d bytes", folder, len(body))
+	page := string(raw)
+	open, end := strings.Index(page, "<body>"), strings.Index(page, "</body>")
+	if open < 0 || end < open || !strings.Contains(page[:open], "<style>") || strings.Contains(page, "<script") {
+		t.Fatalf("page.html of %s is not a head with a style block and a body with no script", folder)
 	}
-	return string(body)
+	return page[open+len("<body>") : end]
 }
 
 // The shipped study, read by the real studies/study: /studies lists it by
@@ -89,7 +92,7 @@ func TestTheShippedStudyInTheApp(t *testing.T) {
 	if i := strings.Index(page, `<span class="badge">draft</span>`); i < 0 || i > strings.Index(page, `class="study-page"`) {
 		t.Error("the study's page does not show its standing before its page")
 	}
-	for _, figure := range []string{"no_stake.kept_micro_usdc", "minted_wei", "burned_wei", "buy.usdc_micro_usdc", "kinds.operators.usdc_micro_usdc"} {
+	for _, figure := range []string{"no_stake.jobs", "no_stake.kept_micro_usdc", "minted_wei", "burned_wei", "buy.usdc_micro_usdc", "kinds.operators.usdc_micro_usdc"} {
 		if !strings.Contains(page, `<td class="t">`+figure+`</td>`) {
 			t.Errorf("the study's page does not show %s", figure)
 		}
@@ -327,5 +330,32 @@ func TestAStudyRequestNamesNoPath(t *testing.T) {
 	}
 	if runs.Load() != 0 {
 		t.Errorf("%d study run(s) started", runs.Load())
+	}
+}
+
+// A folder of studies that holds study.toml itself is one study to study
+// check, not a folder of studies: the list says so and lists none of its
+// folders, and none of them opens, so the list and what opens agree. A
+// --studies folder that is a study is refused at start.
+func TestAFolderThatIsAStudyListsAndOpensNone(t *testing.T) {
+	s := newScripted(t)
+	runs := studyRuns(t)
+	yours := filepath.Join(s.a.data, "studies")
+	s.study(t, filepath.Dir(yours), "studies", strings.Replace(checked, "%s", "", 2))
+	s.study(t, yours, "nested", strings.Replace(strings.Replace(checked, "%s", "nested", 1), "%s", "", 1))
+	s.study(t, s.given, "other", strings.Replace(strings.Replace(checked, "%s", "other", 1), "%s", "", 1))
+	list := fetch(s.h, "/studies").Body.String()
+	if strings.Contains(list, "nested") || !strings.Contains(list, yours+" holds study.toml itself") ||
+		!strings.Contains(list, `<a href="/studies/other">other</a>`) {
+		t.Errorf("/studies with a folder that is a study: %s", regexp.MustCompile(`(?s)<main.*</main>`).FindString(list))
+	}
+	if w := fetch(s.h, "/studies/nested"); w.Code != http.StatusNotFound {
+		t.Errorf("a study in a folder that is a study opens: %d", w.Code)
+	}
+	if w := serveOne(s.h, runStudyForm("nested")); w.Code != http.StatusNotFound || runs.Load() != 0 {
+		t.Errorf("Run again of a study in a folder that is a study: %d, %d study run(s)", w.Code, runs.Load())
+	}
+	for _, fault := range pageFaults(list) {
+		t.Errorf("/studies %s", fault)
 	}
 }

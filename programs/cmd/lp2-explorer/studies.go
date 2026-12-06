@@ -50,18 +50,16 @@ const studyFile = "study.toml"
 // scorecard: its page.html, if any, is not of its inputs and is not shown.
 const notRun = "not run"
 
-// studyRun is a run of `study run <folder>` the app started.
+// studyRun is a run of `study run <folder>` the app started, while it
+// goes. Once it has ended the app keeps only what its page shows of it.
 type studyRun struct {
-	name   string // the study's page name
-	folder string
-	proc   *os.Process
-	out    bytes.Buffer // its standard output, read once it has ended
-	said   lines        // its standard error, lines for a person
-	done   chan struct{}
-	// Under the app's lock:
-	stopped bool // it was sent its SIGTERM
-	exit    int
-	printed any // the JSON object it printed, nil when none
+	name    string // the study's page name
+	folder  string
+	proc    *os.Process
+	out     bytes.Buffer // its standard output, read once it has ended
+	said    lines        // its standard error, lines for a person
+	done    chan struct{}
+	stopped bool // it was sent its SIGTERM; under the app's lock
 }
 
 // lines is a writer whose text can be read while it is written.
@@ -275,17 +273,30 @@ func (a *app) studySources() []studySource {
 	return out
 }
 
+// isStudy says whether folder holds study.toml. A folder of studies that
+// is itself a study is one study to `study check`, which lists none of its
+// folders; so the app lists none of them and opens none.
+func isStudy(folder string) bool {
+	fi, err := os.Stat(filepath.Join(folder, studyFile))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// itselfAStudy is what the list says of a folder of studies that is a study.
+func itselfAStudy(folder string) string {
+	return folder + " holds study.toml itself: it is one study, not a folder of studies, so none of the studies in it is listed or opened. Keep each study in a folder of its own beside the others."
+}
+
 // study is the folder of the study a page or a request names: the first
-// entry of that name, in the folders' order, that holds study.toml.
+// entry of that name, in the folders' order, that holds study.toml, in a
+// folder of studies that does not.
 func (a *app) study(name string) (string, bool) {
 	for _, src := range a.studySources() {
+		if isStudy(src.Folder) {
+			continue
+		}
 		entries, _ := os.ReadDir(src.Folder)
 		for _, e := range entries {
-			if e.Name() != name {
-				continue
-			}
-			at := filepath.Join(src.Folder, name)
-			if fi, err := os.Stat(filepath.Join(at, studyFile)); err == nil && fi.Mode().IsRegular() {
+			if at := filepath.Join(src.Folder, name); e.Name() == name && isStudy(at) {
 				return at, true
 			}
 		}
@@ -354,6 +365,10 @@ func (a *app) studiesPage(w http.ResponseWriter, r *http.Request) {
 		groups[i].studySource = src
 		if _, err := os.Stat(src.Folder); err != nil {
 			continue // the person's folder is made only by a study of theirs
+		}
+		if isStudy(src.Folder) {
+			groups[i].Failed = itselfAStudy(src.Folder)
+			continue
 		}
 		wg.Add(1)
 		go func() {
@@ -461,12 +476,9 @@ func (a *app) writeStudy(w http.ResponseWriter, status int, name, folder, line s
 		}
 	}
 	a.mu.Lock()
-	s := a.studied[folder]
-	if a.studying != nil && a.studying.folder == folder {
-		s = a.studying
-	}
-	if s != nil {
-		p.Run = s.part()
+	p.Run = a.studied[folder]
+	if s := a.studying; s != nil && s.folder == folder {
+		p.Run = &studyRunPart{Going: true, Lines: s.said.last(consoleLines)}
 	}
 	a.mu.Unlock()
 	if p.Run != nil && p.Run.Going {
@@ -475,21 +487,17 @@ func (a *app) writeStudy(w http.ResponseWriter, status int, name, folder, line s
 	writePage(w, status, "study", p)
 }
 
-// part is Run again on the page, under the app's lock.
-func (s *studyRun) part() *studyRunPart {
-	select {
-	case <-s.done:
-	default:
-		return &studyRunPart{Going: true, Lines: s.said.last(consoleLines)}
+// runResult is what the page shows of a study run that has ended with exit,
+// having printed out and said last.
+func runResult(exit int, out []byte, last string) *studyRunPart {
+	printed, _ := decodeOrdered(out)
+	o, _ := printed.(object)
+	if o == nil {
+		return &studyRunPart{Word: "ended", Bad: true, Said: fmt.Sprintf("study run ended with exit %d and printed no result: %s", exit, last)}
 	}
-	o, _ := s.printed.(object)
-	p := &studyRunPart{Printed: shown(s.printed)}
+	p := &studyRunPart{Printed: shown(o)}
 	same, _ := o.get("same")
 	switch {
-	case o == nil:
-		said := s.said.last(1)
-		p.Word, p.Bad, p.Said = "ended", true, fmt.Sprintf("study run ended with exit %d and printed no result: %s", s.exit, strings.Join(said, ""))
-		p.Printed = ""
 	case o.text("refused") != "":
 		p.Word, p.Bad, p.Said = "refused", true, o.text("refused")
 	case same == true:
@@ -544,14 +552,10 @@ func (a *app) runStudy(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &e) {
 			exit = e.ExitCode()
 		}
-		printed, _ := decodeOrdered(s.out.Bytes())
-		if _, ok := printed.(object); !ok {
-			printed = nil
-		}
+		result := runResult(exit, s.out.Bytes(), strings.Join(s.said.last(1), ""))
 		a.mu.Lock()
-		s.exit, s.printed = exit, printed
 		a.studying = nil
-		a.studied[folder] = s
+		a.studied[folder] = result
 		close(s.done)
 		a.mu.Unlock()
 	}()

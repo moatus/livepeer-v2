@@ -434,6 +434,7 @@ func TestTheAppStartRefuses(t *testing.T) {
 		{[]string{"--studies", studies}, "--studies is for the app, started with --simulator"},
 		{[]string{"--studies", studies, "--node", addr, "--rpc-url", "http://127.0.0.1:8545"}, "--studies is for the app, started with --simulator"},
 		{[]string{"--simulator", dir, "--studies", file}, "--studies " + file + " is not a folder"},
+		{[]string{"--simulator", dir, "--studies", filepath.Join(studies, "node-cut")}, "node-cut is a study, not a folder of studies"},
 		{[]string{"--simulator", dir, "--studies", studies, "--studies", filepath.Join(t.TempDir(), "absent")}, "absent is not a folder"},
 	} {
 		// A start that is not refused would serve: on a port of its own,
