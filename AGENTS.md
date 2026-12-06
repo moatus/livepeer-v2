@@ -94,8 +94,9 @@ Every change takes the same path, at a size that fits it.
    merges a pull request only when its branch is up to date with `main`,
    the check has passed on its last commit, and no request for changes from
    a reviewer the host lists is open. A change that is reviewed also has
-   the reviewer's approval of that same commit. So `main` always points at
-   a commit the host checked.
+   the reviewer's approval of that same commit, or of the commit it was
+   rebased from when the rebase onto a newer `main` changed no patch and no
+   message. So `main` always points at a commit the host checked.
 6. **The owner reads afterwards.** A change to a seam that `SEAMS.md` marks
    `owner` lands as its own pull request and is reported with the commit
    before it, so there is always a point to go back to.
