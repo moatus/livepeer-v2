@@ -98,7 +98,8 @@ def check(path: Path) -> int:
         print(f"calculator: FAILED: {error}")
         return 1
 
-    print(f"calculator: profile {document['profile']}")
+    print(f"calculator: profile {document['profile']}"
+          + (f"; candidate {candidate}" if candidate else ""))
     failures = 0
     for case in cases:
         try:

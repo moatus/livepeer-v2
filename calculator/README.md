@@ -13,6 +13,16 @@ From the repository root:
 ./dev verify
 ```
 
+A rule set is the rulebook alone (the default), or the rulebook with one
+candidate replacing named steps. A candidate is a proposed rule, not an
+adopted one; only the calculator implements it. Its step table lives in
+`calculator/candidates/<name>.py`; its page and worked cases live in
+`candidates/<name>/page.md` and `examples.json` at the repository root.
+Check (1) compares the shared examples exactly under the rulebook.
+Check (2) runs each candidate's cases under that candidate, compares every
+stated expected field, and checks that names on its page identify a case,
+a shared example or a calculator step. The output names the candidate.
+
 The check reports every case ID, compares every expected amount and refusal
 code, and fails on unknown kinds. It exits 0 on agreement, 1 on a mismatch
 or invalid case, and 2 when Python or the input file is unavailable. A
