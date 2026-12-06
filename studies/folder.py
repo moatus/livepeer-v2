@@ -328,9 +328,23 @@ def cells_of(folder: Path, s: Setting, variants: tuple[Variant, ...], seeds: lis
 
 def with_candidate(text: str, candidate: str) -> str:
     """text with the top-level `candidate = "<name>"` added by the scenario
-    text's own rewrite, every other character as it was."""
-    doc = tomllib.loads(text)
-    return scenario_text.added(text, ["candidate"], candidate, doc | {"candidate": candidate})
+    text's own rewrite, every other character as it was. The rewrite reads
+    the whole text once for each line it tries, and a top-level key can only
+    be written before the file's first table, so it is given those lines
+    alone; the whole text is then read once to confirm, and tried whole if
+    it does not read as expected."""
+    expected = tomllib.loads(text) | {"candidate": candidate}
+    first_table = re.search(r"^[ \t]*\[", text, re.M)
+    if first_table is not None:
+        head, tail = text[:first_table.start()], text[first_table.start():]
+        try:
+            out = scenario_text.added(head, ["candidate"], candidate,
+                                      tomllib.loads(head) | {"candidate": candidate}) + tail
+            if scenario_text.reads_as(out, expected):
+                return out
+        except (scenario_text.Unplaced, tomllib.TOMLDecodeError, ValueError):
+            pass
+    return scenario_text.added(text, ["candidate"], candidate, expected)
 
 
 def placed(text: str, sets: tuple, by: str, cell: str, scenario: str) -> tuple[str, tuple[Placed, ...]]:
