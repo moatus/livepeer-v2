@@ -4463,6 +4463,23 @@ def check_operator_cash_market(_: scenario.Scenario) -> None:
     expect("the reconciler: a sale to the pool's proceeds one more than the case's",
            record.buyback_differs(s, run, rounds, more), (record.CALCULATOR_DIFFERS, "atlas's sale of round 10 received"
                                                           " 301420612 micro-USDC, the calculator's 301420611"))
+    # A sale to the pool the fast way could not have written: each field altered alone is a record refusal, never a crash.
+    first = sales[0]
+    for what, change in (("refused", {"outcome": "refused"}), ("proceeds as text", {"usdc_out_micro_usdc": "301420611"}),
+                         ("no proceeds", {"usdc_out_micro_usdc": 0}), ("proceeds as true", {"usdc_out_micro_usdc": True}),
+                         ("LPT not a number", {"lpt_wei": "85e18"}), ("LPT as a number", {"lpt_wei": 85 * scenario.LPT_WEI}),
+                         ("no LPT", {"lpt_wei": "0"}), ("part of an LPT", {"lpt_wei": "85000000000000000001"}),
+                         ("a block", {"block": 7}), ("an index", {"index": 0}), ("a chain round as text", {"chain_round": "11"})):
+        try:
+            record.check_act({**first, **change})
+            FAILURES.append(f"a sale to the pool with {what} was read")
+        except record.RecordError:
+            pass
+    for what, change, says in (("another chain round", {"chain_round": 12}, "chain round 12"),
+                               ("another time", {"time": 36002}, "time 36002")):
+        moved = [{**a, **change} if a is first else a for a in acts]
+        expect(f"the reader: a sale to the pool at {what} than its round's market step",
+               says in (record.holds_together(s, run, moved, rounds) or ""), True)
     unsold = [a for a in acts if a is not sales[0]]
     expect("the reconciler: LPT on hand is the replay's less the sales to the pool",
            (record.ledger_replay(s, acts, rounds, record.credited_buys(run))[2],

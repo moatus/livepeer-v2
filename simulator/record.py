@@ -527,9 +527,9 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
         if o.cash_micro_usdc is not None:
             got = (read.cash or {}).get(o.name, {"received": 0, "lpt_wei": 0})
             sold = [a for a in sales_of(acts, {o.name}) if a["round"] == round_]
-            sales = sum(a.get("usdc_out_micro_usdc", 0) for a in sold)
+            sales = sum(a["usdc_out_micro_usdc"] for a in sold)
             before = (held or {}).get(o.name, o.cash_micro_usdc)
-            orchestrators[o.name]["cash"] = {"received": got["received"], "sold_wei": str(sum(int(a.get("lpt_wei", 0)) for a in sold)),
+            orchestrators[o.name]["cash"] = {"received": got["received"], "sold_wei": str(sum(int(a["lpt_wei"]) for a in sold)),
                                              "sales": sales, "held": before + got["received"] - orchestrators[o.name]["cost"] + sales,
                                              "lpt_wei": str(got["lpt_wei"])}
     return line
@@ -574,8 +574,17 @@ def check_act(line: dict) -> None:
                 # An operator's sale to the pool: a swap of its LPT, with its reason last.
                 sale = ("reason",) if act == "swap" and sends == ("lpt_wei",) and "reason" in line else ()
                 keys(f"a {act} line", line, ("round", "who", "act", *sends, *WHERE, "outcome", *received, *sale))
-                if sale and line["reason"] != "holds_lpt":
-                    raise RecordError(f"a sale to the pool's reason: {line!r}")
+                if sale:
+                    count = lambda v, least: isinstance(v, int) and not isinstance(v, bool) and v >= least  # noqa: E731
+                    lpt = line["lpt_wei"]
+                    # It succeeded (a sale that would receive nothing stops the run), sells whole LPT, receives
+                    # USDC, and is made without a chain: an operator's cash is the fast way's alone.
+                    if (line["reason"] != "holds_lpt" or line["outcome"] != "succeeded"
+                            or not (isinstance(lpt, str) and WEI.fullmatch(lpt)) or not int(lpt) or int(lpt) % scenario.LPT_WEI
+                            or not count(line["usdc_out_micro_usdc"], 1) or not count(line["round"], 1)
+                            or not count(line["chain_round"], 1) or not count(line["time"], 1)
+                            or line["block"] is not None or line["index"] is not None):
+                        raise RecordError(f"a sale to the pool: whole LPT, succeeded, receiving USDC, with no block: {line!r}")
                 return
         raise RecordError(f"a {act} line sends {line!r}")
     if act == SELL:
@@ -1131,6 +1140,15 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
             held = int(line["orchestrators"][name]["cash"]["lpt_wei"])
         if any(a["round"] not in {line["round"] for line in rounds} or a["round"] > s.rounds for a in sales):
             return f"{name} has a sale in a round the record holds no line for, or past the file's {s.rounds}: a drain round sells nothing"
+        steps = {x["round"]: x for x in (run.get("buyback") or {}).get("steps", ()) if x["action"] == "buy"}
+        chain = {line["round"]: line["chain_round"] for line in rounds}
+        # A sale to the pool is made at its round's market step. A record with no buys yet is not placed
+        # here: a file that buys and whose record holds no buy is INCOMPLETE on its own (reconcile).
+        for a in sales if s.on_schedule and steps else ():
+            buy = steps.get(a["round"])
+            if buy is None or (a["chain_round"], a["time"]) != (chain[a["round"]], buy["time"]):
+                return (f"{name}'s sale of round {a['round']} is at chain round {a['chain_round']}, time {a['time']}: its"
+                        f" round's market step is at chain round {chain[a['round']]}, time {buy and buy['time']}")
     validating = any(o.validator for o in s.orchestrators)
     for line in rounds:
         if ("members" in line) != validating:

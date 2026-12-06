@@ -676,9 +676,12 @@ same `acts.jsonl` and `rounds.jsonl` as before.
 
 The reader refuses a `held` that is not the last `held` plus `received`,
 less `cost`, plus `sales`; `sales` or `sold_wei` that are not the sums of
-the node's sale lines of the round; a sale line whose LPT is not whole or
-whose `usdc_out_micro_usdc` is not floor(`lpt_wei` x price / 10^18); a
-sale at another price than the file's; a sale that is not a `swap` of LPT
+the node's sale lines of the round; a `sell` line whose LPT is not whole
+or whose `usdc_out_micro_usdc` is not floor(`lpt_wei` x price / 10^18), or
+at another price than the file's; a sale to the pool (`swap`) that did not
+succeed, whose LPT is not whole, that receives no USDC, that has a block
+or an index, or whose chain round and time are not those of its round's
+buy, the market step it is made at; a sale that is not a `swap` of LPT
 in a file that buys on schedule, or not a `sell` in another; a `reason`
 or a sale on the act of an operator that is not `leave_when_short`; an
 act of a `leave_when_short` operator without the reason it is taken for
