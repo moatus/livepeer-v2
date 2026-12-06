@@ -1,0 +1,1220 @@
+{
+ "format": 1,
+ "inputs": {
+  "study.toml": "81f16fe8bd5fd9de5b5025b29d192f5dc5ca2fe6099d19e61492deb5a46d20a5",
+  "settings": [
+   {
+    "name": "two-earners",
+    "scenario": "settings/two-earners.toml",
+    "sha256": "60550037deeb215ccbbfad136e1dd0957124870183d08ff1f799da387f4b3afc"
+   }
+  ]
+ },
+ "core": "7a7493f64cab8086e430bff2174f8f3721a2d2bc",
+ "entries": [
+  {
+   "key": "no_stake.jobs",
+   "unit": "count",
+   "how": "read",
+   "from": "succeeded job lines to the nodes with no stake",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "no_stake.fees_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "those nodes' fees",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "no_stake.kept_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "those nodes' kept",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "no_stake.cost_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "those nodes' cost, the file's, assumed",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "no_stake.reward",
+   "unit": "word",
+   "how": "read",
+   "from": "those nodes' claims and eligible_wei: claimed, earned_not_claimed or none_earned",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "no_stake.cash_run_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "derived",
+   "from": "those nodes' jobs, cost and kept, over the file's rounds",
+   "assumes": "each job's cost, the file's for its capability, is paid before the job and a switch's at its round's start; the job's part of its round's kept, by its booked price, is received after it; nothing else is spent or received; the most any one node with no stake needs, rounded up to a whole micro-USDC",
+   "rows": null
+  },
+  {
+   "key": "no_stake.cash_to_delay_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "derived",
+   "from": "those nodes' jobs, cost and kept, over the file's first reward_delay_rounds",
+   "assumes": "each job's cost, the file's for its capability, is paid before the job and a switch's at its round's start; the job's part of its round's kept, by its booked price, is received after it; nothing else is spent or received; the most any one node with no stake needs, rounded up to a whole micro-USDC",
+   "rows": null
+  },
+  {
+   "key": "minted_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "the nodes' minted_wei and the rounds' validator_pay",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "burned_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "the buys' burned_wei",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "net_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "minted_wei less burned_wei",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "earned_unminted_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "the nodes' eligible_wei less their minted_wei",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "buy.usdc_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "run.json's buyback: what the buys spent",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "buy.lpt_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "run.json's buyback: what the buys bought",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "buy.held_after_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "run.json's buyback: the network's USDC held after",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "buy.bonded_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "LPT bought and bonded: 0 under the rulebook",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "buy.free_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "bought less burned less bonded",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "capital_used_millionths",
+   "unit": "millionths",
+   "how": "read",
+   "from": "the sweep's capital_used, floored",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "largest_stake_share_end_millionths",
+   "unit": "millionths",
+   "how": "read",
+   "from": "the sweep's largest_stake_share_end, floored",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "largest_stake_share_max_millionths",
+   "unit": "millionths",
+   "how": "read",
+   "from": "the sweep's largest_stake_share_max, floored",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "kinds.apps.usdc_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "report.py's accounts: settled, kept less cost, fee parts, minted parts",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "kinds.apps.lpt_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "report.py's accounts: settled, kept less cost, fee parts, minted parts",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "kinds.operators.usdc_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "report.py's accounts: settled, kept less cost, fee parts, minted parts",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "kinds.operators.lpt_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "report.py's accounts: settled, kept less cost, fee parts, minted parts",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "kinds.delegators.usdc_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "report.py's accounts: settled, kept less cost, fee parts, minted parts",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "kinds.delegators.lpt_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "report.py's accounts: settled, kept less cost, fee parts, minted parts",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "kinds.unallocated_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "minted LPT no kind holds, by report.py's accounts",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "owners.usdc_micro_usdc",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "report.py's owners: each owner's net USDC",
+   "assumes": null,
+   "rows": "owner"
+  },
+  {
+   "key": "owners.lpt_wei",
+   "unit": "wei",
+   "how": "read",
+   "from": "report.py's owners: each owner's LPT",
+   "assumes": null,
+   "rows": "owner"
+  },
+  {
+   "key": "self_pay.break_even_micro_usdc_per_lpt",
+   "unit": "micro_usdc",
+   "how": "read",
+   "from": "nothing yet",
+   "assumes": null,
+   "rows": null
+  },
+  {
+   "key": "self_pay.k_millionths",
+   "unit": "millionths",
+   "how": "read",
+   "from": "nothing yet",
+   "assumes": null,
+   "rows": null
+  }
+ ],
+ "cells": [
+  {
+   "setting": "two-earners",
+   "variant": null,
+   "seed": 7,
+   "candidate": null,
+   "candidate_says": null,
+   "run": "seed-7-60550037deeb",
+   "outcome": "RECONCILED",
+   "rulebook": "october-main-text-v9",
+   "first_chain_round": 2,
+   "rounds": 4,
+   "warnings": [],
+   "set": [],
+   "price": {
+    "buyback": {
+     "pool_usdc_micro_usdc": 1000000000,
+     "pool_lpt": 200,
+     "buys": "on_schedule"
+    },
+    "micro_usdc_per_lpt": 5000000,
+    "traders": []
+   },
+   "figures": {
+    "no_stake.jobs": 4,
+    "no_stake.fees_micro_usdc": 1000000,
+    "no_stake.kept_micro_usdc": 500000,
+    "no_stake.cost_micro_usdc": 240000,
+    "no_stake.reward": "none_earned",
+    "no_stake.cash_run_micro_usdc": 60000,
+    "no_stake.cash_to_delay_micro_usdc": 60000,
+    "minted_wei": "0",
+    "burned_wei": "298652860983973012",
+    "net_wei": "-298652860983973012",
+    "earned_unminted_wei": "2501501963381664779471",
+    "buy.usdc_micro_usdc": 1500000,
+    "buy.lpt_wei": "298652860983973012",
+    "buy.held_after_micro_usdc": 0,
+    "buy.bonded_wei": "0",
+    "buy.free_wei": "0",
+    "capital_used_millionths": 666666,
+    "largest_stake_share_end_millionths": 1000000,
+    "largest_stake_share_max_millionths": 1000000,
+    "kinds.apps.usdc_micro_usdc": -3000000,
+    "kinds.apps.lpt_wei": "0",
+    "kinds.operators.usdc_micro_usdc": 780000,
+    "kinds.operators.lpt_wei": "0",
+    "kinds.delegators.usdc_micro_usdc": 0,
+    "kinds.delegators.lpt_wei": "0",
+    "kinds.unallocated_wei": "0",
+    "owners.usdc_micro_usdc": {
+     "rows": {
+      "atlas-operator": 520000,
+      "fornax-operator": 260000
+     }
+    },
+    "owners.lpt_wei": {
+     "rows": {
+      "atlas-operator": "0",
+      "fornax-operator": "0"
+     }
+    },
+    "self_pay.break_even_micro_usdc_per_lpt": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    },
+    "self_pay.k_millionths": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    }
+   }
+  },
+  {
+   "setting": "two-earners",
+   "variant": null,
+   "seed": 8,
+   "candidate": null,
+   "candidate_says": null,
+   "run": "seed-8-eeeb73650e53",
+   "outcome": "RECONCILED",
+   "rulebook": "october-main-text-v9",
+   "first_chain_round": 2,
+   "rounds": 4,
+   "warnings": [],
+   "set": [],
+   "price": {
+    "buyback": {
+     "pool_usdc_micro_usdc": 1000000000,
+     "pool_lpt": 200,
+     "buys": "on_schedule"
+    },
+    "micro_usdc_per_lpt": 5000000,
+    "traders": []
+   },
+   "figures": {
+    "no_stake.jobs": 4,
+    "no_stake.fees_micro_usdc": 1000000,
+    "no_stake.kept_micro_usdc": 500000,
+    "no_stake.cost_micro_usdc": 240000,
+    "no_stake.reward": "none_earned",
+    "no_stake.cash_run_micro_usdc": 60000,
+    "no_stake.cash_to_delay_micro_usdc": 60000,
+    "minted_wei": "0",
+    "burned_wei": "298652860983973012",
+    "net_wei": "-298652860983973012",
+    "earned_unminted_wei": "2501501963381664779471",
+    "buy.usdc_micro_usdc": 1500000,
+    "buy.lpt_wei": "298652860983973012",
+    "buy.held_after_micro_usdc": 0,
+    "buy.bonded_wei": "0",
+    "buy.free_wei": "0",
+    "capital_used_millionths": 666666,
+    "largest_stake_share_end_millionths": 1000000,
+    "largest_stake_share_max_millionths": 1000000,
+    "kinds.apps.usdc_micro_usdc": -3000000,
+    "kinds.apps.lpt_wei": "0",
+    "kinds.operators.usdc_micro_usdc": 780000,
+    "kinds.operators.lpt_wei": "0",
+    "kinds.delegators.usdc_micro_usdc": 0,
+    "kinds.delegators.lpt_wei": "0",
+    "kinds.unallocated_wei": "0",
+    "owners.usdc_micro_usdc": {
+     "rows": {
+      "atlas-operator": 520000,
+      "fornax-operator": 260000
+     }
+    },
+    "owners.lpt_wei": {
+     "rows": {
+      "atlas-operator": "0",
+      "fornax-operator": "0"
+     }
+    },
+    "self_pay.break_even_micro_usdc_per_lpt": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    },
+    "self_pay.k_millionths": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    }
+   }
+  },
+  {
+   "setting": "two-earners",
+   "variant": "buy-and-bond",
+   "seed": 7,
+   "candidate": "buy-and-bond",
+   "candidate_says": "one implementation: the calculator; no contract",
+   "run": "seed-7-c721510e3bad",
+   "outcome": "RECONCILED",
+   "rulebook": "october-main-text-v9",
+   "first_chain_round": 2,
+   "rounds": 4,
+   "warnings": [],
+   "set": [],
+   "price": {
+    "buyback": {
+     "pool_usdc_micro_usdc": 1000000000,
+     "pool_lpt": 200,
+     "buys": "on_schedule"
+    },
+    "micro_usdc_per_lpt": 5000000,
+    "traders": []
+   },
+   "figures": {
+    "no_stake.jobs": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.fees_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.kept_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cost_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.reward": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_run_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_to_delay_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "minted_wei": "0",
+    "burned_wei": "0",
+    "net_wei": "0",
+    "earned_unminted_wei": "2501642007604884532631",
+    "buy.usdc_micro_usdc": 1500000,
+    "buy.lpt_wei": "298652860983973012",
+    "buy.held_after_micro_usdc": 0,
+    "buy.bonded_wei": "298652860983973010",
+    "buy.free_wei": "2",
+    "capital_used_millionths": 666702,
+    "largest_stake_share_end_millionths": 999925,
+    "largest_stake_share_max_millionths": 1000000,
+    "kinds.apps.usdc_micro_usdc": -3000000,
+    "kinds.apps.lpt_wei": "0",
+    "kinds.operators.usdc_micro_usdc": 780000,
+    "kinds.operators.lpt_wei": "298652860983973010",
+    "kinds.delegators.usdc_micro_usdc": 0,
+    "kinds.delegators.lpt_wei": "0",
+    "kinds.unallocated_wei": "-298652860983973010",
+    "owners.usdc_micro_usdc": {
+     "rows": {
+      "atlas-operator": 520000,
+      "fornax-operator": 260000
+     }
+    },
+    "owners.lpt_wei": {
+     "rows": {
+      "atlas-operator": "199101907322648674",
+      "fornax-operator": "99550953661324336"
+     }
+    },
+    "self_pay.break_even_micro_usdc_per_lpt": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    },
+    "self_pay.k_millionths": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    }
+   }
+  },
+  {
+   "setting": "two-earners",
+   "variant": "buy-and-bond",
+   "seed": 8,
+   "candidate": "buy-and-bond",
+   "candidate_says": "one implementation: the calculator; no contract",
+   "run": "seed-8-26cd07017442",
+   "outcome": "RECONCILED",
+   "rulebook": "october-main-text-v9",
+   "first_chain_round": 2,
+   "rounds": 4,
+   "warnings": [],
+   "set": [],
+   "price": {
+    "buyback": {
+     "pool_usdc_micro_usdc": 1000000000,
+     "pool_lpt": 200,
+     "buys": "on_schedule"
+    },
+    "micro_usdc_per_lpt": 5000000,
+    "traders": []
+   },
+   "figures": {
+    "no_stake.jobs": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.fees_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.kept_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cost_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.reward": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_run_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_to_delay_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "minted_wei": "0",
+    "burned_wei": "0",
+    "net_wei": "0",
+    "earned_unminted_wei": "2501642007604884532631",
+    "buy.usdc_micro_usdc": 1500000,
+    "buy.lpt_wei": "298652860983973012",
+    "buy.held_after_micro_usdc": 0,
+    "buy.bonded_wei": "298652860983973010",
+    "buy.free_wei": "2",
+    "capital_used_millionths": 666702,
+    "largest_stake_share_end_millionths": 999925,
+    "largest_stake_share_max_millionths": 1000000,
+    "kinds.apps.usdc_micro_usdc": -3000000,
+    "kinds.apps.lpt_wei": "0",
+    "kinds.operators.usdc_micro_usdc": 780000,
+    "kinds.operators.lpt_wei": "298652860983973010",
+    "kinds.delegators.usdc_micro_usdc": 0,
+    "kinds.delegators.lpt_wei": "0",
+    "kinds.unallocated_wei": "-298652860983973010",
+    "owners.usdc_micro_usdc": {
+     "rows": {
+      "atlas-operator": 520000,
+      "fornax-operator": 260000
+     }
+    },
+    "owners.lpt_wei": {
+     "rows": {
+      "atlas-operator": "199101907322648674",
+      "fornax-operator": "99550953661324336"
+     }
+    },
+    "self_pay.break_even_micro_usdc_per_lpt": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    },
+    "self_pay.k_millionths": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    }
+   }
+  }
+ ],
+ "differences": [
+  {
+   "setting": "two-earners",
+   "variant": "buy-and-bond",
+   "seed": 7,
+   "figures": {
+    "no_stake.jobs": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.fees_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.kept_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cost_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.reward": {
+     "baseline": "none_earned",
+     "variant": {
+      "value": null,
+      "why": "not_applicable",
+      "note": "no node has no stake in every round"
+     }
+    },
+    "no_stake.cash_run_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_to_delay_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "minted_wei": "0",
+    "burned_wei": "-298652860983973012",
+    "net_wei": "298652860983973012",
+    "earned_unminted_wei": "140044223219753160",
+    "buy.usdc_micro_usdc": 0,
+    "buy.lpt_wei": "0",
+    "buy.held_after_micro_usdc": 0,
+    "buy.bonded_wei": "298652860983973010",
+    "buy.free_wei": "2",
+    "capital_used_millionths": 36,
+    "largest_stake_share_end_millionths": -75,
+    "largest_stake_share_max_millionths": 0,
+    "kinds.apps.usdc_micro_usdc": 0,
+    "kinds.apps.lpt_wei": "0",
+    "kinds.operators.usdc_micro_usdc": 0,
+    "kinds.operators.lpt_wei": "298652860983973010",
+    "kinds.delegators.usdc_micro_usdc": 0,
+    "kinds.delegators.lpt_wei": "0",
+    "kinds.unallocated_wei": "-298652860983973010",
+    "owners.usdc_micro_usdc": {
+     "rows": {
+      "atlas-operator": 0,
+      "fornax-operator": 0
+     }
+    },
+    "owners.lpt_wei": {
+     "rows": {
+      "atlas-operator": "199101907322648674",
+      "fornax-operator": "99550953661324336"
+     }
+    },
+    "self_pay.break_even_micro_usdc_per_lpt": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    },
+    "self_pay.k_millionths": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    }
+   }
+  },
+  {
+   "setting": "two-earners",
+   "variant": "buy-and-bond",
+   "seed": 8,
+   "figures": {
+    "no_stake.jobs": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.fees_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.kept_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cost_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.reward": {
+     "baseline": "none_earned",
+     "variant": {
+      "value": null,
+      "why": "not_applicable",
+      "note": "no node has no stake in every round"
+     }
+    },
+    "no_stake.cash_run_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_to_delay_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "minted_wei": "0",
+    "burned_wei": "-298652860983973012",
+    "net_wei": "298652860983973012",
+    "earned_unminted_wei": "140044223219753160",
+    "buy.usdc_micro_usdc": 0,
+    "buy.lpt_wei": "0",
+    "buy.held_after_micro_usdc": 0,
+    "buy.bonded_wei": "298652860983973010",
+    "buy.free_wei": "2",
+    "capital_used_millionths": 36,
+    "largest_stake_share_end_millionths": -75,
+    "largest_stake_share_max_millionths": 0,
+    "kinds.apps.usdc_micro_usdc": 0,
+    "kinds.apps.lpt_wei": "0",
+    "kinds.operators.usdc_micro_usdc": 0,
+    "kinds.operators.lpt_wei": "298652860983973010",
+    "kinds.delegators.usdc_micro_usdc": 0,
+    "kinds.delegators.lpt_wei": "0",
+    "kinds.unallocated_wei": "-298652860983973010",
+    "owners.usdc_micro_usdc": {
+     "rows": {
+      "atlas-operator": 0,
+      "fornax-operator": 0
+     }
+    },
+    "owners.lpt_wei": {
+     "rows": {
+      "atlas-operator": "199101907322648674",
+      "fornax-operator": "99550953661324336"
+     }
+    },
+    "self_pay.break_even_micro_usdc_per_lpt": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    },
+    "self_pay.k_millionths": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    }
+   }
+  }
+ ],
+ "ranges": [
+  {
+   "setting": "two-earners",
+   "variant": null,
+   "seeds": [
+    7,
+    8
+   ],
+   "figures": {
+    "no_stake.jobs": {
+     "lowest": 4,
+     "highest": 4
+    },
+    "no_stake.fees_micro_usdc": {
+     "lowest": 1000000,
+     "highest": 1000000
+    },
+    "no_stake.kept_micro_usdc": {
+     "lowest": 500000,
+     "highest": 500000
+    },
+    "no_stake.cost_micro_usdc": {
+     "lowest": 240000,
+     "highest": 240000
+    },
+    "no_stake.cash_run_micro_usdc": {
+     "lowest": 60000,
+     "highest": 60000
+    },
+    "no_stake.cash_to_delay_micro_usdc": {
+     "lowest": 60000,
+     "highest": 60000
+    },
+    "minted_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "burned_wei": {
+     "lowest": "298652860983973012",
+     "highest": "298652860983973012"
+    },
+    "net_wei": {
+     "lowest": "-298652860983973012",
+     "highest": "-298652860983973012"
+    },
+    "earned_unminted_wei": {
+     "lowest": "2501501963381664779471",
+     "highest": "2501501963381664779471"
+    },
+    "buy.usdc_micro_usdc": {
+     "lowest": 1500000,
+     "highest": 1500000
+    },
+    "buy.lpt_wei": {
+     "lowest": "298652860983973012",
+     "highest": "298652860983973012"
+    },
+    "buy.held_after_micro_usdc": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "buy.bonded_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "buy.free_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "capital_used_millionths": {
+     "lowest": 666666,
+     "highest": 666666
+    },
+    "largest_stake_share_end_millionths": {
+     "lowest": 1000000,
+     "highest": 1000000
+    },
+    "largest_stake_share_max_millionths": {
+     "lowest": 1000000,
+     "highest": 1000000
+    },
+    "kinds.apps.usdc_micro_usdc": {
+     "lowest": -3000000,
+     "highest": -3000000
+    },
+    "kinds.apps.lpt_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "kinds.operators.usdc_micro_usdc": {
+     "lowest": 780000,
+     "highest": 780000
+    },
+    "kinds.operators.lpt_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "kinds.delegators.usdc_micro_usdc": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "kinds.delegators.lpt_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "kinds.unallocated_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "owners.usdc_micro_usdc": {
+     "rows": {
+      "atlas-operator": {
+       "lowest": 520000,
+       "highest": 520000
+      },
+      "fornax-operator": {
+       "lowest": 260000,
+       "highest": 260000
+      }
+     }
+    },
+    "owners.lpt_wei": {
+     "rows": {
+      "atlas-operator": {
+       "lowest": "0",
+       "highest": "0"
+      },
+      "fornax-operator": {
+       "lowest": "0",
+       "highest": "0"
+      }
+     }
+    },
+    "self_pay.break_even_micro_usdc_per_lpt": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    },
+    "self_pay.k_millionths": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    }
+   },
+   "differences": null
+  },
+  {
+   "setting": "two-earners",
+   "variant": "buy-and-bond",
+   "seeds": [
+    7,
+    8
+   ],
+   "figures": {
+    "no_stake.jobs": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.fees_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.kept_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cost_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_run_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_to_delay_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "minted_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "burned_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "net_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "earned_unminted_wei": {
+     "lowest": "2501642007604884532631",
+     "highest": "2501642007604884532631"
+    },
+    "buy.usdc_micro_usdc": {
+     "lowest": 1500000,
+     "highest": 1500000
+    },
+    "buy.lpt_wei": {
+     "lowest": "298652860983973012",
+     "highest": "298652860983973012"
+    },
+    "buy.held_after_micro_usdc": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "buy.bonded_wei": {
+     "lowest": "298652860983973010",
+     "highest": "298652860983973010"
+    },
+    "buy.free_wei": {
+     "lowest": "2",
+     "highest": "2"
+    },
+    "capital_used_millionths": {
+     "lowest": 666702,
+     "highest": 666702
+    },
+    "largest_stake_share_end_millionths": {
+     "lowest": 999925,
+     "highest": 999925
+    },
+    "largest_stake_share_max_millionths": {
+     "lowest": 1000000,
+     "highest": 1000000
+    },
+    "kinds.apps.usdc_micro_usdc": {
+     "lowest": -3000000,
+     "highest": -3000000
+    },
+    "kinds.apps.lpt_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "kinds.operators.usdc_micro_usdc": {
+     "lowest": 780000,
+     "highest": 780000
+    },
+    "kinds.operators.lpt_wei": {
+     "lowest": "298652860983973010",
+     "highest": "298652860983973010"
+    },
+    "kinds.delegators.usdc_micro_usdc": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "kinds.delegators.lpt_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "kinds.unallocated_wei": {
+     "lowest": "-298652860983973010",
+     "highest": "-298652860983973010"
+    },
+    "owners.usdc_micro_usdc": {
+     "rows": {
+      "atlas-operator": {
+       "lowest": 520000,
+       "highest": 520000
+      },
+      "fornax-operator": {
+       "lowest": 260000,
+       "highest": 260000
+      }
+     }
+    },
+    "owners.lpt_wei": {
+     "rows": {
+      "atlas-operator": {
+       "lowest": "199101907322648674",
+       "highest": "199101907322648674"
+      },
+      "fornax-operator": {
+       "lowest": "99550953661324336",
+       "highest": "99550953661324336"
+      }
+     }
+    },
+    "self_pay.break_even_micro_usdc_per_lpt": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    },
+    "self_pay.k_millionths": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    }
+   },
+   "differences": {
+    "no_stake.jobs": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.fees_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.kept_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cost_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_run_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "no_stake.cash_to_delay_micro_usdc": {
+     "value": null,
+     "why": "not_applicable",
+     "note": "no node has no stake in every round"
+    },
+    "minted_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "burned_wei": {
+     "lowest": "-298652860983973012",
+     "highest": "-298652860983973012"
+    },
+    "net_wei": {
+     "lowest": "298652860983973012",
+     "highest": "298652860983973012"
+    },
+    "earned_unminted_wei": {
+     "lowest": "140044223219753160",
+     "highest": "140044223219753160"
+    },
+    "buy.usdc_micro_usdc": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "buy.lpt_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "buy.held_after_micro_usdc": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "buy.bonded_wei": {
+     "lowest": "298652860983973010",
+     "highest": "298652860983973010"
+    },
+    "buy.free_wei": {
+     "lowest": "2",
+     "highest": "2"
+    },
+    "capital_used_millionths": {
+     "lowest": 36,
+     "highest": 36
+    },
+    "largest_stake_share_end_millionths": {
+     "lowest": -75,
+     "highest": -75
+    },
+    "largest_stake_share_max_millionths": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "kinds.apps.usdc_micro_usdc": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "kinds.apps.lpt_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "kinds.operators.usdc_micro_usdc": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "kinds.operators.lpt_wei": {
+     "lowest": "298652860983973010",
+     "highest": "298652860983973010"
+    },
+    "kinds.delegators.usdc_micro_usdc": {
+     "lowest": 0,
+     "highest": 0
+    },
+    "kinds.delegators.lpt_wei": {
+     "lowest": "0",
+     "highest": "0"
+    },
+    "kinds.unallocated_wei": {
+     "lowest": "-298652860983973010",
+     "highest": "-298652860983973010"
+    },
+    "owners.usdc_micro_usdc": {
+     "rows": {
+      "atlas-operator": {
+       "lowest": 0,
+       "highest": 0
+      },
+      "fornax-operator": {
+       "lowest": 0,
+       "highest": 0
+      }
+     }
+    },
+    "owners.lpt_wei": {
+     "rows": {
+      "atlas-operator": {
+       "lowest": "199101907322648674",
+       "highest": "199101907322648674"
+      },
+      "fornax-operator": {
+       "lowest": "99550953661324336",
+       "highest": "99550953661324336"
+      }
+     }
+    },
+    "self_pay.break_even_micro_usdc_per_lpt": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    },
+    "self_pay.k_millionths": {
+     "value": null,
+     "why": "missing",
+     "note": "nothing reads it yet: a self-payment is run as a variant whose scenario states the amount, the owner, the cost and the rounds, and an entry here reads that run"
+    }
+   }
+  }
+ ],
+ "digest": "72451bab9ac0f5957893cf7a64c56b263f9b2b5162d03be7c71d5e2a3120a9c5"
+}
