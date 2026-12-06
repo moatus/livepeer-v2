@@ -449,8 +449,9 @@ func (a *app) stop(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/runs/"+url.PathEscape(id), http.StatusSeeOther)
 }
 
-// close stops every run the app holds, one SIGTERM each and never harder,
-// waits for them to end, and stops the reader of the live run's chain.
+// close stops every run the app holds and the study run going, one
+// SIGTERM each and never harder, waits for them to end, and stops the
+// reader of the live run's chain.
 func (a *app) close() {
 	var ends []chan struct{}
 	a.mu.Lock()
@@ -461,6 +462,9 @@ func (a *app) close() {
 			c.proc.Signal(syscall.SIGTERM)
 		}
 		ends = append(ends, c.done)
+	}
+	if done := a.stopStudy(); done != nil {
+		ends = append(ends, done)
 	}
 	a.mu.Unlock()
 	for _, end := range ends {

@@ -1,0 +1,10 @@
+{{define "content"}}<div class="title"><h1>Studies</h1><p class="sub">Each study is a question, a grid of fast runs and one scorecard that compares them, in a folder of its own. Each is listed as <code>studies/study check</code> gives it: its question, its standing with the facts behind it, and the candidate rules it ran under, if any.</p></div>
+{{range .Groups}}<section><div class="head"><h2>{{.What}}</h2><p>{{.Folder}}</p></div>
+{{if .Failed}}<div class="card alarm" role="alert">{{.Failed}}</div>
+{{else}}<div class="card"><table>
+<tr><th>Study</th><th>Question</th><th>Standing</th><th>Facts</th><th>Candidate</th></tr>
+{{range .Rows}}<tr class="top"><td>{{if .Taken}}{{.Name}}<p class="small dim">Its name is taken by a study listed above, which opens under it; this one has no page here.</p>{{else}}<a href="/studies/{{pathEscape .Name}}">{{.Name}}</a>{{end}}</td><td class="wrap">{{.Question}}</td><td class="wrap">{{if .Refused}}<span class="badge bad">refused</span> {{.Refused}}{{else}}<span class="badge">{{.Standing}}</span>{{end}}</td><td><details><summary>Facts</summary>{{.Facts}}</details></td><td>{{.Candidate}}</td></tr>
+{{else}}<tr><td colspan="5" class="empty">No study</td></tr>
+{{end}}</table></div>
+{{end}}</section>
+{{end}}{{end}}

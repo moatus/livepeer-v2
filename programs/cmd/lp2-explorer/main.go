@@ -8,11 +8,12 @@
 //	  --claims-address ADDR --usdc-address ADDR --first-block N \
 //	  --index-dir DIR [--node ADDR] [--lpt-address ADDR] [--labels FILE] \
 //	  [--log-page-blocks 5000] [--requests-per-second 5] [--listen 127.0.0.1:8080]
-//	lp2-explorer --simulator DIR [--listen 127.0.0.1:8080]
+//	lp2-explorer --simulator DIR [--studies DIR]... [--listen 127.0.0.1:8080]
 //
 // Given a chain, it starts nothing: it only reads. Given --simulator, the
 // simulator's folder and no chain, it is the app (app.go), which README.md,
-// "Simulate", describes.
+// "Simulate", describes; each --studies folder's studies are listed beside
+// those that ship (studies.go).
 //
 // It keeps an index of the deployment's events in DIR (programs/index),
 // so a restart reads only the blocks after its last checkpoint. One loop,
@@ -118,6 +119,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -143,11 +145,16 @@ func main() {
 	perSecond := flag.Int("requests-per-second", 5, "the most request elements sent to the provider in one second")
 	listen := flag.String("listen", "127.0.0.1:8080", "the address to serve on")
 	simulator := flag.String("simulator", "", "the simulator's folder: start the app, with no chain")
+	var studies folders
+	flag.Var(&studies, "studies", "a folder of studies the app lists beside those that ship (with --simulator; may be given more than once)")
 	flag.Parse()
+	if *simulator == "" && len(studies) > 0 {
+		fail(errors.New("--studies is for the app, started with --simulator: an explorer given a chain lists no studies"))
+	}
 	if *simulator != "" {
 		given := map[string]bool{}
 		flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
-		a, err := openApp(*simulator, *listen, given)
+		a, err := openApp(*simulator, *listen, studies, given)
 		if err != nil {
 			fail(err)
 		}
@@ -224,6 +231,12 @@ func main() {
 	go e.run(context.Background())
 	fail(serve(*listen, handler(e)))
 }
+
+// folders is a flag given once for each folder.
+type folders []string
+
+func (f *folders) String() string     { return strings.Join(*f, ",") }
+func (f *folders) Set(v string) error { *f = append(*f, v); return nil }
 
 // serve serves h on listen, saying first the address it serves on: the
 // port the system chose when listen names port 0.

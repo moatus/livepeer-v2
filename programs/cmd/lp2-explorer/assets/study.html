@@ -1,0 +1,16 @@
+{{define "content"}}<div class="title"><h1>{{if .Question}}{{.Question}}{{else}}{{.Name}}{{end}}</h1><p class="sub">{{.Folder}}</p></div>
+{{if .Line}}<div class="card alarm" role="alert">{{.Line}}</div>
+{{end}}{{if .Failed}}<div class="card alarm" role="alert"><strong>No standing:</strong> {{.Failed}}</div>
+{{else}}<section><div class="head"><h2>Standing</h2><p>As <code>studies/study check</code> prints it, each key with its value.</p></div><div class="card pad">{{if .Refused}}<p><span class="badge bad">refused</span></p>{{else}}<p><span class="badge">{{.Standing}}</span></p>{{end}}{{.Checked}}</div></section>
+{{end}}<section class="actions"><form method="post" action="/studies/{{pathEscape .Name}}/run"><button type="submit">Run again</button></form>
+<p class="small dim">Runs <code>studies/study run</code> on this folder. With a current scorecard, every cell runs again in a scratch folder and this page says whether every figure is the same; nothing is written. With none, every cell runs and scorecard.json and page.html are written. It writes no note. One study runs at a time.</p></section>
+{{with .Run}}<section><div class="head"><h2>Run again</h2></div><div class="card pad">{{if .Going}}<p><span class="badge sim">running</span> This page loads again until it ends.</p>
+{{if .Lines}}<pre class="console">{{range .Lines}}{{.}}
+{{end}}</pre>{{end}}{{else}}<p><span class="badge {{if .Bad}}bad{{else}}ok{{end}}">{{.Word}}</span> {{.Said}}</p>{{.Printed}}{{end}}</div></section>
+{{end}}{{if .Page}}<section><div class="study-page">{{.Page}}</div></section>
+{{else if .NoPage}}<section><div class="card"><p class="empty">{{.NoPage}}</p></div></section>
+{{end}}{{if not .Failed}}<section><div class="head"><h2>Notes</h2><p>As <code>studies/study check</code> prints them, in order, each key with its value.</p></div>
+{{range .Notes}}<div class="card pad note">{{.}}</div>
+{{else}}<div class="card"><p class="empty">{{.NotesSaid}}</p></div>
+{{end}}</section>
+{{end}}{{end}}

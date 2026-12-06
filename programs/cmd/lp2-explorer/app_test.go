@@ -31,7 +31,8 @@ func TestMain(m *testing.M) {
 }
 
 // simulatorCopy is a copy of what a fast run needs, the simulator, the
-// calculator, the shared examples and the deployments, in a folder of its
+// calculator, the shared examples and the deployments, and the studies
+// beside them, in a folder of its
 // own, so its runs are kept in that folder's .cache and not the
 // checkout's. It returns the copy of simulator/.
 func simulatorCopy(t *testing.T) string {
@@ -44,7 +45,7 @@ func simulatorCopy(t *testing.T) string {
 		t.Fatal("python3 is needed to run the simulator (./dev doctor)")
 	}
 	into := t.TempDir()
-	for _, part := range []string{"simulator", "calculator", "vectors", "deployments"} {
+	for _, part := range []string{"simulator", "calculator", "vectors", "deployments", "studies"} {
 		if err := os.CopyFS(filepath.Join(into, part), os.DirFS(filepath.Join(root, part))); err != nil {
 			t.Fatal(err)
 		}
@@ -317,24 +318,50 @@ func TestARequestNamesNoPath(t *testing.T) {
 	}
 }
 
-// An explorer given a chain has no action: POST /runs answers 404, a POST
-// to a page 405, and the runs are not there.
+// An explorer given a chain, and the container's (given a node), has no
+// action and starts nothing: a POST to every action path of the app answers
+// 405 where the path has a page and 404 where it has none, and the runs and
+// the studies are not there.
 func TestAChainStartHasNoAction(t *testing.T) {
-	f := newFake()
-	f.logs = deployment()
-	e := newTestExplorer(t, f, testConfig)
-	e.cycle(context.Background())
-	h := handler(e)
-	r := httptest.NewRequest("POST", "/runs", strings.NewReader("scenario=two-apps&way=live"))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if w := serveOne(h, r); w.Code != http.StatusNotFound {
-		t.Errorf("POST /runs: %d", w.Code)
+	var started atomic.Int64
+	was := command
+	command = func(name string, args ...string) *exec.Cmd {
+		started.Add(1)
+		return was(name, args...)
 	}
-	if w := serveOne(h, httptest.NewRequest("POST", "/network", nil)); w.Code != http.StatusMethodNotAllowed {
-		t.Errorf("POST /network: %d", w.Code)
+	t.Cleanup(func() { command = was })
+	for _, mine := range []bool{false, true} {
+		cfg := testConfig
+		if !mine {
+			cfg.node = nil
+		}
+		f := newFake()
+		f.logs = deployment()
+		e := newTestExplorer(t, f, cfg)
+		e.cycle(context.Background())
+		h := handler(e)
+		for _, c := range []struct {
+			method, path string
+			want         int
+		}{
+			{"POST", "/runs", http.StatusNotFound},
+			{"POST", "/runs/two-apps-1/stop", http.StatusNotFound},
+			{"POST", "/scenarios/two-apps", http.StatusNotFound},
+			{"POST", "/studies/node-cut/run", http.StatusNotFound},
+			{"POST", "/network", http.StatusMethodNotAllowed},
+			{"GET", "/runs", http.StatusNotFound},
+			{"GET", "/studies", http.StatusNotFound},
+			{"GET", "/studies/node-cut", http.StatusNotFound},
+		} {
+			r := httptest.NewRequest(c.method, c.path, strings.NewReader("scenario=two-apps&way=live"))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			if w := serveOne(h, r); w.Code != c.want {
+				t.Errorf("given a node %v: %s %s: %d, expected %d", mine, c.method, c.path, w.Code, c.want)
+			}
+		}
 	}
-	if w := serveOne(h, httptest.NewRequest("GET", "/runs", nil)); w.Code != http.StatusNotFound {
-		t.Errorf("GET /runs: %d", w.Code)
+	if started.Load() != 0 {
+		t.Errorf("an explorer given a chain started %d program(s)", started.Load())
 	}
 }
 
@@ -344,6 +371,7 @@ func TestAChainStartHasNoAction(t *testing.T) {
 func TestTheAppRefusesAPostFromAnotherSite(t *testing.T) {
 	dir := simulatorCopy(t)
 	runs := counted(t)
+	studied := studyRuns(t)
 	h := newApp(dir).handler()
 	for what, set := range map[string]func(*http.Request){
 		"marked cross-site":       func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") },
@@ -351,14 +379,15 @@ func TestTheAppRefusesAPostFromAnotherSite(t *testing.T) {
 		"to a host on the LAN":    func(r *http.Request) { r.Host = "192.168.1.2:8080" },
 		"to a name for localhost": func(r *http.Request) { r.Host = "localhost.example.com" },
 	} {
-		r := preview("two-apps")
-		set(r)
-		if w := serveOne(h, r); w.Code != http.StatusForbidden {
-			t.Errorf("a POST %s: %d", what, w.Code)
+		for _, r := range []*http.Request{preview("two-apps"), runStudyForm("node-cut")} {
+			set(r)
+			if w := serveOne(h, r); w.Code != http.StatusForbidden {
+				t.Errorf("a POST to %s %s: %d", r.URL.Path, what, w.Code)
+			}
 		}
 	}
-	if runs.Load() != 0 {
-		t.Fatalf("refused POSTs started %d run(s)", runs.Load())
+	if runs.Load() != 0 || studied.Load() != 0 {
+		t.Fatalf("refused POSTs started %d run(s) and %d study run(s)", runs.Load(), studied.Load())
 	}
 	r := preview("two-apps")
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -383,10 +412,14 @@ func TestTheAppAnswersOnlyALoopbackHost(t *testing.T) {
 }
 
 // The app start refuses, with a sentence and exit 1, a chain's flags, a
-// --listen that is not loopback, and a folder that holds no simulator.
+// --listen that is not loopback, a folder that holds no simulator, and a
+// --studies that is not a folder; --studies is refused without --simulator.
 func TestTheAppStartRefuses(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "simulator")
 	addr := nodeAt.Hex()
+	studies := filepath.Join("..", "..", "..", "studies")
+	file := filepath.Join(t.TempDir(), "a-file")
+	os.WriteFile(file, nil, 0o644)
 	for _, c := range []struct {
 		args []string
 		says string
@@ -398,6 +431,10 @@ func TestTheAppStartRefuses(t *testing.T) {
 		{[]string{"--simulator", dir, "--listen", "0.0.0.0:0"}, "--listen 0.0.0.0:0 is not a loopback address"},
 		{[]string{"--simulator", dir, "--listen", ":0"}, "--listen :0 is not a loopback address"},
 		{[]string{"--simulator", t.TempDir()}, "holds no simulator"},
+		{[]string{"--studies", studies}, "--studies is for the app, started with --simulator"},
+		{[]string{"--studies", studies, "--node", addr, "--rpc-url", "http://127.0.0.1:8545"}, "--studies is for the app, started with --simulator"},
+		{[]string{"--simulator", dir, "--studies", file}, "--studies " + file + " is not a folder"},
+		{[]string{"--simulator", dir, "--studies", studies, "--studies", filepath.Join(t.TempDir(), "absent")}, "absent is not a folder"},
 	} {
 		// A start that is not refused would serve: on a port of its own,
 		// and stopped when the test has waited long enough.

@@ -303,7 +303,7 @@ func mintedChart(rows []MintedRound) template.HTML {
 var pages = func() map[string]*template.Template {
 	m := map[string]*template.Template{}
 	for _, name := range []string{"network", "orchestrators", "node", "apps", "app", "round", "rounds", "missing",
-		"simulations", "scenario", "runs", "run", "nonetwork", "compare"} {
+		"simulations", "scenario", "runs", "run", "nonetwork", "compare", "studies", "study"} {
 		m[name] = template.Must(template.New(name).Funcs(funcs).ParseFS(assets, "assets/frame.html", "assets/"+name+".html"))
 	}
 	return m

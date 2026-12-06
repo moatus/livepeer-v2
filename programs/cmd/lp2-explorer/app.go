@@ -4,7 +4,9 @@ package main
 // folder, and no chain. It lists the scenarios in DIR, previews one as a
 // run of the simulator with no chain, and keeps every run's page. It reads
 // no scenario key and computes no figure: it runs DIR/describe, DIR/run,
-// DIR/edit and DIR/compare and reads the folders they leave.
+// DIR/edit and DIR/compare and reads the folders they leave, and
+// STUDIES/study check and run, STUDIES the studies/ folder beside DIR, and
+// shows what they print (studies.go).
 //
 //	/                          Simulations: the scenarios, what is running, the newest runs
 //	/scenarios/<name>          one scenario: what it says, its cast, Preview
@@ -14,6 +16,9 @@ package main
 //	/runs/<id>/report.html     the run's report file, byte for byte
 //	POST /runs/<id>/stop       stop a run the app holds: one SIGTERM (deploy.go)
 //	/compare?a=<id>&b=<id>     two runs, figure by figure, as simulator/compare prints them
+//	/studies                   every study, by its question and standing (studies.go)
+//	/studies/<name>            a study's standing, its page and its notes
+//	POST /studies/<name>/run   Run again: study run on its folder
 //
 // The chain's pages (Network, Rounds, Orchestrators, Apps and the pages
 // under them) each show one card while no network is running, and the
@@ -83,10 +88,12 @@ const consoleLines = 40
 
 // app is the explorer started with --simulator.
 type app struct {
-	dir  string        // the simulator's folder: run, describe and the scenarios that ship
-	data string        // .cache/simulator beside dir: runs/, scenarios/, explorer/
-	wait time.Duration // previewWait
-	now  func() time.Time
+	dir     string        // the simulator's folder: run, describe and the scenarios that ship
+	data    string        // .cache/simulator beside dir: runs/, scenarios/, explorer/, studies/
+	studies string        // the studies/ folder beside dir: the study command and the studies that ship
+	others  []string      // each --studies folder, in the order given
+	wait    time.Duration // previewWait
+	now     func() time.Time
 
 	self      string        // the app's own address, which a live run reads its explorer figures from
 	every     time.Duration // how often the reader of a live run's chain reads it
@@ -95,9 +102,11 @@ type app struct {
 	mu       sync.Mutex
 	children map[*child]bool // each run whose child the app holds
 	seq      int
-	live     *child // the newest live run, held or ended
-	closing  bool   // the app is stopping its runs: it starts no other
-	net      *taken // the reader of the live run's chain; nil while none is read
+	live     *child               // the newest live run, held or ended
+	closing  bool                 // the app is stopping its runs: it starts no other
+	net      *taken               // the reader of the live run's chain; nil while none is read
+	studying *studyRun            // the study run going, one at a time (studies.go)
+	studied  map[string]*studyRun // the last study run of each study's folder, kept until the app stops
 }
 
 // child is a run the app started, until its process ends.
@@ -114,9 +123,10 @@ type child struct {
 	last     string        // its last console line, kept once its files are removed
 }
 
-// openApp is the app on folder dir, serving on listen, or why it cannot
+// openApp is the app on folder dir, serving on listen and listing the
+// studies of each folder in studies besides its own, or why it cannot
 // start: given names the flags given.
-func openApp(dir, listen string, given map[string]bool) (*app, error) {
+func openApp(dir, listen string, studies []string, given map[string]bool) (*app, error) {
 	for _, name := range chainFlags {
 		if given[name] {
 			return nil, fmt.Errorf("--simulator starts the app, which reads no chain; --%s is for an explorer given a chain", name)
@@ -132,12 +142,23 @@ func openApp(dir, listen string, given map[string]bool) (*app, error) {
 	if fi, err := os.Stat(filepath.Join(abs, "run")); err != nil || !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s holds no simulator: --simulator names the simulator's folder, simulator/ in a checkout of livepeer-v2", dir)
 	}
-	return newApp(abs), nil
+	a := newApp(abs)
+	for _, d := range studies {
+		at, err := filepath.Abs(d)
+		if err != nil {
+			return nil, err
+		}
+		if fi, err := os.Stat(at); err != nil || !fi.IsDir() {
+			return nil, fmt.Errorf("--studies %s is not a folder: it names a folder of studies, each a folder holding study.toml", d)
+		}
+		a.others = append(a.others, at)
+	}
+	return a, nil
 }
 
 func newApp(dir string) *app {
-	return &app{dir: dir, data: filepath.Join(filepath.Dir(dir), ".cache", "simulator"), wait: previewWait, now: time.Now,
-		every: cycleEvery, children: map[*child]bool{}}
+	return &app{dir: dir, data: filepath.Join(filepath.Dir(dir), ".cache", "simulator"), studies: filepath.Join(filepath.Dir(dir), "studies"),
+		wait: previewWait, now: time.Now, every: cycleEvery, children: map[*child]bool{}, studied: map[string]*studyRun{}}
 }
 
 // command makes the command for one of the simulator's programs: the one
@@ -179,6 +200,9 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("GET /runs/{id}/report.html", a.reportFile)
 	mux.HandleFunc("POST /runs/{id}/stop", a.stop)
 	mux.HandleFunc("GET /compare", a.comparePage)
+	mux.HandleFunc("GET /studies", a.studiesPage)
+	mux.HandleFunc("GET /studies/{name}", a.studyPage)
+	mux.HandleFunc("POST /studies/{name}/run", a.runStudy)
 	for _, path := range chainPages {
 		mux.HandleFunc("GET "+path, a.chainPage)
 	}
@@ -587,8 +611,8 @@ func tail(path string, n int) []string {
 
 // --- the pages and actions ----------------------------------------------------------
 
-// frame is the frame of an app page: the sidebar with Simulations and
-// Runs, and no network of its own. Once the app has read the live run's
+// frame is the frame of an app page: the sidebar with Simulations, Runs
+// and Studies, and no network of its own. Once the app has read the live run's
 // chain, the sidebar's foot is that chain's, as on its pages.
 func (a *app) frame(title, nav string, crumbs ...crumb) frame {
 	f := frame{Title: title, Nav: nav, Crumbs: crumbs, Still: true, App: true, NoNetwork: true, Now: a.now(), Missing: notRead,

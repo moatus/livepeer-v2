@@ -172,6 +172,15 @@ stops that step and leaves no run. When the run ends,
 those pages keep its last read until the next Deploy. A deploy needs what
 a live run needs.
 
+Studies lists each study, a question answered by a grid of fast runs and
+one scorecard: the one in `studies/`, yours in `.cache/simulator/studies/`,
+and those of each folder given as `simulator/explorer --studies <folder>`,
+by question and by standing as `studies/study check` gives it. A study's
+page shows that standing with its facts, then the comparison its
+`page.html` holds, then its notes. Run again runs `studies/study run` on it
+and then says whether every figure came out the same, what differed, or
+why it was refused. One study runs at a time.
+
 Each run leaves a folder under `.cache/simulator/runs/`, named for the
 scenario's top-level `name` (not its file name) and the time, whose
 `report.html` opens in any browser: the outcome, each node's stake share
