@@ -48,7 +48,8 @@ nothing, while jobs sent one after another never overlap; no latency, no
 gas. Any other act on stake (bond, rebond, withdraw-fees) stops the run:
 the fast world has no ledger step for it. A sale at the file's stated
 price is the simulator's own and no ledger step: it receives
-floor(lpt_wei x price / 10^18) micro-USDC.
+floor(lpt_wei x price / 10^18) micro-USDC. With buys on schedule a sale is
+instead a `swap` of its LPT, a trade of the market step after the trader's.
 With [buyback] buys = "on_schedule", every round's market step is the
 calculator's buyback case (record.market_steps) at the fast way's times: the
 seed at 0 and the poke at 1 in the setup round, and each round's step at
@@ -639,26 +640,36 @@ class FastWorld:
         except ValueError as error:
             raise FastWorldError(f"the calculator refused the market step: {error}") from None
 
-    def market(self, r: int | None, trades: list[tuple[str, scenario.Trade]]) -> list[dict]:
-        """Step 6: the trades, then one buy, and a poke when it was refused, at
-        1 + n x 3,600 for the run's n-th round. The trades' lines; the
-        round's `market` is kept for its read."""
+    def market(self, r: int | None, trades: list[tuple[str, scenario.Trade]], sales: list[StakeAct] | tuple = ()
+               ) -> list[dict]:
+        """Step 6: the trades, then the operators' sales to the pool, each a
+        `swap` of its LPT with its reason last, then one buy, and a poke when
+        it was refused, at 1 + n x 3,600 for the run's n-th round. The
+        trades' and sales' lines; the round's `market` is kept for its read.
+        A sale that would receive nothing stops the run, as a trade does: the
+        calculator refuses it."""
         self.begin()
         c = self.chain_round
         t = 1 + (c - self.first + 1) * int(figures.calculator()[2]["buyback_twap_seconds"])
         current = {"chain_round": c, "orchestrators": {n: {"tickets_micro_usdc": {str(g): k for g, k in x.items()}}
                                                        for n, x in self.tickets.items()}}
         lines = []
-        for who, trade in trades:
+        if any(act.act != SELL or act.who not in self.cash for act in sales):
+            raise FastWorldError(f"{sales!r}: only an operator with cash sells, its LPT to the pool")
+        for who, trade in [*trades, *((a.who, scenario.Trade(r, "swap", lpt_wei=a.args["lpt_wei"])) for a in sales)]:
             line = record.trade_line(r, who, trade, {"chain_round": c, "time": t, "block": None, "index": None}, {})
             self.traded.append(line)
             lines.append(line)
+        sold = list(zip(sales, lines[len(trades):]))
         buy = self.where_step("buy", r, c, t)
         buy["tickets_before"] = {str(g): k for g, k in sorted(self.flat_tickets().items())}
         self.bb["steps"].append(buy)
         got = self.case(current)
         at = len(self.bb["steps"])
         self.receive(lines, got)
+        for act, line in sold:
+            line["reason"] = act.reason
+            self.cash[act.who]["sold_wei"] += act.args["lpt_wei"]
         self.fill(buy, at, got)
         self.credit(buy)
         if buy["refused"] is not None:
@@ -678,18 +689,10 @@ class FastWorld:
         return out
 
     def receive(self, lines: list[dict], got: dict) -> None:
-        """What each trade received: the pool's reserve it took from, before
-        the trade less after, from the case's pool after each step."""
-        pools = {p["step"]: p for p in got["pool_states"]}
-        labels = [x["step"] for x in self.steps_now]
+        """What each swap received, from the case (record.trade_received)."""
         for line in lines:
-            label = f"trade-{self.traded.index(line) + 1}"
-            before = pools[labels[labels.index(label) - 1]]
-            after = pools[label]
-            if line["act"] == "swap" and "usdc_micro_usdc" in line:
-                line["lpt_out_wei"] = str(int(before["lpt_wei"]) - int(after["lpt_wei"]))
-            elif line["act"] == "swap":
-                line["usdc_out_micro_usdc"] = int(before["usdc_micro_usdc"]) - int(after["usdc_micro_usdc"])
+            if line["act"] == "swap":
+                line.update(record.trade_received(self.steps_now, got, self.traded.index(line) + 1, line))
 
     @staticmethod
     def fill(step: dict, at: int, got: dict) -> None:

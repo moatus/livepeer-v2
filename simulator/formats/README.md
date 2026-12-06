@@ -244,7 +244,8 @@ and every round it executes, the file's and the drain's, has a market step,
 with one more in the round after the last it executed. In it the chain's
 clock moves one TWAP interval (the latest block's time plus 3,600 s); then
 each trader's trades of the round, in the file's order (none in a drain
-round or the last one); then one `buy()`, and a `poke()` only when that buy
+round or the last one), and after them the operators' sales of LPT
+("Operators that act on their cash"); then one `buy()`, and a `poke()` only when that buy
 was refused. The run's own account calls both (anyone may, R-16). Whatever
 is held at the end is recorded. A run without blocks puts the seed at time
 0, the poke at 1, and its n-th round's step at 1 + n × 3,600, that round's
@@ -389,8 +390,8 @@ At a round where one fault of a node ends and another begins, the starts come fi
 **The round's steps**, in both ways: (1) the faults that begin or end at this round; (2) the views; (3) the
 apps' jobs; (4) the orchestrators' and delegators' acts; (5) the
 authority's announcements; (6) the market step, and after it the round's
-sales at a stated price ("Operators that act on their cash"); (7) the
-round ends. A drain round runs steps 1 and 6 only.
+sales of LPT, to the pool within it or at a stated price after it
+("Operators that act on their cash"); (7) the round ends. A drain round runs steps 1 and 6 only.
 
 **Strategies.** A strategy is a name; its options are keys of the entry
 that no other strategy takes, each required with it (`UNKNOWN_FIELD` on
@@ -611,12 +612,12 @@ received, less its `cost`, plus its sales.
 A strategy for it, `leave_when_short`, needs `cash_micro_usdc`
 (`SCENARIO_UNREADABLE` without it), its option `cover_rounds` (1 to 840;
 missing or 0: `SCENARIO_UNREADABLE`; on another strategy: `UNKNOWN_FIELD`),
-and the file's top-level `lpt_price_micro_usdc` (1 or more, micro-USDC per
-whole LPT, no default), the price its sales are made at. The price is
-`SCENARIO_UNREADABLE` when missing with such an operator, and when given
-with no such operator. `leave_when_short` with `[buyback]` `buys =
-"on_schedule"` is `SCENARIO_UNREADABLE`, the price given beside it
-included: its sale to the test pool is not built.
+and a way to sell its LPT: to the test pool when `[buyback]` has `buys =
+"on_schedule"`, and otherwise at the file's top-level
+`lpt_price_micro_usdc` (1 or more, micro-USDC per whole LPT, no default).
+The price is `SCENARIO_UNREADABLE` when missing with such an operator and
+no pool on schedule, when given beside the pool, and when given with no
+such operator.
 
 From the view it reads its own node's offers and `claimable_rounds`; its
 `me` holds, beside `own_by_round`, only its own records:
@@ -646,13 +647,17 @@ loss *l* its `held` stays at 0 or above with `cover_rounds = 2` only when
 it starts with at least 2*l*: otherwise `held` goes below 0, an
 accounting deficit of costs paid beyond its cash, recorded as it is.
 
-A **sale** is of whole LPT at the stated price, a line of its own made at
-the market step, after the round's trader trades, in the file's order of
-operators:
+A **sale** is of whole LPT, made at the market step after the round's
+trader trades, in the file's order of operators. At the stated price it
+is a line of its own, made after the buy:
 `{"round":r,"who":<node>,"act":"sell","lpt_wei":w,"price_micro_usdc":p,"outcome":"succeeded","usdc_out_micro_usdc":u,"reason":"holds_lpt"}`,
-where `u` is floor(`w` x `p` / 10^18). It is no pool trade and no ledger
-step. A sale that would receive nothing stops the run `INCOMPLETE`. A
-drain round sells nothing. Every other act of `leave_when_short` ends with
+where `u` is floor(`w` x `p` / 10^18); it is no pool trade and no ledger
+step. With buys on schedule it is the trader's `swap` with `lpt_wei`, made
+before the buy and priced by the calculator's buyback case, its line a
+trader's `swap` line followed by `"reason":"holds_lpt"`:
+`{"round":r,"who":<node>,"act":"swap","lpt_wei":w,"chain_round":c,"time":t,"block":null,"index":null,"outcome":"succeeded","usdc_out_micro_usdc":u,"reason":"holds_lpt"}`.
+Either way, a sale that would receive nothing stops the run `INCOMPLETE`,
+and a drain round sells nothing. Every other act of `leave_when_short` ends with
 `"reason"`, after what it carries; no other strategy's act has one. A run
 without a chain takes `unbond` and `withdraw-unbonded` as the calculator's
 ledger steps: an unbond counts from the next round, and its LPT is
@@ -663,7 +668,8 @@ In the record, a node whose entry gives `cash_micro_usdc` has `cash` as
 the last key of its node in every round line:
 `{"received":int,"sold_wei":str,"sales":int,"held":int,"lpt_wei":str}`:
 what it received in the round, the LPT its sale lines of the round sold
-and what they brought, its cash at the round's end, and its LPT on hand,
+and what they brought (a `sell`'s or a sale's `swap`'s
+`usdc_out_micro_usdc`), its cash at the round's end, and its LPT on hand,
 its account's LPT in the ledger less all it has sold. A node whose entry
 gives none has no `cash`. A file that sets none of these keys gives the
 same `acts.jsonl` and `rounds.jsonl` as before.
@@ -672,23 +678,29 @@ The reader refuses a `held` that is not the last `held` plus `received`,
 less `cost`, plus `sales`; `sales` or `sold_wei` that are not the sums of
 the node's sale lines of the round; a sale line whose LPT is not whole or
 whose `usdc_out_micro_usdc` is not floor(`lpt_wei` x price / 10^18); a
-sale at another price than the file's; a `reason` or a sale on the
-act of an operator that is not `leave_when_short`; an act of a
-`leave_when_short` operator without the reason it is taken for (`claim`,
-`withdraw-parts` and `withdraw-unbonded` `due`, `sell` `holds_lpt`,
+sale at another price than the file's; a sale that is not a `swap` of LPT
+in a file that buys on schedule, or not a `sell` in another; a `reason`
+or a sale on the act of an operator that is not `leave_when_short`; an
+act of a `leave_when_short` operator without the reason it is taken for
+(`claim`, `withdraw-parts` and `withdraw-unbonded` `due`, `sell` and a
+sale's `swap` `holds_lpt`,
 `withdraw-offer` and `unbond` `short`); and a sale that is not every whole
 LPT the node held at its round's start, once, in a round of the file the
 record holds, never a drain round (`INCOMPLETE`, the record does not hold together). Reconciliation is
 `CALCULATOR_DIFFERS` when `received` is not what the ledger's replay of
-the record pays the node's payout that round, or `lpt_wei` not the
-replay's balance of its account less its sales to then.
+the record pays the node's payout that round, `lpt_wei` not the
+replay's balance of its account less its sales to then, or, with buys on
+schedule, a sale's `usdc_out_micro_usdc` not what the buyback case gives
+it (the buy after it is held to the case as every buy is).
 
 A live run refuses a file that sets `cash_micro_usdc` or
 `lpt_price_micro_usdc`, `SCENARIO_UNREADABLE`, before it fetches or builds
 anything: live cash would be a round behind the fast way's, so an operator
 would leave a round apart in the two ways, and their jobs would differ
-from then on. `formats/operator-cash.toml` is the worked example,
-`formats/wrong/live/` the file the reader takes and a live run refuses.
+from then on. `formats/operator-cash.toml` is the worked example, at a
+stated price, and `formats/operator-cash-market.toml` its staked case
+selling to the test pool; `formats/wrong/live/` holds the file the reader
+takes and a live run refuses.
 
 A delegator's `strategy` is one of:
 

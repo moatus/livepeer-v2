@@ -1,0 +1,38 @@
+# Operators that act on their cash, selling to the test pool (README,
+# "Operators that act on their cash"). The staked case of
+# operator-cash.toml: atlas bonds 100 LPT of its own, leaves in round 3
+# and unbonds them. Its rewards for rounds 1 to 3 are claimed in rounds 8
+# to 10, withdrawn in 9 to 11 and sold in 10 to 12; the 100 LPT, withdrawn
+# in round 24, are sold in round 25. With [buyback] buying on schedule
+# there is no stated price: each sale is a swap of its LPT to the pool,
+# after the round's trades and before its buy.
+name = "operator-cash-market"
+seed = 51
+rounds = 25
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 100
+strategy = "leave_when_short"
+cover_rounds = 2
+cash_micro_usdc = 300000                  # its working capital at the start
+offers = [ { capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 150000 } ]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 1000
+offers = [ { capability = "caption", price_micro_usdc = 500000, capacity = 4, cost_micro_usdc = 100000 } ]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 4 }
+
+[buyback]
+pool_usdc_micro_usdc = 1000000000         # 1,000 USDC
+pool_lpt = 200
+buys = "on_schedule"

@@ -19,8 +19,9 @@ drain. A round's steps, in both ways:
 5. the authority's announcements of the round (the file's [[announcements]]);
 6. the market step, with [buyback] buys = "on_schedule": the chain's clock
    moves one TWAP interval, each trader's trades of the round, then one buy,
-   and a poke when the buy was refused; then the operators' sales at the
-   file's stated price, decided at step 4, in the file's order of operators;
+   and a poke when the buy was refused. The operators' sales, decided at
+   step 4, are made here in the file's order of operators: to the pool
+   after the trades and before the buy, or else at the file's stated price;
 7. the round ends: the world's read of it becomes its line of the record
    (record.py). Live, the explorer's figures for the round before are
    looked for while this round's end is waited for, and join the record
@@ -180,13 +181,16 @@ def seen(world, rec: record.Record, name: str):
 
 def market(s: scenario.Scenario, world, rec: record.Record, r: int | None, sales: list | tuple = ()) -> None:
     """Step 6, the market step: when the file buys on schedule, in the file's
-    round r (the trades of that round), a drain round past the file's last,
-    or None, the round after the last played (no trades); then the round's
-    sales at the file's stated price, in the order given."""
+    round r (the trades of that round, then its sales to the pool), a drain
+    round past the file's last, or None, the round after the last played
+    (no trades); otherwise the round's sales at the file's stated price. The
+    sales in the order given; only the fast way sells (a live run refuses an
+    operator's cash)."""
     if s.on_schedule:
         trades = [(t.name, x) for t in s.traders for x in s.trades(t, r)] if r is not None and r <= s.rounds else []
-        for line in world.market(r, trades):
+        for line in world.market(r, trades, sales) if sales else world.market(r, trades):
             rec.act(line)
+        return
     for act in sales:
         rec.act(world.sell(r, act))
 

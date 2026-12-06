@@ -57,8 +57,9 @@ VALIDATOR_PAY = ("validators_wei", "treasury_wei", "paid_wei")
 # payout received in the round, the LPT it sold and what the sales brought, its
 # cash at the round's end, and its LPT on hand.
 CASH = ("received", "sold_wei", "sales", "held", "lpt_wei")
-# A sale at the file's stated price, and the reason leave_when_short took it.
-REASON_OF = {"claim": "due", "withdraw-parts": "due", "withdraw-unbonded": "due", SELL: "holds_lpt",
+# A sale at the file's stated price, and the reason leave_when_short took it;
+# with buys on schedule its sale is a `swap` of its LPT to the pool.
+REASON_OF = {"claim": "due", "withdraw-parts": "due", "withdraw-unbonded": "due", SELL: "holds_lpt", "swap": "holds_lpt",
              "withdraw-offer": "short", "unbond": "short"}  # the reason a cash-led operator takes each act for
 SELL_LINE = ("round", "who", "act", "lpt_wei", "price_micro_usdc", "outcome", "usdc_out_micro_usdc", "reason")
 RUN = ("name", "way", "seed", "rounds", "first_chain_round", "started_utc", "pins", "rulebook", "deployment",
@@ -274,6 +275,26 @@ def trade_line(round_: int, who: str, trade: scenario.Trade, where: dict, receiv
             "outcome": "succeeded"}
     line.update(received)
     return line
+
+
+def sales_of(acts: list[dict], names: set[str]) -> list[dict]:
+    """The sale lines of the operators named, whichever act they are: a
+    `sell` at the file's stated price, or a `swap` of LPT to the test pool.
+    The reader, the cash rollups and the reconciler each take an operator's
+    sales from here."""
+    return [a for a in acts if a["act"] in (SELL, "swap") and a["who"] in names]
+
+
+def trade_received(case: list[dict], calc: dict, j: int, line: dict) -> dict:
+    """What the j-th trade of the buyback case, a swap, received: the pool's
+    reserve it took from, before the trade less after, from the case's pool
+    after each step."""
+    pools = {p["step"]: p for p in calc["pool_states"]}
+    labels = [x["step"] for x in case]
+    before, after = pools[labels[labels.index(f"trade-{j}") - 1]], pools[f"trade-{j}"]
+    if "usdc_micro_usdc" in line:
+        return {"lpt_out_wei": str(int(before["lpt_wei"]) - int(after["lpt_wei"]))}
+    return {"usdc_out_micro_usdc": int(before["usdc_micro_usdc"]) - int(after["usdc_micro_usdc"])}
 
 
 def share(part: int, total: int) -> int | None:
@@ -505,10 +526,10 @@ def round_line(s: scenario.Scenario, round_: int, read: RoundRead, acts: list[di
     for o in s.orchestrators:
         if o.cash_micro_usdc is not None:
             got = (read.cash or {}).get(o.name, {"received": 0, "lpt_wei": 0})
-            sold = [a for a in acts if a["round"] == round_ and a["who"] == o.name and a["act"] == SELL]
-            sales = sum(a["usdc_out_micro_usdc"] for a in sold)
+            sold = [a for a in sales_of(acts, {o.name}) if a["round"] == round_]
+            sales = sum(a.get("usdc_out_micro_usdc", 0) for a in sold)
             before = (held or {}).get(o.name, o.cash_micro_usdc)
-            orchestrators[o.name]["cash"] = {"received": got["received"], "sold_wei": str(sum(int(a["lpt_wei"]) for a in sold)),
+            orchestrators[o.name]["cash"] = {"received": got["received"], "sold_wei": str(sum(int(a.get("lpt_wei", 0)) for a in sold)),
                                              "sales": sales, "held": before + got["received"] - orchestrators[o.name]["cost"] + sales,
                                              "lpt_wei": str(got["lpt_wei"])}
     return line
@@ -550,7 +571,11 @@ def check_act(line: dict) -> None:
             got = tuple(k for k in line if k in ("usdc_micro_usdc", "lpt_wei"))
             if got == sends:
                 received = (RECEIVED[sends[0]],) if act == "swap" else ()
-                keys(f"a {act} line", line, ("round", "who", "act", *sends, *WHERE, "outcome", *received))
+                # An operator's sale to the pool: a swap of its LPT, with its reason last.
+                sale = ("reason",) if act == "swap" and sends == ("lpt_wei",) and "reason" in line else ()
+                keys(f"a {act} line", line, ("round", "who", "act", *sends, *WHERE, "outcome", *received, *sale))
+                if sale and line["reason"] != "holds_lpt":
+                    raise RecordError(f"a sale to the pool's reason: {line!r}")
                 return
         raise RecordError(f"a {act} line sends {line!r}")
     if act == SELL:
@@ -1081,16 +1106,21 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
             return (f"round {line['round']}: the offers in force are {got}, the file's with the offers and withdrawals"
                     f" that succeeded {want}")
     short = {o.name for o in s.orchestrators if o.strategy == scenario.SHORT}
+    sale = "swap" if s.on_schedule else SELL  # to the pool, else at the file's stated price
+    sold = {id(a) for a in sales_of(acts, {o.name for o in s.orchestrators})}
     for a in acts:
-        if ("reason" in a or a["act"] == SELL) and a["who"] not in short:
+        if ("reason" in a or id(a) in sold) and a["who"] not in short:
             return f"{a['who']}'s {a['act']} of round {a['round']} has a reason or is a sale: only a {scenario.SHORT} operator's acts do"
+        if id(a) in sold and (a["act"] != sale or "usdc_micro_usdc" in a):
+            return (f"{a['who']}'s sale of round {a['round']} is a {a['act']} of {a.get('lpt_wei', 0)} wei of LPT: a file"
+                    f" {'that buys' if s.on_schedule else 'that does not buy'} on schedule sells LPT by {sale}")
         if a["act"] == SELL and a["price_micro_usdc"] != s.lpt_price_micro_usdc:
             return f"{a['who']}'s sale of round {a['round']} is at {a['price_micro_usdc']}, the file's price {s.lpt_price_micro_usdc}"
         if a["who"] in short and a["act"] in REASON_OF and a.get("reason") != REASON_OF[a["act"]]:
             return (f"{a['who']}'s {a['act']} of round {a['round']} has reason {a.get('reason')!r}: a {scenario.SHORT}"
                     f" operator takes it for {REASON_OF[a['act']]!r}")
     for name in short:  # each sale is every whole LPT on hand at its round's start, once, in a file round the record holds
-        sales = [a for a in acts if a["act"] == SELL and a["who"] == name]
+        sales = sales_of(acts, {name})
         held = 0
         for line in rounds:
             now = [a for a in sales if a["round"] == line["round"]]
@@ -1350,7 +1380,7 @@ def cash_differs(replay, line: dict, node: str, paid: dict[str, int], acts: list
     out = replay.result()
     got = int(out["paid_micro_usdc"].get(node, 0))
     received, paid[node] = got - paid[node], got
-    sold = sum(int(a["lpt_wei"]) for a in acts if a["act"] == SELL and a["who"] == node and a["round"] <= line["round"])
+    sold = sum(int(a["lpt_wei"]) for a in sales_of(acts, {node}) if a["round"] <= line["round"])
     lpt = int(out.get("lpt_wei", {}).get(node, 0)) - sold
     cash = line["orchestrators"][node]["cash"]
     if cash["received"] != received:
@@ -1740,6 +1770,12 @@ def scheduled_differs(s: scenario.Scenario, run: dict, acts: list[dict], rounds:
             if chain != want:
                 return CALCULATOR_DIFFERS, (f"the {x['action']} in chain round {x['chain_round']}: the chain's {what}"
                                             f" {chain}, the calculator's {want}")
+    trades = trades_of(acts)
+    for a in sales_of(acts, {o.name for o in s.orchestrators}):  # an operator's sale to the pool received what the case gives it
+        want = trade_received(case, calc, trades.index(a) + 1, a)["usdc_out_micro_usdc"]
+        if a["usdc_out_micro_usdc"] != want:
+            return CALCULATOR_DIFFERS, (f"{a['who']}'s sale of round {a['round']} received {a['usdc_out_micro_usdc']}"
+                                        f" micro-USDC, the calculator's {want}")
     by_chain = {x["chain_round"]: i for i, x in buys}
     for line in rounds:
         want = market_of(s, case, by_chain[line["chain_round"]])

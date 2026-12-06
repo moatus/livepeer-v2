@@ -539,19 +539,17 @@ def parse(text: str) -> Scenario:
 
 
 def sells(top: dict, orchestrators: list, pool: Buyback | None) -> None:
-    """leave_when_short sells its LPT at the file's stated price: the price is
-    given with such an operator and with no other file. Its sale to the test
-    pool is not built: with buys on schedule the file is refused."""
+    """leave_when_short sells its LPT to the test pool when the file buys on
+    schedule, and otherwise at the file's stated price: the price is given
+    with such an operator and no pool, and with no other file."""
     seller = next((o.name for o in orchestrators if o.strategy == SHORT), None)
     priced, pooled = "lpt_price_micro_usdc" in top, bool(pool and pool.buys == "on_schedule")
     if seller and pooled and priced:
         raise ScenarioError(SCENARIO_UNREADABLE, seller, f'lpt_price_micro_usdc is given while [buyback] buys = "on_schedule"'
                             f" prices {SHORT}'s sales")
-    if seller and pooled:
-        raise ScenarioError(SCENARIO_UNREADABLE, seller, f'{SHORT} with [buyback] buys = "on_schedule": its sale to the'
-                            " test pool is not built")
-    if seller and not priced:
-        raise ScenarioError(SCENARIO_UNREADABLE, seller, f"{SHORT} sells its LPT at lpt_price_micro_usdc, which is missing")
+    if seller and not priced and not pooled:
+        raise ScenarioError(SCENARIO_UNREADABLE, seller, f"{SHORT} sells its LPT at lpt_price_micro_usdc when [buyback] does not buy"
+                            " on schedule, and the price is missing")
     if not seller and priced:
         raise ScenarioError(SCENARIO_UNREADABLE, "the file", f"lpt_price_micro_usdc prices the sales of a {SHORT}"
                             " operator, and the file has none")

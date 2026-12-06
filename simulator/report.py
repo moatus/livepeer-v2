@@ -1693,7 +1693,7 @@ def market_section(f: dict) -> str:
     if m["trade_moves"]:
         moves = [f"in round {x['round']} from {usdc(x['from_micro_usdc'])} to {usdc(x['to_micro_usdc'])}"
                  for x in m["trade_moves"]]
-        said += (" The trader's named trades moved the price "
+        said += (" The trades in the pool moved the price "
                  + (", ".join(moves[:-1]) + " and " if len(moves) > 1 else "") + moves[-1]
                  + " USDC per LPT, each before that round's buy; the buys moved it too, and the chart gives the price"
                    " after each round's buy.")
