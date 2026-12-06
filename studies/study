@@ -71,7 +71,7 @@ def run(path: Path, by: str | None, model: str | None) -> int:
                 again = scorecard.build(study, scorecard.run_cells(study, Path(scratch), say), card["core"])
             out["differs"] = scorecard.compare(card, again)
             out["same"] = not out["differs"]
-            out["digest"], out["candidate"] = card["digest"], scorecard.candidates(card)
+            out["digest"], out["candidate"] = card["digest"], scorecard.candidates(again)  # the runs' records, not the file
             say("same" if out["same"] else f"differs: {len(out['differs'])} figure(s)")
             if by is not None:
                 written = notes.write(study, "rerun", by, model, card["digest"],

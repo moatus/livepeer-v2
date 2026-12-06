@@ -746,11 +746,12 @@ def check_candidate() -> None:
             c["candidate"] = c["candidate_says"] = None
         (at / "scorecard.json").write_text(json.dumps(card))
         code, out = study("run", at, "--by", "Sol", "--model", "openai/gpt")
-        expect("a scorecard whose cells' mark was taken out reruns as differing in it, and is not reproduced",
+        expect("a scorecard whose cells' mark was taken out reruns as differing in it, prints the runs' mark, and its"
+               " rerun note leaves it not reproduced",
                (code, out.get("same"), sorted({(x["cell"], x["figure"], x["rerun"]) for x in out.get("differs") or []}),
-                out.get("standing")),
+                out.get("candidate"), out.get("standing")),
                (1, False, sorted((scorecard.cell_name(c), k, json.dumps(v)) for c in card["cells"] if c["variant"]
-                                 for k, v in (("candidate", BONDS), ("candidate_says", BONDS_SAYS))), "draft"))
+                                 for k, v in (("candidate", BONDS), ("candidate_says", BONDS_SAYS))), marked, "draft"))
 
 
 def check_bought_parts() -> None:
