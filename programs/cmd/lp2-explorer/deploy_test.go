@@ -162,6 +162,28 @@ func TestTheScenarioPageSaysTheEstimate(t *testing.T) {
 	}
 }
 
+// A scenario that names a candidate says the live way's refusal beside
+// Deploy, and a Deploy of it shows CANDIDATE_NOT_LIVE and starts nothing.
+func TestADeployOfACandidateStartsNothing(t *testing.T) {
+	dir := simulatorCopy(t)
+	runs := counted(t)
+	a := newApp(dir)
+	h := a.handler()
+	bondedScenario(t, a)
+	refusal := "refused: CANDIDATE_NOT_LIVE: buy-and-bond: a candidate rule set (one implementation: the calculator; no contract) runs the fast way only (--fast)"
+	page := serveOne(h, httptest.NewRequest("GET", "/scenarios/bonded", nil)).Body.String()
+	if !strings.Contains(page, `>`+refusal+`</span>`) || !strings.Contains(page, ">Deploy</button>") || strings.Contains(page, `class="first-run"`) {
+		t.Errorf("the scenario's page does not say the refusal beside Deploy: %s", page)
+	}
+	w := serveOne(h, deploy("bonded"))
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "<strong>The run did not start:</strong> "+refusal) {
+		t.Errorf("Deploy of a candidate: %d %s", w.Code, w.Body.String())
+	}
+	if n, ids, live := runs.Load(), a.runIDs(), a.liveRun(); n != 0 || len(ids) != 0 || live != nil {
+		t.Errorf("Deploy of a candidate started %d run(s), left runs %v, holds %v", n, ids, live)
+	}
+}
+
 // Deploy, against a scripted run and a fake chain: the run is taken up,
 // its chain read and named, a second Deploy refused, Stop sends one
 // SIGTERM, the stopped network keeps its last read, and the next Deploy

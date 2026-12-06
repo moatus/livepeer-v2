@@ -231,6 +231,102 @@ func TestAPreviewLandsOnItsRunsPage(t *testing.T) {
 	}
 }
 
+// The words a run under the candidate is shown with, written out as the
+// spec gives them: its name, then what its figures rest on.
+const bondsShown = `<span class="candidate">Candidate buy-and-bond: one implementation: the calculator; no contract</span>`
+
+// bondedScenario puts the shipped study's setting, with the candidate's
+// line added, among the person's scenarios as "bonded".
+func bondedScenario(t *testing.T, a *app) {
+	t.Helper()
+	raw, err := os.ReadFile("../../../studies/buy-and-bond/settings/two-earners.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(string(raw), "\nrounds = 4\n", "\nrounds = 4\ncandidate = \"buy-and-bond\"\n", 1)
+	if text == string(raw) {
+		t.Fatal("the setting holds no rounds = 4 line to add the candidate after")
+	}
+	yours := filepath.Join(a.data, "scenarios")
+	os.MkdirAll(yours, 0o755)
+	if err := os.WriteFile(filepath.Join(yours, "bonded.toml"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// row is the table row of page that links to run id.
+func row(page, id string) string {
+	for _, tr := range strings.Split(page, "<tr") {
+		if strings.Contains(tr, `href="/runs/`+id+`"`) {
+			return tr
+		}
+	}
+	return ""
+}
+
+// A Preview of a scenario that names a candidate gives a run whose page,
+// each list of runs and /runs.json name the candidate beside its outcome,
+// with what its figures rest on; a run under the rulebook is shown as before.
+func TestARunUnderACandidateIsNamedBesideItsOutcome(t *testing.T) {
+	dir := simulatorCopy(t)
+	a := newApp(dir)
+	h := a.handler()
+	bondedScenario(t, a)
+	ids := map[string]string{}
+	for _, name := range []string{"bonded", "two-apps"} {
+		w := serveOne(h, preview(name))
+		at := w.Header().Get("Location")
+		if w.Code != http.StatusSeeOther || !strings.HasPrefix(at, "/runs/") {
+			t.Fatalf("Preview of %s: %d to %q: %s", name, w.Code, at, w.Body.String())
+		}
+		ids[name] = strings.TrimPrefix(at, "/runs/")
+	}
+	page := serveOne(h, httptest.NewRequest("GET", "/runs/"+ids["bonded"], nil)).Body.String()
+	outcome, _, _ := strings.Cut(page[strings.Index(page, `class="card pad outcome-line"`)+1:], "</section>")
+	if !strings.Contains(outcome, `<span class="badge ok">RECONCILED</span> `+bondsShown) {
+		t.Errorf("the candidate run's page does not name it beside its outcome: %s", outcome)
+	}
+	if page := serveOne(h, httptest.NewRequest("GET", "/runs/"+ids["two-apps"], nil)).Body.String(); strings.Contains(page, `class="candidate"`) {
+		t.Errorf("a run under the rulebook is marked: %s", page)
+	}
+	for _, list := range []string{"/runs", "/"} {
+		page := serveOne(h, httptest.NewRequest("GET", list, nil)).Body.String()
+		if got := row(page, ids["bonded"]); !strings.Contains(got, `<span class="badge ok">RECONCILED</span> `+bondsShown+`</td>`) {
+			t.Errorf("%s: the candidate run's row: %q", list, got)
+		}
+		if got := row(page, ids["two-apps"]); got == "" || strings.Contains(got, `class="candidate"`) {
+			t.Errorf("%s: the rulebook run's row: %q", list, got)
+		}
+		for _, fault := range pageFaults(page) {
+			t.Errorf("%s %s", list, fault)
+		}
+	}
+	compare := serveOne(h, httptest.NewRequest("GET", "/compare?a="+ids["two-apps"]+"&b="+ids["bonded"], nil)).Body.String()
+	if got := row(compare, ids["bonded"]); !strings.Contains(got, `<span class="badge ok">RECONCILED</span> `+bondsShown+`</td>`) {
+		t.Errorf("/compare: the candidate run's outcome row: %q", got)
+	}
+	if got := row(compare, ids["two-apps"]); got == "" || strings.Contains(got, `class="candidate"`) {
+		t.Errorf("/compare: the rulebook run's outcome row: %q", got)
+	}
+	var doc struct {
+		Runs []map[string]any `json:"runs"`
+	}
+	json.Unmarshal(serveOne(h, httptest.NewRequest("GET", "/runs.json", nil)).Body.Bytes(), &doc)
+	got := map[string][2]any{}
+	for _, r := range doc.Runs {
+		_, has := r["candidate_says"]
+		if !has {
+			t.Errorf("/runs.json: %s has no candidate_says", r["id"])
+		}
+		got[r["id"].(string)] = [2]any{r["candidate"], r["candidate_says"]}
+	}
+	want := map[string][2]any{ids["bonded"]: {"buy-and-bond", "one implementation: the calculator; no contract"},
+		ids["two-apps"]: {nil, nil}}
+	if len(got) != 2 || got[ids["bonded"]] != want[ids["bonded"]] || got[ids["two-apps"]] != want[ids["two-apps"]] {
+		t.Errorf("/runs.json's candidate and candidate_says: %v, expected %v", got, want)
+	}
+}
+
 // The app, not the request that started a run, learns the run's folder: a
 // browser that leaves a Preview before the run has a folder does not lose
 // it, and the run shows as running until its child ends.

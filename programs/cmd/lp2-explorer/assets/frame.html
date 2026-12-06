@@ -63,4 +63,4 @@
 {{end}}</table></div>{{end}}
 {{define "address"}}{{if .Label}}{{str .Label}} {{end}}<span class="mono{{if .Label}} dim{{end}}">{{.Address.Hex}}</span>{{if .Simulated}}<span class="badge sim">simulated</span>{{end}}{{end}}
 {{define "who"}}{{if .Label}}{{str .Label}} <span class="mono dim" title="{{.Address.Hex}}">{{short .Address}}</span>{{else}}<span class="mono" title="{{.Address.Hex}}">{{short .Address}}</span>{{end}}{{if .Simulated}}<span class="badge sim">simulated</span>{{end}}{{end}}
-{{define "state"}}{{if eq .State "running"}}<span class="badge sim">running</span>{{else if eq .State "ended"}}<span class="badge{{if eq .Outcome.Code "RECONCILED"}} ok{{else}} bad{{end}}">{{.Outcome.Code}}</span>{{else}}<span class="badge">{{.State}}</span>{{end}}{{end}}
+{{define "state"}}{{if eq .State "running"}}<span class="badge sim">running</span>{{else if eq .State "ended"}}<span class="badge{{if eq .Outcome.Code "RECONCILED"}} ok{{else}} bad{{end}}">{{.Outcome.Code}}</span>{{else}}<span class="badge">{{.State}}</span>{{end}}{{with .Candidate}} <span class="candidate">Candidate {{.}}: {{str $.CandidateSays}}</span>{{end}}{{end}}

@@ -347,15 +347,23 @@ const (
 )
 
 // runRow is a run kept: its folder's name, what its run.json says of it,
-// and its state. Its JSON is a line of /runs.json.
+// and its state. Its JSON is a line of /runs.json. A run under a candidate
+// rule set names it, and every place that shows its outcome says so with
+// candidateSays beside it.
 type runRow struct {
-	ID       string   `json:"id"`
-	Scenario *string  `json:"scenario"`
-	Way      *string  `json:"way"`
-	Started  *string  `json:"started"`
-	Outcome  *outcome `json:"outcome"`
-	State    string   `json:"state"`
+	ID            string   `json:"id"`
+	Scenario      *string  `json:"scenario"`
+	Way           *string  `json:"way"`
+	Started       *string  `json:"started"`
+	Outcome       *outcome `json:"outcome"`
+	State         string   `json:"state"`
+	Candidate     *string  `json:"candidate"`      // run.json's candidate: null for the rulebook's
+	CandidateSays *string  `json:"candidate_says"` // candidateSays when Candidate is not null
 }
+
+// candidateSays is what the simulator says beside every outcome of a run
+// under a candidate, after its name (simulator/scenario.py, CANDIDATE_SAYS).
+const candidateSays = "one implementation: the calculator; no contract"
 
 // outcome is a run's outcome, as run.json says it.
 type outcome struct {
@@ -416,17 +424,22 @@ func (a *app) run(id string) (runRow, bool) {
 func (a *app) runRow(id string) runRow {
 	row := runRow{ID: id}
 	var doc struct {
-		Name    *string  `json:"name"`
-		Way     *string  `json:"way"`
-		Started *string  `json:"started_utc"`
-		Outcome *outcome `json:"outcome"`
+		Name      *string  `json:"name"`
+		Way       *string  `json:"way"`
+		Started   *string  `json:"started_utc"`
+		Outcome   *outcome `json:"outcome"`
+		Candidate *string  `json:"candidate"`
 	}
 	raw, err := os.ReadFile(filepath.Join(a.data, "runs", id, "run.json"))
 	if err == nil {
 		err = json.Unmarshal(raw, &doc)
 	}
 	if err == nil {
-		row.Scenario, row.Way, row.Started, row.Outcome = doc.Name, doc.Way, doc.Started, doc.Outcome
+		row.Scenario, row.Way, row.Started, row.Outcome, row.Candidate = doc.Name, doc.Way, doc.Started, doc.Outcome, doc.Candidate
+		if row.Candidate != nil {
+			says := candidateSays
+			row.CandidateSays = &says
+		}
 	}
 	switch {
 	case a.holds(id):

@@ -136,6 +136,11 @@ func (a *app) indexDir() string { return filepath.Join(a.data, "explorer", "inde
 func (a *app) deploy(w http.ResponseWriter, r *http.Request, s scenarioFile) {
 	a.deploying.Lock()
 	defer a.deploying.Unlock()
+	// A file the live way refuses starts nothing, and leaves an earlier run's chain as it is.
+	if _, refused := a.estimate(s.path); refused != "" {
+		a.writeScenario(w, http.StatusUnprocessableEntity, s, refused)
+		return
+	}
 	if l := a.liveRun(); l != nil {
 		name := l.ID
 		if name == "" {
@@ -351,6 +356,7 @@ func (a *app) liveRun() *liveRun {
 // folder, its lines.
 type deployPart struct {
 	Said     string // run --estimate's "said"; empty when the command failed
+	Refused  string // run --estimate's refusal, which a live run of the file would give too
 	Live     *liveRun
 	Starting bool
 	Lines    []string
@@ -360,7 +366,7 @@ func (a *app) deployPart(p *scenarioPage) {
 	if p.Scenario.Refused != nil {
 		return
 	}
-	p.Deploy.Said = a.estimate(p.Scenario.path)
+	p.Deploy.Said, p.Deploy.Refused = a.estimate(p.Scenario.path)
 	p.Deploy.Live = a.liveRun()
 	if l := p.Deploy.Live; l != nil && l.ID == "" && l.Scenario == p.Scenario.Key {
 		a.mu.Lock()
@@ -372,19 +378,24 @@ func (a *app) deployPart(p *scenarioPage) {
 }
 
 // estimate is what `run <file> --estimate` says of a live run's length,
-// unchanged; empty when it fails.
-func (a *app) estimate(file string) string {
+// unchanged, or its refusal line, which a live run of the file gives too
+// (a candidate rule set's CANDIDATE_NOT_LIVE); both empty when it fails
+// otherwise.
+func (a *app) estimate(file string) (said, refused string) {
 	out, err := command(filepath.Join(a.dir, "run"), file, "--estimate").Output()
+	if last := lastLine(string(out)); strings.HasPrefix(last, "refused: ") {
+		return "", last
+	}
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	var e struct {
 		Said string `json:"said"`
 	}
 	if json.Unmarshal([]byte(lastLine(string(out))), &e) != nil {
-		return ""
+		return "", ""
 	}
-	return e.Said
+	return e.Said, ""
 }
 
 // deployed answers the scenario's page Deploy leads to, ?deployed: the
