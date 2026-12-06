@@ -32,8 +32,6 @@ FORMAT = 1
 SCORECARD, PAGE = "scorecard.json", "page.html"
 SETTING_REFUSED = folder.SETTING_REFUSED
 NOT_RECONCILED, CLOCK_DIFFERS, SCORECARD_DIFFERS = "NOT_RECONCILED", "CLOCK_DIFFERS", "SCORECARD_DIFFERS"
-NO_CANDIDATE = "NO_CANDIDATE"
-CANDIDATE_SAYS = "one implementation: the calculator; no contract"
 NUMBERS = ("count", "micro_usdc", "wei", "millionths")
 NOT_RUN, DRAFT = "not run", "draft"
 
@@ -49,14 +47,11 @@ def refused(code: str, detail: str, cell: str | None = None, cause: str | None =
 # --- running ----------------------------------------------------------------------
 
 def before_running(study: folder.Study) -> None:
-    """What refuses a cell before anything runs: a candidate this checkout
-    does not hold (it holds none yet), and the scenario reader's refusal of
-    a cell's text, the first cell refused in the cells' order. So a refused
-    study leaves no run."""
+    """What refuses a cell before anything runs: the scenario reader's
+    refusal of a cell's text, a candidate this checkout does not hold
+    (NO_CANDIDATE) among them, the first cell refused in the cells' order.
+    So a refused study leaves no run."""
     for c in study.cells:
-        if c.candidate is not None:
-            raise refused(SETTING_REFUSED, f"{c.name}: {NO_CANDIDATE}: this checkout holds no candidate rule set, and"
-                          f" none named {c.candidate}", c.name, NO_CANDIDATE)
         try:
             scenario.parse(c.text)
         except scenario.ScenarioError as error:
@@ -154,7 +149,7 @@ def build(study: folder.Study, folders: list[Path], commit: str) -> dict:
         figures = {k: encoded(got[k], e.unit) for k, e in measures.FIGURES.items()}
         candidate = run.get("candidate")
         cells.append({"setting": c.setting, "variant": c.variant, "seed": c.seed, "candidate": candidate,
-                      "candidate_says": CANDIDATE_SAYS if candidate is not None else None, "run": f.name,
+                      "candidate_says": scenario.CANDIDATE_SAYS if candidate is not None else None, "run": f.name,
                       "outcome": run["outcome"]["code"], "rulebook": run["rulebook"],
                       "first_chain_round": run["first_chain_round"], "rounds": run["rounds"],
                       "warnings": [w["code"] for w in run.get("warnings", [])],
@@ -307,9 +302,14 @@ def facts(study: folder.Study, card: dict) -> dict:
         "variants": [v.name for v in study.variants], "core": card["core"], "digest": card["digest"]}
 
 
+def under(cells: list[dict]) -> dict[str, int]:
+    """Each candidate the cells ran under, as their records say, and how many of them did."""
+    return {name: [c["candidate"] for c in cells].count(name)
+            for name in dict.fromkeys(c["candidate"] for c in cells if c["candidate"] is not None)}
+
+
 def candidates(card: dict) -> list[dict] | None:
-    named = list(dict.fromkeys(c["candidate"] for c in card["cells"] if c["candidate"] is not None))
-    return [{"name": n, "says": CANDIDATE_SAYS} for n in named] or None
+    return [{"name": n, "says": scenario.CANDIDATE_SAYS} for n in under(card["cells"])] or None
 
 
 # --- the page ---------------------------------------------------------------------
@@ -362,7 +362,10 @@ def page(study: folder.Study, card: dict) -> str:
     parts = [f"<p>{html.escape(study.decision)}</p>",
              f"<p>{len(cells)} cells: {len(study.settings)} setting(s), the baseline and {len(study.variants)}"
              f" variant(s), seeds {', '.join(map(str, study.seeds))}, each run the fast way;"
-             f" every run {', '.join(sorted({c['outcome'] for c in cells}))}. Scorecard digest"
+             f" every run {', '.join(sorted({c['outcome'] for c in cells}))}"
+             + "".join(f", {n} of them under candidate {html.escape(name)}: {scenario.CANDIDATE_SAYS}"
+                       for name, n in under(cells).items())
+             + ". Scorecard digest"
              f" <code>{card['digest']}</code>, run on <code>{card['core']}</code>.</p>"]
     parts.append("<h2>Settings</h2><table><tr><th class=\"t\">setting</th><th class=\"t\">says</th>"
                  "<th class=\"t\">price</th></tr>")
@@ -388,14 +391,17 @@ def page(study: folder.Study, card: dict) -> str:
             changed = "<br>".join(f"{html.escape(s)}: {html.escape(p)} {html.escape(json.dumps(x['baseline']))} to"
                                   f" {html.escape(json.dumps(x['value']))}" for (s, p), x in sets.items())
             if v.candidate:
-                changed += f"<br>candidate {html.escape(v.candidate)}: {CANDIDATE_SAYS}"
+                changed += f"<br>candidate {html.escape(v.candidate)}: {scenario.CANDIDATE_SAYS}"
             parts.append(f'<tr><td class="t">{html.escape(v.name)}</td><td class="t">{html.escape(v.says)}</td>'
                          f'<td class="t">{changed}</td></tr>')
         parts.append("</table>")
     for s in study.settings:
         columns = [None, *(v.name for v in study.variants)]
         head = '<th class="t">figure</th><th class="t">unit</th><th class="t">how</th><th>baseline</th>'
-        head += "".join(f"<th>{html.escape(v)}</th><th>{html.escape(v)} less baseline</th>" for v in columns[1:])
+        marks = {v: "".join(f"<br>candidate {html.escape(name)}: {scenario.CANDIDATE_SAYS}" for name in under(
+            [c for c in cells if c["setting"] == s.name and c["variant"] == v])) for v in columns[1:]}
+        head += "".join(f"<th>{html.escape(v)}{marks[v]}</th><th>{html.escape(v)} less baseline{marks[v]}</th>"
+                        for v in columns[1:])
         rows = []
         for key, e in e_of.items():
             row = f'<td class="t">{html.escape(key)}</td><td class="t">{e.unit}</td><td class="t">{e.how}</td>'
@@ -433,7 +439,7 @@ def page(study: folder.Study, card: dict) -> str:
         f'<tr><td class="t">{html.escape(cell_name(c))}</td><td class="t">{c["run"]}</td><td class="t">{c["outcome"]}'
         f'</td><td>{c["first_chain_round"]}</td><td>{c["rounds"]}</td><td class="t">{", ".join(c["warnings"])}</td>'
         f'<td class="t">{html.escape(c["rulebook"])}</td><td class="t">'
-        f'{html.escape(c["candidate"] + ": " + CANDIDATE_SAYS) if c["candidate"] else "the rulebook"}</td></tr>'
+        f'{html.escape(c["candidate"] + ": " + scenario.CANDIDATE_SAYS) if c["candidate"] else "the rulebook"}</td></tr>'
         for c in cells) + "</table>")
     body = "\n".join(parts)
     title = study.question

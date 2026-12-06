@@ -95,7 +95,9 @@ def toml(doc: dict) -> str:
 
 def standing(study: folder.Study, card: dict | None) -> tuple[str, dict | None]:
     """The highest standing that holds, and the facts beside it (None when
-    not run). Only notes about the current scorecard's digest count."""
+    not run). Only notes about the current scorecard's digest count. A
+    scorecard whose cells ran under a candidate marks it: "reviewed, under
+    candidate buy-and-bond"."""
     if card is None:
         return NOT_RUN, None
     now = [x for x in study.notes if x.about == card["digest"]]
@@ -105,6 +107,7 @@ def standing(study: folder.Study, card: dict | None) -> tuple[str, dict | None]:
                and x.by != study.by and family(x.model) != family(study.model)]
     reviewed = reproduced and bool(reviews)
     held = ACCEPTED if acceptance else REVIEWED if reviewed else REPRODUCED if reproduced else DRAFT
+    held += "".join(f", under candidate {x['name']}" for x in scorecard.candidates(card) or [])
     facts = scorecard.facts(study, card) | {
         "rerun": None if rerun is None else {
             "note": rerun.n, "by": rerun.by, "model": rerun.model, "commit": rerun.fields["commit"],

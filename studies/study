@@ -57,7 +57,7 @@ def printed(out: dict, code: int) -> int:
 
 def run(path: Path, by: str | None, model: str | None) -> int:
     out = {"study": path.name, "digest": None, "cells": None, "same": None, "differs": None, "standing": None,
-           "note": None, "refused": None}
+           "candidate": None, "note": None, "refused": None}
     try:
         if by is not None:  # the rerun note's names, refused before anything runs
             folder.who({"by": by, "model": model}, "--by and --model", folder.NOTE_UNREADABLE)
@@ -71,7 +71,7 @@ def run(path: Path, by: str | None, model: str | None) -> int:
                 again = scorecard.build(study, scorecard.run_cells(study, Path(scratch), say), card["core"])
             out["differs"] = scorecard.compare(card, again)
             out["same"] = not out["differs"]
-            out["digest"] = card["digest"]
+            out["digest"], out["candidate"] = card["digest"], scorecard.candidates(card)
             say("same" if out["same"] else f"differs: {len(out['differs'])} figure(s)")
             if by is not None:
                 written = notes.write(study, "rerun", by, model, card["digest"],
@@ -86,7 +86,7 @@ def run(path: Path, by: str | None, model: str | None) -> int:
         card = scorecard.build(study, scorecard.run_cells(study, path, say), commit)
         sweep.write(path / scorecard.PAGE, scorecard.page(study, card))
         sweep.write(path / scorecard.SCORECARD, json.dumps(card, indent=1, ensure_ascii=False) + "\n")  # the last word
-        out["digest"] = card["digest"]
+        out["digest"], out["candidate"] = card["digest"], scorecard.candidates(card)
         say(f"wrote {scorecard.SCORECARD} and {scorecard.PAGE}: {card['digest']}")
         if by is not None:
             say("no rerun note: this run made the scorecard; run again with --by and --model to write one")
@@ -127,7 +127,7 @@ WRITTEN = ("finding", "context", "challenge", "review", "acceptance")  # a rerun
 
 
 def note(path: Path, kind: str, by: str, model: str, verdict: str | None, assumes: str | None, text: str) -> int:
-    out = {"note": None, "standing": None, "refused": None}
+    out = {"note": None, "standing": None, "candidate": None, "refused": None}
     try:
         study = folder.read(path)
         card = scorecard.current(study)
@@ -140,7 +140,7 @@ def note(path: Path, kind: str, by: str, model: str, verdict: str | None, assume
         fields = {"text": text} | ({"assumes": assumes} if kind == "finding" else {}) | (
             {"verdict": verdict} if kind == "review" else {})
         written = notes.write(study, kind, by, model, card["digest"], fields)
-        out["note"] = f"{folder.NOTES}/{written.file}"
+        out["note"], out["candidate"] = f"{folder.NOTES}/{written.file}", scorecard.candidates(card)
         say(f"wrote {out['note']}, about {card['digest']}")
         out["standing"] = standing_of(path)
         return printed(out, 0)

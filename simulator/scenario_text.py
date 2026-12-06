@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import math
 import re
 import tomllib
 
@@ -394,9 +395,21 @@ def added(text: str, path: list, value, expected: dict) -> str:
 
 def reads_as(candidate: str, expected: dict) -> bool:
     try:
-        return tomllib.loads(candidate) == expected
+        return same(tomllib.loads(candidate), expected)
     except (tomllib.TOMLDecodeError, ValueError):
         return False
+
+
+def same(a, b) -> bool:
+    """a == b, a NaN equal to a NaN of its sign: a file may hold TOML's nan,
+    which never equals itself, so a text read twice would never read the same."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same, a, b))
+    if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
+        return math.copysign(1, a) == math.copysign(1, b)
+    return a == b
 
 
 def at(doc, path: list):

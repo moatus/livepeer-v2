@@ -268,8 +268,10 @@ def buy(of: Callable[[Run], int]) -> Callable[[Run], int | Null]:
 
 
 def bonded(r: Run) -> int:
-    """LPT bought and bonded: none under the rulebook, where a buy burns or credits what it buys."""
-    return 0
+    """LPT bought and bonded: each buy's credited bonded_wei, summed over its
+    nodes; none under the rulebook, whose buys hold no such field."""
+    return sum(int(wei) for x in (r.run.get("buyback") or {}).get("steps", []) if x["action"] == "buy"
+               for wei in ((x.get("credited") or {}).get(record.BONDED) or {}).values())
 
 
 def millionths(measure: str, figure: str) -> Callable[[Run], int | Null]:

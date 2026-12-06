@@ -42,6 +42,10 @@ CODES = {folder.STUDY_UNREADABLE, folder.TOO_FEW_RUNS, folder.SETTING_REFUSED, f
          folder.NO_FINDING}
 DIGEST = "0" * 64
 OTHER = "f" * 64
+# The candidate the study that ships runs, and what is said beside it, written out as the spec gives them.
+BONDS = "buy-and-bond"
+BONDS_SAYS = "one implementation: the calculator; no contract"
+SHIPPED_STANDING = {BONDS: f"draft, under candidate {BONDS}"}  # else draft
 
 
 def expect(what: str, got, want) -> None:
@@ -78,6 +82,13 @@ def check_example() -> None:
         expect(f"{c.name} runs its own seed", parsed.seed, c.seed)
     expect("the example's notes", [(n.n, n.kind, n.by, n.fields.get("finding")) for n in s.notes],
            [(1, "finding", "Sol", None), (2, "review", "Terra", 1)])
+    with tempfile.TemporaryDirectory() as tmp:  # a variant that names a candidate: the key, and nothing else
+        at = copied(tmp, "candidate")
+        replace('set = { "deployment.node_cut_millionths" = 650000 }', f'candidate = "{BONDS}"')(at)
+        base, variant = (c.text for c in folder.read(at).cells)
+        expect("a candidate variant's text is the baseline's with the top-level key", variant,
+               base.replace("\nrounds = 12\n", f'\nrounds = 12\ncandidate = "{BONDS}"\n', 1))
+        expect("and the scenario reader reads it", [scenario.parse(t).candidate for t in (base, variant)], [None, BONDS])
 
 
 def check_wrong() -> None:
@@ -92,7 +103,9 @@ def check_wrong() -> None:
 
 
 # What a wrong folder's refusal names beside its code, where it names more.
-WRONG = {"SETTING_REFUSED-no-value": (folder.SETTING_REFUSED, "small/node-65/41", folder.NOT_SET)}
+WRONG = {"SETTING_REFUSED-no-value": (folder.SETTING_REFUSED, "small/node-65/41", folder.NOT_SET),
+         "SETTING_REFUSED-candidate-in-setting": (folder.SETTING_REFUSED, "small/baseline/41",
+                                                  folder.CANDIDATE_IN_SETTING)}
 
 
 def code(path: Path) -> str:
@@ -445,7 +458,7 @@ def check_refused_before_running() -> None:
                  folder.NOT_SET),
                 ("out-of-range", [replace("= 650000 }", "= 1000001 }")], "small/node-65/41", "VALUE_OUT_OF_RANGE"),
                 ("candidate", [replace(variant_set, 'candidate = "bonded-buy"')], "small/node-65/41",
-                 scorecard.NO_CANDIDATE),
+                 scenario.NO_CANDIDATE),
                 ("a refused baseline before a candidate",
                  [replace(variant_set, 'candidate = "bonded-buy"'), replace("rounds = 12", "rounds = 0",
                                                                              "settings/small.toml")],
@@ -457,6 +470,17 @@ def check_refused_before_running() -> None:
             expect(f"{name}: refused", (code, ":".join((out.get("refused") or "").split(":")[:3])),
                    (1, f"{folder.SETTING_REFUSED}: {cell}: {why}"))
             expect(f"{name}: no run is left", (at / "runs").exists() or (at / "scorecard.json").exists(), False)
+        # A file the folder's reader took before a variant named a candidate is taken still: a TOML nan, which
+        # never equals itself, does not stop the candidate's key being added, and the scenario reader refuses it.
+        at = copied(tmp, "a nan in the setting, under a candidate")
+        replace(variant_set, f'candidate = "{BONDS}"')(at)
+        replace("rounds = 12\n", "rounds = 12\nextra = -nan\n", "settings/small.toml")(at)
+        code, out = study("check", at)
+        expect("a nan under a candidate: checked", (code, out.get("standing"), out.get("refused")),
+               (0, scorecard.NOT_RUN, None))
+        code, out = study("run", at)
+        expect("a nan under a candidate: refused", (code, ":".join((out.get("refused") or "").split(":")[:3])),
+               (1, f"{folder.SETTING_REFUSED}: small/baseline/41: UNKNOWN_FIELD"))
 
 
 def check_page_first() -> None:
@@ -679,7 +703,7 @@ def check_shipped() -> None:
         code, out = study("check", at)
         s = folder.read(at)
         expect(f"{at.name}'s standing and question", (code, out.get("standing"), out.get("question")),
-               (0, "draft", s.question))
+               (0, SHIPPED_STANDING.get(at.name, "draft"), s.question))
         card = json.loads((at / "scorecard.json").read_text())
         expect(f"{at.name}'s page is its scorecard's", (at / "page.html").read_text() == scorecard.page(s, card), True)
         with tempfile.TemporaryDirectory() as tmp:  # a scorecard that is not current is written there, not here
@@ -692,6 +716,78 @@ def check_shipped() -> None:
            (0, [(at.name, folder.read(at).question) for at in shipped]))
 
 
+def check_candidate() -> None:
+    """The study that ships under a candidate, made anew from its inputs: its
+    digest is the shipped one; every cell RECONCILED; the baseline's cells
+    bond nothing and the candidate's hold the sum of their records'
+    bonded_wei; the node with no stake counts stake from the round after the
+    first buy, so its no_stake figures are not_applicable; and every cell,
+    the page's columns of its figures, the standing and each JSON object
+    printed name the candidate with the sentence."""
+    shipped = HERE / BONDS
+    marked = [{"name": BONDS, "says": BONDS_SAYS}]
+    code, out = study("check", shipped)
+    expect("study check prints the candidate", (code, out.get("standing"), out.get("candidate")),
+           (0, f"draft, under candidate {BONDS}", marked))
+    with tempfile.TemporaryDirectory() as tmp:
+        at = shutil.copytree(shipped, Path(tmp) / BONDS)
+        (at / "scorecard.json").unlink()
+        (at / "page.html").unlink()
+        code, out = study("run", at)
+        expect("study run of the inputs", (code, out.get("digest"), out.get("standing"), out.get("candidate")),
+               (0, json.loads((shipped / "scorecard.json").read_text())["digest"], f"draft, under candidate {BONDS}",
+                marked))
+        card = json.loads((at / "scorecard.json").read_text())
+        candidates = 0
+        for c in card["cells"]:
+            name = scorecard.cell_name(c)
+            run = json.loads((at / "runs" / c["run"] / "run.json").read_text())
+            rounds = [json.loads(x) for x in (at / "runs" / c["run"] / "rounds.jsonl").read_text().splitlines()]
+            buys = [x for x in run["buyback"]["steps"] if x["action"] == "buy" and (x.get("credited") or {}).get(
+                "bonded_wei")]
+            bonded = sum(int(w) for x in buys for w in x["credited"]["bonded_wei"].values())
+            figures = c["figures"]
+            expect(f"{name} outcome", c["outcome"], "RECONCILED")
+            if c["variant"] is None:
+                expect(f"{name} is the rulebook's", (c["candidate"], c["candidate_says"], run.get("candidate"), buys),
+                       (None, None, None, []))
+                expect(f"{name} bonds nothing", figures["buy.bonded_wei"], "0")
+                expect(f"{name} has a node with no stake", figures["no_stake.jobs"] > 0, True)
+                continue
+            candidates += 1
+            expect(f"{name} is marked", (c["candidate"], c["candidate_says"], run.get("candidate")),
+                   (BONDS, BONDS_SAYS, BONDS))
+            expect(f"{name} bonds what its record bonds", (figures["buy.bonded_wei"], bonded > 0), (str(bonded), True))
+            first = min(x["round"] for x in buys)
+            stake = [(line["round"], int(line["orchestrators"]["fornax"]["stake_wei"]) > 0) for line in rounds]
+            expect(f"{name}: fornax's stake is above 0 from the round after the first buy", stake,
+                   [(r, r > first) for r, _ in stake])
+            expect(f"{name}: no_stake is not applicable", {k: (v or {}).get("why") if isinstance(v, dict) else v
+                                                         for k, v in figures.items() if k.startswith("no_stake.")},
+                   {k: "not_applicable" for k in figures if k.startswith("no_stake.")})
+        expect("candidate cells", candidates, 2)
+        page = (at / "page.html").read_text()
+        expect("the page's columns of the candidate's figures name it with the sentence",
+               [page.count(f"<th>{BONDS}<br>candidate {BONDS}: {BONDS_SAYS}</th>"),
+                page.count(f"<th>{BONDS} less baseline<br>candidate {BONDS}: {BONDS_SAYS}</th>")], [1, 1])
+        expect("the page's outcome names the candidate with the sentence",
+               f"; every run RECONCILED, 2 of them under candidate {BONDS}: {BONDS_SAYS}. Scorecard digest" in page,
+               True)
+        for c in card["cells"]:
+            row = page.split(f'<tr><td class="t">{scorecard.cell_name(c)}</td>', 1)[-1].split("</tr>", 1)[0]
+            expect(f"{scorecard.cell_name(c)}'s row of Cells ends with its rule set", row.endswith(
+                f'<td class="t">{f"{BONDS}: {BONDS_SAYS}" if c["variant"] else "the rulebook"}</td>'), True)
+        # The record, not the variant that asked, says what a column ran under: the recorded rule set decides.
+        unmarked = scorecard.page(folder.read(at), card | {"cells": [c | {"candidate": None} for c in card["cells"]]})
+        expect("a column whose cells record no candidate is not marked",
+               (unmarked.count(f"<th>{BONDS}</th>"), f"candidate {BONDS}: {BONDS_SAYS}</th>" in unmarked), (1, False))
+        words = Path(tmp) / "words.txt"
+        words.write_text("The no-stake node holds stake from the round after the first buy.\n")
+        code, out = study("note", at, "--kind", "finding", "--by", "Sol", "--model", "anthropic/claude-opus-5-5",
+                          "--text-file", words, "--assumes-file", words)
+        expect("study note prints the candidate", (code, out.get("candidate")), (0, marked))
+
+
 def main() -> int:
     for name, step in (("the example reads", check_example), ("each wrong folder is refused", check_wrong),
                        ("what the reader takes and refuses", check_cases),
@@ -701,7 +797,8 @@ def main() -> int:
                        ("refused before anything runs", check_refused_before_running),
                        ("the page before the scorecard", check_page_first),
                        ("notes and standing", check_notes),
-                       ("the studies that ship, run again", check_shipped)):
+                       ("the studies that ship, run again", check_shipped),
+                       ("the study that ships under a candidate", check_candidate)):
         before = len(FAILURES)
         print(name)
         try:

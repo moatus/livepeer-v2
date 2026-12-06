@@ -5,9 +5,11 @@ scenario files and its notes, read and checked without running anything.
 text it runs, or raises Refused carrying the code. A value set is placed by
 the sweep's own paths (simulator/sweep.py, path_of) and the scenario text's
 own rewrite (simulator/scenario_text.py), so there is one parser of a path
-and one way a value is set. What the reader does not do is the run's: the
-scenario reader reading each cell, a candidate this checkout holds, the
-clock, the outcome and the scorecard.
+and one way a value is set. A variant's candidate is the top-level
+`candidate` key of its cells' text, and a setting's file names none. What
+the reader does not do is the run's: the scenario reader reading each cell,
+which refuses a candidate this checkout does not hold, the clock, the
+outcome and the scorecard.
 
 Standard library and the simulator's modules only.
 """
@@ -39,6 +41,7 @@ SETTING_REFUSED = "SETTING_REFUSED"
 NOTE_UNREADABLE = "NOTE_UNREADABLE"
 NO_FINDING = "NO_FINDING"
 NOT_SET = "NOT_SET"  # why a cell is SETTING_REFUSED when a value set is not in its file
+CANDIDATE_IN_SETTING = "CANDIDATE_IN_SETTING"  # why, when a setting's file names a candidate: a variant names it
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MODEL = re.compile(r"[^/\s]+/[^/\s]+")
@@ -70,7 +73,8 @@ DIFFERED = {"cell": str, "figure": str, "scorecard": str, "rerun": str}
 class Refused(Exception):
     """A study folder the reader does not take: its code and what it found.
     A SETTING_REFUSED also carries the cell it names and why: NOT_SET for a
-    value the file does not hold, else the scenario reader's code."""
+    value the file does not hold, CANDIDATE_IN_SETTING for a setting's file
+    that names a candidate, else the scenario reader's code."""
 
     def __init__(self, code: str, detail: str, cell: str | None = None, cause: str | None = None):
         super().__init__(f"{code}: {detail}")
@@ -110,7 +114,6 @@ class Cell:
     setting: str
     variant: str | None  # None for the baseline
     seed: int
-    candidate: str | None
     text: str  # the setting's scenario text with every value set and the seed replaced
     set: tuple[Placed, ...]
 
@@ -170,7 +173,7 @@ def read(folder: Path | str) -> Study:
     twice([s.name for s in settings], "study.toml: setting name", STUDY_UNREADABLE)
     twice([v.name for v in variants], "study.toml: variant name", STUDY_UNREADABLE)
     cells = tuple(c for s in settings for c in cells_of(folder, s, variants, seeds))
-    runs = {(c.text, c.candidate) for c in cells}
+    runs = {c.text for c in cells}  # a variant's candidate is in its text
     if len(runs) < 2:
         raise Refused(TOO_FEW_RUNS, f"{len(cells)} cell(s) are {len(runs)} different run(s): a study compares two"
                       " or more, a run being a scenario text, with its values set and its seed, under one rule set")
@@ -300,21 +303,34 @@ def seed_path(path: str) -> bool:
 def cells_of(folder: Path, s: Setting, variants: tuple[Variant, ...], seeds: list[int]) -> list[Cell]:
     """The setting's cells: its baseline and each variant, at each seed. The
     setting's values are set once in its file, each variant's once in that
-    text, and each seed last."""
+    text, then its candidate, and each seed last. A setting's file that
+    names a candidate is SETTING_REFUSED: the baseline is the rulebook's."""
     first = f"{s.name}/{BASELINE}/{seeds[0]}"
     text, base = placed((folder / s.scenario).read_text(encoding="utf-8", errors="replace"), s.set, "setting",
                         first, s.scenario)
+    if "candidate" in tomllib.loads(text):
+        raise Refused(SETTING_REFUSED, f"{first}: {CANDIDATE_IN_SETTING}: {s.scenario} names a candidate: a setting"
+                      " is run under the rulebook, and a variant names a candidate", first, CANDIDATE_IN_SETTING)
     out = []
     for v in (None, *variants):
         name = v.name if v else BASELINE
         now, sets = (text, base) if v is None else placed(text, v.set, "variant", f"{s.name}/{name}/{seeds[0]}",
                                                           s.scenario)
+        if v is not None and v.candidate is not None:
+            now = with_candidate(now, v.candidate)
         for seed in seeds:
             cell = f"{s.name}/{name}/{seed}"
             seeded, _ = placed(now, (('["seed"]', seed),), "seed", cell, s.scenario)
-            out.append(Cell(s.name, v.name if v else None, seed, v.candidate if v else None, seeded,
+            out.append(Cell(s.name, v.name if v else None, seed, seeded,
                             sets if v is None else base + sets))
     return out
+
+
+def with_candidate(text: str, candidate: str) -> str:
+    """text with the top-level `candidate = "<name>"` added by the scenario
+    text's own rewrite, every other character as it was."""
+    doc = tomllib.loads(text)
+    return scenario_text.added(text, ["candidate"], candidate, doc | {"candidate": candidate})
 
 
 def placed(text: str, sets: tuple, by: str, cell: str, scenario: str) -> tuple[str, tuple[Placed, ...]]:

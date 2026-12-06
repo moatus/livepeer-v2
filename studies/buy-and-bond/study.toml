@@ -1,0 +1,15 @@
+question = "When the network's share of each fee is bonded to the node that earned it instead of burned, how much LPT do the nodes gain as stake?"
+decision = "Whether buy-and-bond is worth proposing as a rule"
+by = "Opus"
+model = "anthropic/claude-opus-5-5"
+seeds = [7, 8]
+
+[[settings]]
+name = "two-earners"
+scenario = "settings/two-earners.toml"
+says = "Two nodes that both earn fees, atlas with 1,000 LPT and fornax with none, for four rounds, with buys on the deployment's schedule: the simulator's bonded-small example without its candidate. The jobs cost the nodes 0.06 USDC against their 0.25 USDC price (assumed); the pool's price is the file's, and nothing outside it moves it"
+
+[[variants]]
+name = "buy-and-bond"
+says = "What each buy would burn is bonded to the nodes whose fees paid for it; nothing else changes"
+candidate = "buy-and-bond"

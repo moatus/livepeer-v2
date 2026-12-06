@@ -14,6 +14,7 @@ here on every change, with the reader `../folder.py`.
 | `wrong/<CODE>-<what>/` | Study folders the reader refuses, each with the code its name begins with: one for each code a reader gives without a run |
 | `wrong/STUDY_UNREADABLE-seed-twice/` | A seed given twice |
 | `wrong/SETTING_REFUSED-no-value/` | A variant that sets a value its setting's file does not hold |
+| `wrong/SETTING_REFUSED-candidate-in-setting/` | A setting whose file names a candidate |
 | `wrong/TOO_FEW_RUNS-same-value/` | A variant that sets the value the file already holds: two cells, one run |
 | `wrong/NOTE_UNREADABLE-no-assumes/` | A finding that does not say what it assumes |
 | `wrong/NO_FINDING/` | A review of a finding nobody wrote |
@@ -90,9 +91,14 @@ as it is before any of them is set, so a value that renames an entry
 names it. The seed is never set, in either spelling (`seed`, `["seed"]`):
 a cell's seed is one of `seeds`. The tool does not judge whether a change is one change: the
 name and `says` state it, and the scorecard lists every path, its
-baseline value and its new one. `candidate` names a candidate rule set; a
-variant that names one this checkout does not hold is refused when it is
-run (`SETTING_REFUSED`).
+baseline value and its new one. `candidate` names a candidate rule set:
+it becomes the top-level `candidate` key of the variant's cells' text
+(`simulator/formats/README.md`), added by the scenario text's own rewrite,
+and the scenario reader reads it. A variant that names one this checkout
+does not hold is refused when it is run (`SETTING_REFUSED`, with the
+reader's `NO_CANDIDATE`). A setting's file names no candidate (else
+`SETTING_REFUSED`, `CANDIDATE_IN_SETTING`): the baseline is the
+rulebook's, and a candidate is a variant.
 
 A name is letters, digits, `.`, `_` and `-`, starting with a letter or
 digit, and is given once among the settings and once among the variants.
@@ -101,7 +107,7 @@ No variant is named `baseline`.
 **The baseline** is each setting as written. **A cell** is a setting, the
 baseline or a variant, and a seed, which replaces the file's. Its text is
 the setting's file with the setting's values set, then the variant's
-(whose paths are found in that text), then the seed. The cells are in this order: setting by setting as the file
+(whose paths are found in that text), then its candidate, then the seed. The cells are in this order: setting by setting as the file
 lists them, in each the baseline then each variant, in each every seed as
 `seeds` lists them. A cell is named in text `<setting>/<variant>/<seed>`,
 the baseline's variant as `baseline`.
@@ -364,7 +370,8 @@ owner's acceptance are the guard.
 
 A refusal is printed as `<CODE>: <what was found>`. The reader of a folder
 (`../folder.py`) gives the first that applies of `STUDY_UNREADABLE`,
-`SETTING_REFUSED` (a value not placed, or a file that is not TOML),
+`SETTING_REFUSED` (a value not placed, a file that is not TOML, or a
+setting's file that names a candidate),
 `TOO_FEW_RUNS`, `NOTE_UNREADABLE` and `NO_FINDING`, without running
 anything; the rest are given by a run or a check.
 
@@ -372,7 +379,7 @@ anything; the rest are given by a run or a check.
 |---|---|
 | `STUDY_UNREADABLE` | `study.toml` is not TOML, misses a key, holds a key it may not, or a value of the wrong kind; a name or a seed is given twice; the seed is set; a setting's scenario, followed through every link, is outside the study or its `settings/` folder, or is not there |
 | `TOO_FEW_RUNS` | The cells are fewer than two different runs |
-| `SETTING_REFUSED` | A cell cannot be run: a `set` path holds no value in the file, the scenario reader refuses its text, or it names a candidate this checkout does not hold. It is printed `SETTING_REFUSED: <cell>: <why>: <detail>`, the cell the first one refused and `<why>` `NOT_SET` for a value the file does not hold, else the scenario reader's code (`SCENARIO_UNREADABLE` for a file that is not TOML), or `NO_CANDIDATE` |
+| `SETTING_REFUSED` | A cell cannot be run: a `set` path holds no value in the file, the scenario reader refuses its text, it names a candidate this checkout does not hold, or its setting's file names a candidate. It is printed `SETTING_REFUSED: <cell>: <why>: <detail>`, the cell the first one refused and `<why>` `NOT_SET` for a value the file does not hold, `CANDIDATE_IN_SETTING` for a setting's file that names a candidate (its baseline cell at the first seed), else the scenario reader's code (`SCENARIO_UNREADABLE` for a file that is not TOML, `NO_CANDIDATE` for a candidate this checkout does not hold) |
 | `CLOCK_DIFFERS` | A variant's run starts on another chain round than its baseline's; it names the fix |
 | `NOT_RECONCILED` | A cell's run ended other than `RECONCILED`; no scorecard is written |
 | `SCORECARD_DIFFERS` | The scorecard's digest is not its figures' |
