@@ -11,12 +11,15 @@ Exit 0 passed, 1 failed, 2 could not run.
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -471,19 +474,21 @@ OTHER_HAND = ("--by", "Terra", "--model", "openai/gpt-5")
 
 
 def check_notes() -> None:
-    """The notes the command writes, and the standing they give: a rerun
-    note that says same makes the study reproduced, one that does not
-    leaves it a draft; a review counts when its by and its model's family
-    both differ from the study's, while its finding is the newest; an
-    acceptance is accepted and says what it skipped; a note about an earlier
-    digest no longer counts; a note file that exists is not rewritten. The
-    example's own notes, about 0 x 64, count toward nothing."""
+    """The notes the command writes, and the standing they give: the newest
+    rerun note about the digest decides reproduced; a review counts when its
+    by and its model's family, as written, both differ from the study's,
+    while its finding is the newest, and only once reproduced; an acceptance
+    is accepted and says what it skipped; a note about an earlier digest no
+    longer counts; writers take one number each, and a note file that exists
+    is not rewritten. The example's own notes, about 0 x 64, count toward
+    nothing."""
     with tempfile.TemporaryDirectory() as tmp:
         at = Path(tmp) / "noted"
         shutil.copytree(EXAMPLE, at)
         words = Path(tmp) / "words.txt"
         words.write_text("Holds where every job has one price.\n")
         text = ("--text-file", words)
+        finding = ("--assumes-file", words)
 
         def note(kind: str, hand: tuple, *more: str) -> tuple[int, dict]:
             return study("note", at, "--kind", kind, *hand, *text, *more)
@@ -491,12 +496,15 @@ def check_notes() -> None:
         def stands(what: str, want: str) -> dict:
             code, out = study("check", at)
             expect(f"{what}: the standing", (code, out.get("standing"), out.get("refused")), (0, want, None))
-            return out
+            return out.get("facts") or {}
+
+        def wrote(what: str, got: tuple[int, dict], file: str, want: str) -> None:
+            code, out = got
+            expect(what, (code, out.get("note"), out.get("standing")), (0, f"notes/{file}", want))
 
         def files() -> list[str]:
             return sorted(p.name for p in (at / "notes").iterdir())
 
-        finding = ("--assumes-file", words)
         code, out = note("finding", AUTHOR, *finding)
         expect("a note with no scorecard", (code, out.get("standing"), (out.get("refused") or "").split(":")[0],
                                             files()), (1, "not run", "not run", ["1-finding-sol.toml",
@@ -511,15 +519,14 @@ def check_notes() -> None:
         expect("the first run writes no rerun note", (code, out.get("note"), out.get("standing"), len(files())),
                (0, None, "draft", 2))
         digest = out.get("digest")
-        out = stands("run once, the example's notes about 0 x 64 beside it", "draft")
-        expect("the example's notes are about no current digest", [x["current"] for x in out.get("notes") or []],
-               [False, False])
+        code, out = study("check", at)
+        expect("the example's notes, about 0 x 64, are about no current digest",
+               (out.get("standing"), [x["current"] for x in out.get("notes") or []]), ("draft", [False, False]))
         code, out = note("review", OTHER_HAND, "--verdict", "holds")
         expect("a review with no finding about the digest", (code, (out.get("refused") or "")[:11], len(files())),
                (1, folder.NO_FINDING + ":", 2))
 
-        code, out = note("finding", AUTHOR, *finding)
-        expect("a finding written", (code, out.get("note"), out.get("standing")), (0, "notes/3-finding-sol.toml", "draft"))
+        wrote("a finding", note("finding", AUTHOR, *finding), "3-finding-sol.toml", "draft")
         written = folder.note(at / "notes" / "3-finding-sol.toml")
         expect("the finding's file, as the reader reads it", (written.about, written.written, written.fields),
                (digest, datetime.date.today().isoformat(),
@@ -527,48 +534,55 @@ def check_notes() -> None:
         code, out = study("run", at, *AUTHOR)
         expect("a rerun with --by", (code, out.get("same"), out.get("note"), out.get("standing")),
                (0, True, "notes/4-rerun-sol.toml", "reproduced"))
-        out = stands("a rerun note that says same", "reproduced")
+        facts = stands("a rerun note that says same", "reproduced")
         head = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         expect("the counting rerun: who ran it, on which commit, and that it was the author's",
-               (out.get("facts") or {}).get("rerun"), {"note": 4, "by": "Sol", "model": "anthropic/claude-opus-5-5",
-                                                      "commit": head, "same": True, "author": True})
-        code, out = note("review", ("--by", "Terra", "--model", "anthropic/claude-fable-5-2"), "--verdict", "holds")
-        expect("a review by the author's family is written", (code, out.get("standing")), (0, "reproduced"))
-        code, out = note("review", ("--by", "sol", "--model", "openai/gpt-5"), "--verdict", "holds")
-        expect("a review by the author under another family is written", (code, out.get("standing")),
-               (0, "reproduced"))
-        out = stands("reviews by the author's family and by the author", "reproduced")
-        expect("no review counts", (out.get("facts") or {}).get("reviews"), [])
-        expect("the reviews name the newest finding", [x.get("finding") for x in out.get("notes") or []
-                                                       if x["kind"] == "review" and x["current"]], [3, 3])
-        code, out = note("review", OTHER_HAND, "--verdict", "does-not-hold")
-        expect("a review by another family", (code, out.get("note"), out.get("standing")),
-               (0, "notes/7-review-terra.toml", "reviewed"))
-        code, out = note("challenge", OTHER_HAND)
-        out = stands("a review by another family", "reviewed")
-        expect("the counting review's verdict, and the challenges", ((out.get("facts") or {}).get("reviews"),
-                                                                     (out.get("facts") or {}).get("challenges")),
+               facts.get("rerun"), {"note": 4, "by": "Sol", "model": "anthropic/claude-opus-5-5", "commit": head,
+                                    "same": True, "author": True})
+        wrote("a review by the author's family", note(
+            "review", ("--by", "Terra", "--model", "anthropic/claude-fable-5-2"), "--verdict", "holds"),
+            "5-review-terra.toml", "reproduced")
+        wrote("a review by the author under another family", note(
+            "review", ("--by", "Sol", "--model", "openai/gpt-5"), "--verdict", "holds"), "6-review-sol.toml",
+            "reproduced")
+        facts = stands("reviews by the author's family and by the author", "reproduced")
+        expect("no review counts", facts.get("reviews"), [])
+        wrote("a review by another name and family", note("review", OTHER_HAND, "--verdict", "does-not-hold"),
+              "7-review-terra.toml", "reviewed")
+        note("challenge", OTHER_HAND)
+        facts = stands("a review by another family", "reviewed")
+        expect("the counting review's verdict, and the challenges", (facts.get("reviews"), facts.get("challenges")),
                ([{"note": 7, "by": "Terra", "model": "openai/gpt-5", "verdict": "does-not-hold"}], 1))
-        code, out = note("finding", AUTHOR, *finding)
-        expect("a second finding about the digest", (code, out.get("standing")), (0, "reproduced"))
+        wrote("a second finding about the digest", note("finding", AUTHOR, *finding), "9-finding-sol.toml",
+              "reproduced")
         stands("a second finding", "reproduced")
-        code, out = note("acceptance", ("--by", "Ann", "--model", "person"))
-        out = stands("an acceptance about the current digest", "accepted")
-        expect("what the acceptance skipped", (out.get("facts") or {}).get("acceptance"),
-               {"note": 10, "by": "Ann", "model": "person", "skipped": ["reviewed"]})
+        # by and the family are compared as written: sol is not Sol, and Anthropic is not anthropic
+        wrote("a review by sol, which is not Sol", note(
+            "review", ("--by", "sol", "--model", "openai/gpt-5"), "--verdict", "holds"), "10-review-sol.toml",
+            "reviewed")
+        wrote("a third finding", note("finding", AUTHOR, *finding), "11-finding-sol.toml", "reproduced")
+        wrote("a review whose family is Anthropic, which is not anthropic", note(
+            "review", ("--by", "Terra", "--model", "Anthropic/claude-fable-5-2"), "--verdict", "holds"),
+            "12-review-terra.toml", "reviewed")
 
-        stale = folder.read(at)
-        code, out = note("context", OTHER_HAND)
-        path = at / (out.get("note") or "notes/none")
-        before = path.read_bytes() if path.is_file() else None
-        try:  # a writer that read the folder before that note was written
-            notes.write(stale, "context", "Terra", "openai/gpt-5", digest, {"text": "Again."})
-        except folder.Refused as error:
-            expect("a note file that exists", error.code, notes.NOTE_EXISTS)
-        else:
-            FAILURES.append("a note file that exists was written over")
-        expect("the note file that exists is as it was", (out.get("note"), path.read_bytes() if path.is_file()
-                                                           else None), ("notes/11-context-terra.toml", before))
+        stale = folder.read(at)  # the newest rerun decides: a newer one that differed undoes an older same
+        notes.write(stale, "rerun", "Terra", "openai/gpt-5", digest, {"same": False, "commit": head, "differed": [
+            {"cell": "small/baseline/41", "figure": "no_stake.jobs", "scorecard": "51", "rerun": "52"}]})
+        facts = stands("a newer rerun that differed after one that was the same", "draft")
+        expect("the rerun that decides", (facts.get("rerun") or {}).get("note"), 13)
+        wrote("an acceptance from draft", note("acceptance", ("--by", "Ann", "--model", "person")),
+              "14-acceptance-ann.toml", "accepted")
+        facts = stands("an acceptance about the current digest", "accepted")
+        expect("what an acceptance from draft skipped", facts.get("acceptance"),
+               {"note": 14, "by": "Ann", "model": "person", "skipped": ["reproduced", "reviewed"]})
+        code, out = study("run", at, "--by", "sol", "--model", "openai/gpt-5")
+        expect("a newer rerun that is the same", (code, out.get("note"), out.get("standing")),
+               (0, "notes/15-rerun-sol.toml", "accepted"))
+        facts = stands("accepted once reviewed", "accepted")
+        expect("an acceptance once reviewed skipped nothing, and a rerun by sol is not the author's Sol",
+               ((facts.get("acceptance") or {}).get("skipped"), (facts.get("rerun") or {}).get("author")), ([], False))
+
+        check_writers(at, stale, digest)
 
         card = json.loads((at / "scorecard.json").read_text())
         card["cells"][0]["figures"]["no_stake.jobs"] = 52
@@ -576,22 +590,72 @@ def check_notes() -> None:
         (at / "scorecard.json").write_text(json.dumps(card))
         stands("a scorecard of another digest", "draft")
         code, out = study("run", at, *OTHER_HAND)
+        last = max(int(p.split("-")[0]) for p in files())
         expect("a rerun that differs writes its note", (code, out.get("same"), out.get("note"), out.get("standing")),
-               (1, False, "notes/12-rerun-terra.toml", "draft"))
-        out = stands("a rerun note that says same = false", "draft")
-        expect("the rerun that differed", ((out.get("facts") or {}).get("rerun") or {}).get("same"), False)
-        expect("what it says differed", folder.note(at / "notes" / "12-rerun-terra.toml").fields["differed"],
+               (1, False, f"notes/{last}-rerun-terra.toml", "draft"))
+        facts = stands("a rerun note that says same = false", "draft")
+        expect("the rerun that differed", (facts.get("rerun") or {}).get("same"), False)
+        expect("what it says differed", folder.note(at / "notes" / f"{last}-rerun-terra.toml").fields["differed"],
                [{"cell": "small/baseline/41", "figure": "no_stake.jobs", "scorecard": "52", "rerun": "51"}])
 
         replace("seeds = [41]", "seeds = [42]")(at)
-        out = stands("a changed seed", "not run")
-        expect("no note is about a current digest", {x["current"] for x in out.get("notes") or []}, {False})
+        code, out = study("check", at)
+        expect("a changed seed", (out.get("standing"), {x["current"] for x in out.get("notes") or []}),
+               ("not run", {False}))
         code, out = study("run", at)
         expect("the changed seed run", (code, out.get("standing")), (0, "draft"))
-        out = stands("the changed seed run, its earlier notes beside it", "draft")
-        expect("no earlier note counts", ({x["current"] for x in out.get("notes") or []},
-                                          (out.get("facts") or {}).get("rerun"), (out.get("facts") or {}).get("finding")),
-               ({False}, None, None))
+        code, out = study("check", at)
+        facts = out.get("facts") or {}
+        expect("no earlier note counts", (out.get("standing"), {x["current"] for x in out.get("notes") or []},
+                                          facts.get("rerun"), facts.get("finding"), facts.get("acceptance")),
+               ("draft", {False}, None, None, None))
+        note("finding", AUTHOR, *finding)
+        wrote("a review by another name and family before any rerun", note("review", OTHER_HAND, "--verdict", "holds"),
+              f"{last + 2}-review-terra.toml", "draft")
+
+
+def check_writers(at: Path, stale: folder.Study, digest: str) -> None:
+    """Writers take one number each: one whose reading of the study is older
+    than a note written since takes the next number; one waits while
+    another holds the notes folder; a file that exists is not rewritten."""
+    code, out = study("note", at, "--kind", "context", *OTHER_HAND, "--text-file", at / "study.toml")
+    first = at / (out.get("note") or "notes/none")
+    before = first.read_bytes() if first.is_file() else None
+    try:
+        later = notes.write(stale, "challenge", "Alex", "openai/gpt-5", digest, {"text": "Is one seed enough?"})
+        expect("a writer with an older reading takes the next number", later.n, int(first.name.split("-")[0]) + 1)
+        folder.read(at)
+    except folder.Refused as error:
+        FAILURES.append(f"a writer with an older reading: {error}")
+    expect("the note written meanwhile is as it was", first.read_bytes() if first.is_file() else None, before)
+
+    held = os.open(at / "notes", os.O_RDONLY)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    got: list = []
+    waiting = threading.Thread(target=lambda: got.append(
+        notes.write(folder.read(at), "context", "Terra", "openai/gpt-5", digest, {"text": "Waits."})))
+    count = len(list((at / "notes").iterdir()))
+    waiting.start()
+    waiting.join(0.3)
+    expect("a writer while the notes folder is held waits", (waiting.is_alive(), len(list((at / "notes").iterdir()))),
+           (True, count))
+    os.close(held)
+    waiting.join(30)
+    expect("and writes once it is let go", len(got), 1)
+
+    real = folder.notes  # a reading that missed a file: the file is created exclusively all the same
+    newest = max(folder.read(at).notes, key=lambda x: x.n)
+    folder.notes = lambda path: tuple(x for x in real(path) if x.n != newest.n)
+    try:
+        bytes_ = (at / "notes" / newest.file).read_bytes()
+        notes.write(folder.read(at), newest.kind, newest.by, newest.model, digest, {"text": "Again."})
+    except folder.Refused as error:
+        expect("a note file that exists", error.code, notes.NOTE_EXISTS)
+    else:
+        FAILURES.append("a note file that exists was written over")
+    finally:
+        folder.notes = real
+    expect("the note file that exists is as it was", (at / "notes" / newest.file).read_bytes(), bytes_)
 
 
 def check_shipped() -> None:
