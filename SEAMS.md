@@ -72,7 +72,7 @@ fails `./dev verify`.
 | one-mint-path | `[._ ]mint\(` | `contracts/src/` | `contracts/src/money/` | There is one path that mints LPT |
 | one-funds-door | `[tT]ransfer(From)?\(` | `contracts/src/` | `contracts/src/money/` | Tokens are held and moved in one place |
 | one-upgrade-path | `upgradeToAndCall\(` | `contracts/src/` | `contracts/src/authority/` | Code in force is replaced in one place |
-| one-calculator-door | `^[^#]*\breference\b` | `simulator/` | `simulator/figures.py` | The simulator reads the calculator through one file, which names the rule set on every call. The calculator's module name is kept for that file: outside it, the word anywhere on a line before a comment fails, so an import cannot reach it by any line layout |
+| one-calculator-door | `^[^#]*\breference\b` | `simulator/` | `simulator/figures.py` | The simulator reads the calculator through one file, which names the rule set on every call. The calculator's module name is kept for that file: outside it, the word anywhere on a line before a comment fails |
 <!-- END ONLY-HERE RULES -->
 
 These searches are deliberately crude. They catch a second door being opened
