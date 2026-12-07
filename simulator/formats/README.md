@@ -799,7 +799,8 @@ does not take is `UNKNOWN_FIELD`. A file that gives none moves as before.
   its next look, since a part never expires. With `count = 7`, n = 7 and
   o = 0, member 1 looks in rounds 1, 8, 15, member 2 in 2, 9, 16, and so
   on: one member a round. The offset moves the whole entry on by o rounds,
-  its members still in consecutive rounds, so entries that look seldom can
+  its members still in consecutive rounds mod n (an entry whose offset is
+  near a cycle's end goes on at its start), so entries that look seldom can
   look in different rounds: with n = 420, `count = 7` and o = 210, members
   1 to 7 look in rounds 211 to 217, once each in a year of 420 rounds, and
   an entry beside it with o = 0 in rounds 1 to 7 (`staggered-looks.toml`).

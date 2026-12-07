@@ -171,6 +171,25 @@ def check_wrong(_: scenario.Scenario) -> None:
             expect(f"wrong/{path.name} refused", error.code, code(path))
         else:
             FAILURES.append(f"wrong/{path.name} was read, expected {code(path)}")
+    # A key the entry's strategy does not take is UNKNOWN_FIELD whatever its value; one it takes, of a wrong value,
+    # SCENARIO_UNREADABLE.
+    text = (FORMATS / "wrong" / "UNKNOWN_FIELD-look-offset-rounds.toml").read_text()
+    got = {}
+    for strategy, key in (("hold", "look_offset_rounds"), ("hold", "fee_rounds"), ("hold", "placing"),
+                          ("wander", "placing"), ("follow_fees", "placing"), ("follow_fees", "look_offset_rounds")):
+        for value in ("-1", "false", "1.0", '"1"'):
+            taking = {"wander": "chance_millionths = 0\n", "follow_fees": "fee_rounds = 2\n"}.get(strategy, "")
+            changed = text.replace('strategy = "hold"\nlook_offset_rounds = 3\n',
+                                   f'strategy = "{strategy}"\n{taking}{key} = {value}\n')
+            try:
+                scenario.parse(changed)
+            except scenario.ScenarioError as error:
+                got.setdefault((strategy, key), set()).add(error.code)
+    expect("a malformed value of a key the strategy does not take, and of one it takes", got, {
+        **{("hold", k): {scenario.UNKNOWN_FIELD} for k in ("look_offset_rounds", "fee_rounds", "placing")},
+        ("wander", "placing"): {scenario.UNKNOWN_FIELD},
+        ("follow_fees", "placing"): {scenario.SCENARIO_UNREADABLE, scenario.UNKNOWN_NAME},
+        ("follow_fees", "look_offset_rounds"): {scenario.SCENARIO_UNREADABLE}})
 
 
 def code(path: Path) -> str:
@@ -5662,11 +5681,15 @@ def check_cast_conditions(_: scenario.Scenario) -> None:
                     {7}))
             expect(f"{name}: the same arguments, the same bytes", wrote(*args)[1], text)
         expect("cast-network: a wallet stays one holder", {d.member for d in s.delegators if d.owner}, {1})
-        s = scenario.parse(wrote(*net, "--holders", "3")[1])
-        expect("cast-network, 3 holders and a look in 7 rounds: the wallets look as before, the pools staggered",
-               ({d.option("look_offset_rounds") for d in s.delegators if d.owner and d.strategy != "hold"},
+        text = wrote(*net, "--holders", "3")[1]
+        s = scenario.parse(text)
+        entries = text.split("[[delegators]]")[1:]
+        expect("cast-network, 3 holders and a look in 7 rounds: no wallet's entry writes an offset, so it looks as"
+               " before; the pools staggered",
+               (sum(1 for e in entries if "\nowner = " in e), [e for e in entries if "\nowner = " in e
+                                                               and "look_offset_rounds" in e],
                 [d.option("look_offset_rounds") for d in s.delegators if not d.owner and d.strategy != "hold"
-                 and d.member == 1]), ({0}, [0, 2, 4]))
+                 and d.member == 1]), (8, [], [0, 2, 4]))
 
 
 def main() -> int:

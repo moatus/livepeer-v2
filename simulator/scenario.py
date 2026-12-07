@@ -505,9 +505,12 @@ def parse(text: str) -> Scenario:
         raise ScenarioError(SCENARIO_UNREADABLE, "the file", "apps fund their deposit toward a node there from the start:"
                             " at least one orchestrator enters in round 1")
     delegators = []
-    every_option = {k: o.kind for x in strategies.STRATEGIES.values() for k, o in x.options.items()}
+    every_option = {k for x in strategies.STRATEGIES.values() for k in x.options}
     for raw in table_list(top, "delegators"):
-        entry(raw, {**DELEGATOR, **every_option}, raw.get("name"), required=("name", "lpt", "strategy", "start_on"))
+        # A strategy's options are read by delegator_options(), after which keys the strategy takes: a key of
+        # another strategy is UNKNOWN_FIELD whatever its value.
+        entry({k: v for k, v in raw.items() if k not in every_option}, DELEGATOR, raw.get("name"),
+              required=("name", "lpt", "strategy", "start_on"))
         known(raw["strategy"], strategies.STRATEGIES, raw["name"], "strategy")
         known(raw["start_on"], [*nodes, *counted], raw["name"], "node")
         for on_node in counted.get(raw["start_on"], [raw["start_on"]]):
@@ -910,7 +913,8 @@ def delegator_options(raw: dict, takes: dict) -> tuple[tuple[str, int | str], ..
     """A delegator entry's options: each its strategy takes (`takes`,
     strategies.STRATEGIES'), the entry's value in its range or among its
     names, else its default; one with no default is required. A key another
-    delegator strategy takes is not given with this one."""
+    delegator strategy takes is not given with this one, whatever its value:
+    that is refused before any value is read."""
     import strategies
     name, strategy = raw["name"], raw["strategy"]
     for key in raw:
@@ -928,6 +932,8 @@ def delegator_options(raw: dict, takes: dict) -> tuple[tuple[str, int | str], ..
             whole(value, name, key, positive=option.least >= 1)
             if option.most is not None and value > option.most:
                 raise ScenarioError(SCENARIO_UNREADABLE, name, f"{key} is at most {option.most}")
+        elif not isinstance(value, str):
+            raise ScenarioError(SCENARIO_UNREADABLE, name, f"{key} is not a str")
         else:
             known(value, option.among, name, key)
         chosen.append((key, value))
