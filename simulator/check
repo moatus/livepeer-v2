@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import csv
 import copy
 import html
 import io
@@ -5226,7 +5227,17 @@ def check_measures(_: scenario.Scenario) -> None:
     and 4020 of 5900 in round 4, so possible = (933815119285289556575 +
     933044876030035248178 + 932275268098262014737) * 4900 / 5900 +
     931506294965932907076 * 4020 / 5900, and its share is earned over it,
-    about 0.530862."""
+    about 0.530862.
+    atlas' fee reward share: its eligible_wei 158273749031405009588,
+    158143199327124618335, 158012757304790171989, 296818955006093875474;
+    its fees of all fees 500000 of 1700000, then 1500000 of 2100000 twice,
+    then 1750000 of 2950000, so possible = 933815119285289556575 * 5 / 17 +
+    (933044876030035248178 + 932275268098262014737) * 15 / 21 +
+    931506294965932907076 * 175 / 295, and its share is earned over it,
+    about 0.357124. Over rounds 2 to 3 alone, capital used is 455205
+    millionths and atlas' fee reward share (158143199327124618335 +
+    158012757304790171989) over (933044876030035248178 +
+    932275268098262014737) * 15 / 21."""
     import measures
 
     got = measures.measured(FORMATS / "live-start", node="borealis")
@@ -5250,9 +5261,22 @@ def check_measures(_: scenario.Scenario) -> None:
         FAILURES.append("reward_share with no node named was taken")
     except measures.MeasureError:
         pass
+    atlas = [158273749031405009588, 158143199327124618335, 158012757304790171989, 296818955006093875474]
+    emission = [933815119285289556575, 933044876030035248178, 932275268098262014737, 931506294965932907076]
+    share = [Fraction(5, 17), Fraction(15, 21), Fraction(15, 21), Fraction(175, 295)]
+    got = measures.measured(FORMATS / "live-start", ["fee_reward_share"], "atlas")["fee_reward_share"]
+    expect("atlas' fee reward share by round, and over the run", (got["by_round"], got["fee_reward_share"]),
+           ([e / (x * f) for e, x, f in zip(atlas, emission, share)],
+            sum(atlas) / sum(x * f for x, f in zip(emission, share))))
+    expect("atlas' fee reward share, as the table shows it", measures.shown(got["fee_reward_share"]), "0.357124")
+    light = measures.read_rounds(FORMATS / "live-start")
+    window = measures.measured(light, ["capital_used", "fee_reward_share"], "atlas", (2, 3))
+    expect("over rounds 2 to 3, from the round lines alone: capital used, and atlas' fee reward share",
+           (window["capital_used"]["capital_used"], window["fee_reward_share"]["fee_reward_share"], light.acts),
+           (Fraction(455205, 10**6), Fraction(atlas[1] + atlas[2], 1) / ((emission[1] + emission[2]) * share[1]), []))
 
 
-SWEEP_COLUMNS = ("rounds,seeds,outcomes,candidate,candidate_says,capital_used_mean,capital_used_min,capital_used_max,"
+SWEEP_COLUMNS = ("rounds,seeds,outcomes,candidate,candidate_says,from_round,to_round,capital_used_mean,capital_used_min,capital_used_max,"
                  "largest_stake_share_max_mean,largest_stake_share_max_min,largest_stake_share_max_max,"
                  "largest_stake_share_end_mean,largest_stake_share_end_min,largest_stake_share_end_max,runs")
 
@@ -5267,6 +5291,7 @@ def check_sweep(_: scenario.Scenario) -> None:
     value the reader refuses is that point's refusal, and makes no run; a
     run that ends INCOMPLETE is not finished, and is made again by the next
     sweep; a worker's error reaches the caller as it was."""
+    import measures
     import sweep
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -5307,6 +5332,29 @@ def check_sweep(_: scenario.Scenario) -> None:
         varied = subprocess.run([*command[:4], "--vary", "seed", "100", "200"], capture_output=True, text=True,
                                 timeout=FAST_DEADLINE)
         expect("--vary seed", (varied.returncode, "the seed is not varied" in varied.stdout), (64, True))
+        # A window: every measure over rounds 2 to 2 alone, named in the table, from the round lines alone (each run's
+        # acts.jsonl taken away), the runs not made again; rounds outside the file's refused.
+        for run in (out / "runs").iterdir():
+            (run / "acts.jsonl").unlink(missing_ok=True)
+        windowed = subprocess.run([*command, "--from-round", "2", "--to-round", "2"], capture_output=True, text=True,
+                                  timeout=FAST_DEADLINE)
+        rows = list(csv.DictReader(io.StringIO((out / "table.csv").read_text())))
+        by_hand = [measures.measured(measures.read_rounds(out / "runs" / r), ["capital_used"], None, (2, 2))
+                   ["capital_used"]["capital_used"] for row in rows for r in row["runs"].split()]
+        expect("the sweep over rounds 2 to 2, its acts taken away: its exit, the rows' window, nothing made again,"
+               " and capital used the round's", (windowed.returncode, [(row["from_round"], row["to_round"]) for row in rows],
+                                                  "0 run(s) to make" in windowed.stdout,
+                                                  [row["capital_used_min"] for row in rows]),
+               (0, [("2", "2")] * 2, True, [measures.shown(min(by_hand[:2])), measures.shown(min(by_hand[2:]))]))
+        # Two nodes, whose capital used over rounds 2 to 3 is not the whole run's (check_measures works both).
+        row = sweep.rows([("live-start",)], [[sweep.Made(1, folder=FORMATS / "live-start")]], ["capital_used"], None,
+                         (2, 3))[0]
+        expect("a row measured over rounds 2 to 3 of live-start: its window, and capital used those rounds'",
+               (row["window"], row["figures"]["capital_used"]), ((2, 3), (Fraction(455205, 10**6),) * 3))
+        expect("the page names the window", "over rounds 2 to 2" in (out / "table.html").read_text(), True)
+        beyond = subprocess.run([*command, "--to-round", "9"], capture_output=True, text=True, timeout=FAST_DEADLINE)
+        expect("a window beyond the file's rounds", (beyond.returncode, "the rounds measured are of" in beyond.stdout),
+               (64, True))
         two = (HERE / "two-apps.toml").read_text()
         made = sweep.run_all([(two, [(["seed"], "100")], 7)], Path(tmp) / "seeded", said=lambda _: None)
         expect("a seed set beside the run's seed", [m.folder for m in made], [None])
@@ -5481,10 +5529,10 @@ def check_casts(_: scenario.Scenario) -> None:
         lines = (out / "table.csv").read_text().splitlines() if (out / "table.csv").exists() else []
         expect("simulator/sweep over two files: its exit, columns and rows",
                (swept.returncode, lines[0].split(",")[:4] if lines else None,
-                [line.split(",")[:7] for line in lines[1:]]),
+                [line.split(",")[:9] for line in lines[1:]]),
                (0, ["scenario", "rounds", "seeds", "outcomes"],
-                [[str(files[0]), "1", "1", "RECONCILED 1", "", "", "0.500000"],
-                 [str(files[1]), "1", "5", "RECONCILED 1", "", "", measures.shown(got[1])]]))
+                [[str(files[0]), "1", "1", "RECONCILED 1", "", "", "1", "1", "0.500000"],
+                 [str(files[1]), "1", "5", "RECONCILED 1", "", "", "1", "1", measures.shown(got[1])]]))
         missing = subprocess.run([str(HERE / "sweep"), *map(str, files), "--out", str(out), "--vary",
                                   "delegators.wallet-01-node-004-active.lpt", "1"], capture_output=True, text=True,
                                  timeout=FAST_DEADLINE)
@@ -5536,9 +5584,10 @@ def check_cast_conditions(_: scenario.Scenario) -> None:
     0.3, each within 0.01, the round's total within a job at each node's
     price of round 1's; a shock of 0.4 of node-09's fees from round 10 is the nearest
     whole jobs to 0.6 of them, the others' unchanged; a drift of 0.1 a
-    month is, at rounds 31 and 61, each month's start moved toward the
-    month's drawn weights by 0.1 of fee share, each share within 0.01,
-    and half way at round 16; a newcomer enters the round after its
+    month changes 0.1 of fee share hands in whole jobs, within 0.005, its
+    month ends millionths summing to 1 and moved by 0.1, round 16 half way,
+    a month drawn again when its direction is not far enough and refused
+    once the redraws run out; a newcomer enters the round after its
     ramp's first with no holder on it. A share that whole jobs cannot reach
     within 0.01 is refused, and so are jobs above a node's capacity and a
     holders' count below the rounds between looks. A shock of all of the
@@ -5583,26 +5632,69 @@ def check_cast_conditions(_: scenario.Scenario) -> None:
                ([{"work-node-09": 32}] * 9 + [{"work-node-09": 19}] * 3,
                 {a.name: True for a in plain.apps if a.name != "app-node-09"}))
 
+        # Drift, from the written file alone: the fee share that changes hands between the whole-job fees of rounds
+        # 1, 31 and 61 is within 0.005 of the 0.1 asked; month ends are millionths summing to 1, each paid node above 0,
+        # a month's end its start moved by the share asked to within rounding; round 16 half way through month 1.
         drift = (*used, "--rounds", "61", "--drift", "0.1", "--seed", "3")
         done, text = wrote(*drift)
         shares = cast_shares(scenario.parse(text)) if text else []
-        months, moved = [shares[0]] if shares else [], []
-        for month in (1, 2):
-            if not shares:
-                break
-            s0 = months[-1]
-            weight = {n: int.from_bytes(hashlib.sha256(f"3/{n}/{month}/drift".encode()).digest()[:8], "big")
-                      % 10**6 + 1 for n in s0}
-            w = {n: Fraction(x, sum(weight.values())) for n, x in weight.items()}
-            apart = sum(abs(w[n] - s0[n]) for n in s0) / 2
-            months.append({n: s0[n] + (w[n] - s0[n]) * Fraction(1, 10) / apart for n in s0})
-            moved.append(all(abs(shares[30 * month][n] - months[-1][n]) <= Fraction(1, 100) for n in s0))
-        expect("a drift: its exit, and rounds 31 and 61 at each month's drawn shares within 0.01",
-               (done.returncode, moved), (0, [True, True]))
-        expect("a drift: round 16 half way through month 1, each share within 0.01", all(
-            abs(shares[15][n] - (months[0][n] + months[1][n]) / 2) <= Fraction(1, 100) for n in months[0])
-               if shares else None, True)
+
+        def changed(a: dict, b: dict) -> Fraction:
+            return sum(abs(a[n] - b[n]) for n in a) / 2
+        expect("a drift: its exit, and the share changing hands in whole jobs in months 1 and 2, within 0.005 of 0.1",
+               (done.returncode, [abs(changed(shares[r - 30], shares[r]) - Fraction(1, 10)) <= Fraction(5, 1000)
+                                  for r in (30, 60)] if shares else None), (0, [True, True]))
+        expect("a drift: it prints the months and the passive path, and says them and its redraws in the file",
+               ("fee share changing hands in each of the 2 full months" in done.stdout,
+                "were no holder to move, capital used would start at" in done.stdout,
+                "# Drift as written, in whole jobs:" in text and "redraw(s)." in text), (True, True, True))
+        names = [o.name for o in scenario.parse(text).orchestrators]
+        start = [shares[0][n] for n in names]
+        stakes = [stake_lpt(scenario.parse(text), n) for n in names]
+        passive = [cast.capital_used([x[n] for n in names], stakes) for x in shares]
+        least = min(range(len(passive)), key=lambda r: (passive[r], r))
+        expect("a drift's passive path as the file gives it: start, average, least and end",
+               f"capital used would start at {float(passive[0]):.4f}, average {float(sum(passive) / len(passive)):.4f},"
+               f" be least in round {least + 1} at {float(passive[least]):.4f} and end at {float(passive[-1]):.4f}"
+               in done.stdout, True)
+        path = cast.drifting(names, start, Fraction(1, 10), cast.Holders(rounds=61, seed=3))
+        expect("a drift's month ends: millionths summing to 1, every paid node above 0, each month's share changing"
+               " hands 0.1 to within a millionth a node",
+               [(sum(e) == 1, all(x.denominator <= 10**6 and 10**6 % x.denominator == 0 and x > 0 for x in e),
+                 abs(changed(dict(enumerate(a)), dict(enumerate(b))) - Fraction(1, 10)) <= Fraction(len(e), 2 * 10**6))
+                for a, b, e in zip(path.ends, path.ends[1:], path.ends[1:])], [(True, True, True)] * 2)
+        expect("a drift: rounds 31 and 61 at the month ends, round 16 half way, each share within 0.01",
+               [all(abs(shares[r][n] - x) <= Fraction(1, 100) for n, x in zip(names, e))
+                for r, e in ((30, path.ends[1]), (60, path.ends[2]),
+                             (15, [(a + b) / 2 for a, b in zip(path.ends[0], path.ends[1])]))], [True] * 3)
         expect("a drift: the same arguments, the same bytes", wrote(*drift)[1], text)
+        try:
+            cast.plan(["a", "b"], [(20, 10 * cast.FACE)] * 2, cast.Holders(rounds=40),
+                      cast.Conditions(drift=Fraction(7, 1000)))
+            refused = None
+        except cast.Usage as error:
+            refused = str(error)
+        expect("a drift whole jobs cannot write within 0.005 is refused, naming the month", refused,
+               "--drift 0.007: month 1's fee share changing hands in whole jobs, 0.012195, is not within 0.005 of it")
+        # A month whose first direction is not far enough is drawn again; with no redraw allowed, refused.
+        hold = cast.MOST_REDRAWS
+        try:
+            cast.MOST_REDRAWS = 0
+            seeds = []
+            for seed in range(1, 21):
+                try:
+                    cast.drifting(names, start, Fraction(1, 10), cast.Holders(rounds=31, seed=seed))
+                except cast.Usage as error:
+                    seeds.append((seed, str(error)))
+        finally:
+            cast.MOST_REDRAWS = hold
+        again = cast.drifting(names, start, Fraction(1, 10), cast.Holders(rounds=31, seed=seeds[0][0])) if seeds else None
+        expect("a month never drawn far enough is refused once the redraws run out; with redraws it is drawn again,"
+               " and counted", (bool(seeds), "month 1's direction, drawn 1 times, never moved that much"
+                                in (seeds[0][1] if seeds else ""), again and again.redraws > 0), (True, True, True))
+        refused = wrote(*used, "--rounds", "40", "--drift", "0.95")[0]
+        expect("a drift more than the shares can change hands is refused", (refused.returncode, "--drift 0.95 is more"
+               " than these shares can change hands in a month" in refused.stdout), (64, True))
 
         newcomer = (*used, "--rounds", "8", "--ramp", "newcomer", "--ramp-share", "0.2", "--ramp-rounds", "4",
                     "--ramp-from", "2")
@@ -5681,6 +5773,52 @@ def check_cast_conditions(_: scenario.Scenario) -> None:
                     {7}))
             expect(f"{name}: the same arguments, the same bytes", wrote(*args)[1], text)
         expect("cast-network: a wallet stays one holder", {d.member for d in s.delegators if d.owner}, {1})
+
+        def used_written(s: scenario.Scenario) -> Fraction:
+            """Round 1's capital used of a written cast, from its stakes and its apps' jobs at its prices."""
+            nodes = [o.name for o in s.orchestrators if o.enter_round == 1]
+            fees = cast_shares(s)[0]
+            return cast.capital_used([int(fees[n] * 10**12) for n in nodes], [stake_lpt(s, n) for n in nodes])
+
+        # The spread layout: equal stakes, the first k = floor(n / 2) nodes paid F = 1 + k/n - asked of the fees.
+        done, text = wrote(*used, "--nodes", "11", "--layout", "spread")
+        s = scenario.parse(text) if text else None
+        expect("the spread layout of 11 nodes at 0.7: its exit, equal stakes, the first 5 paid 1 + 5/11 - 0.7 of the"
+               " fees, capital used within 0.0001, and the layout said",
+               (done.returncode, s and {stake_lpt(s, o.name) for o in s.orchestrators},
+                s and abs(sum(cast_shares(s)[0][f"node-{i:02d}"] for i in range(1, 6)) - (1 + Fraction(5, 11)
+                                                                                          - Fraction(7, 10))) <= Fraction(1, 10**4),
+                s and abs(used_written(s) - Fraction(7, 10)) <= Fraction(1, 10**4), "# Spread layout:" in text),
+               (0, {50_000}, True, True, True))
+        low = wrote(*used, "--nodes", "11", "--layout", "spread", "--capital-used", "0.45")[0]
+        expect("the spread layout below k/n is refused, naming its range",
+               (low.returncode, "reaches 0.454545 (k/n, k = 5 nodes favored) to 1" in low.stdout), (64, True))
+        expect("a layout not known", wrote(*used, "--layout", "two")[0].returncode, 64)
+        expect("the default layout as before", wrote(*used, "--layout", "one")[1], wrote(*used)[1])
+
+        # cast-network --capital-used: delegated stake moved toward the fees, own bonds as the snapshot gives them.
+        known = json.loads((HERE / "made-up-network-snapshot.json").read_text())
+        own = [max(1, int(Fraction(o["operator_address_stake_in_own_pool_lpt"])))
+               for o in sorted(known["orchestrators"], key=lambda o: o["stake_rank_at_capture"])]
+        plain = scenario.parse(wrote(*net)[1])
+        done, text = wrote(*net, "--capital-used", "0.9")
+        s = scenario.parse(text) if text else None
+        expect("cast-network --capital-used 0.9: its exit, capital used within 0.0001 as read, every own bond the"
+               " snapshot's, all stake as without it, the wallets' share before and after said",
+               (done.returncode, s and abs(used_written(s) - Fraction(9, 10)) <= Fraction(1, 10**4),
+                s and [o.self_stake_lpt for o in s.orchestrators], s and sum(stake_lpt(s, o.name) for o in s.orchestrators),
+                "held 0.3650 of stake before the move" in done.stdout),
+               (0, True, own, sum(stake_lpt(plain, o.name) for o in plain.orchestrators), True))
+        far = wrote(*net, "--capital-used", "0.2")[0]
+        expect("cast-network --capital-used beyond what the move reaches is refused, naming the range",
+               (far.returncode, "reaches 0.500000 to 0.999900" in far.stdout), (64, True))
+        alone = json.loads(json.dumps(known))
+        for o in alone["orchestrators"]:
+            o["live_pool_stake_lpt"] = o["operator_address_stake_in_own_pool_lpt"] = "1000"
+        (Path(tmp) / "own-only.json").write_text(json.dumps(alone))
+        none = wrote("cast-network", str(Path(tmp) / "own-only.json"), "--wallets", "0", "--capital-used", "0.9")[0]
+        expect("cast-network --capital-used where no stake is delegated: nothing to move, refused at another value",
+               (none.returncode, "moving delegated stake toward the fees reaches" in none.stdout), (64, True))
         text = wrote(*net, "--holders", "3")[1]
         s = scenario.parse(text)
         entries = text.split("[[delegators]]")[1:]

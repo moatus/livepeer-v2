@@ -4,12 +4,13 @@
     simulator/cast-capital-used --capital-used <share> [--nodes <n>] [--active <share>]
         [--strategy follow_fees|follow_yield] [--window <rounds>] [--unbonding <rounds>]
         [--rounds <n>] [--seed <n>] [--look-every-rounds <n>] [--least-gain-millionths <n>]
-        [--placing largest_gap|spread] [--holders <n>]
+        [--placing largest_gap|spread] [--holders <n>] [--layout one|spread]
         [--ramp <node>|newcomer --ramp-share <share> --ramp-rounds <n> [--ramp-from <round>]]
         [--shock <node> --shock-share <share> --shock-round <round>] [--drift <share>] --out <file>
 
 Capital used is the sum over nodes of min(fee share, stake share)
-(measures.py). The layout, all of it from the arguments:
+(measures.py). The layout, all of it from the arguments, is `one` by
+default, in which one node is paid more than its stake share:
 
 - Stake. Node i (node-01 to node-<n>, 10 by default) holds 10,000 LPT
   times a weight from 1 to 9, the first 8 bytes, big-endian, of SHA-256 of
@@ -34,10 +35,34 @@ Capital used is the sum over nodes of min(fee share, stake share)
   share as written; a run's round 1 gives it again from its floored
   millionths.
 
+--layout spread: every node holds 50,000 LPT (its own bond a hundredth),
+whatever the seed. The first k = floor(n / 2) nodes are paid more than
+their stake share, F of 10,000 cents a round between them, and the other
+n - k less, 1 - F between them, so capital used is k/n + 1 - F: F = 1 +
+k/n - asked, which reaches k/n (F = 1) to 1 (F = k/n, fees as stakes);
+another share is refused (64). Each favored node is paid the most
+whole-job cents up to its even part of F; the others together the cents
+that give the asked share against that, split evenly, each node's cents
+the nearest whole-job cents, what that misses carried to the next; the
+accuracy is the same. The file's comment names the layout.
+
+A cast with --drift prices each paid node anew (cast.py, drift_prices), so
+its starting capital used is taken again from those prices and held to
+the same accuracy.
+
 The arguments a delegator study varies and the conditions on demand are
-cast.py's (Holders, Conditions), with their defaults. The starting capital
-used is round 1's, which no condition changes. The same arguments write the
-same bytes.
+cast.py's (Holders, Conditions), with their defaults. The starting
+capital used is round 1's, which no condition changes. The same arguments
+write the same bytes. It also prints capital used round by round were no
+holder to move (start, mean, least, end), and for a drift the share that
+changed hands in each full month.
+
+Seeds. --seed (1 by default) changes the market the cast writes: the
+stakes of the one-node layout and the path drift draws. It is also the
+file's seed, which seeds the draws a run takes inside it. simulator/
+sweep's --seeds changes only those draws, never the market as written,
+so a study over other markets writes one cast per seed and sweeps them
+as several files.
 
 Exit 0 written, 1 the scenario reader refused what it would write, 2 could
 not write, 64 usage.
@@ -59,6 +84,7 @@ FEES = 100_000_000  # micro-USDC a round
 UNIT = 10_000  # LPT a weight of 1
 ACCURACY = Fraction(1, 10_000)  # of the asked share, as written
 TRIES = 200  # pays of the least-stake node tried
+MOST_UP = 200  # cents above a node's part searched for whole-job cents
 
 
 def usage(why: str | None = None) -> int:
@@ -126,48 +152,96 @@ def jobs(cents: int) -> tuple[int, int, int]:
     return 0, 0, 0
 
 
-def text(n: int, asked: Fraction, h: cast.Holders, conditions: cast.Conditions = cast.Conditions()
-         ) -> tuple[str, Fraction]:
-    """The scenario, and its starting capital used as written."""
+SPREAD_LPT = 50_000  # each node's stake in the spread layout
+LAYOUTS = ("one", "spread")
+
+
+def spread(n: int, asked: Fraction) -> tuple[list[int], list[int], Fraction]:
+    """The spread layout: equal stakes, the first k = floor(n / 2) nodes
+    paid F = 1 + k/n - asked of the 10,000 cents between them, each the
+    most whole-job cents up to its even part; the other n - k together the
+    cents that make capital used `asked` against what the first were paid,
+    split evenly, the cents left over one each to the first of them, each
+    node's cents the nearest whole-job cents (of two as near, the fewer),
+    what that misses carried to the next. Its stakes, cents and capital
+    used as written."""
+    k = n // 2
+    if not Fraction(k, n) <= asked <= 1:
+        raise cast.Usage(f"--capital-used {cast.decimal(asked)}: the spread layout of {n} nodes reaches"
+                         f" {float(Fraction(k, n)):.6f} (k/n, k = {k} nodes favored) to 1")
+    each = (1 + Fraction(k, n) - asked) * (FEES // cast.FACE) / k
+    favored = [jobs(int(each))[0]] * k
+    rest = round((asked - Fraction(k, n)) * sum(favored) / (1 - asked + Fraction(k, n)))
+    others, carry = [], 0
+    for i in range(n - k):
+        want = rest // (n - k) + (1 if i < rest % (n - k) else 0) + carry
+        up = next(c for c in range(want, want + MOST_UP) if jobs(c)[0] == c)
+        others.append(min((jobs(want)[0], up), key=lambda c: (abs(c - want), c)))
+        carry = want - others[-1]
+    cents = favored + others
+    stakes = [SPREAD_LPT] * n
+    return stakes, cents, cast.capital_used([c * cast.FACE for c in cents], stakes)
+
+
+def text(n: int, asked: Fraction, h: cast.Holders, conditions: cast.Conditions = cast.Conditions(),
+         shape: str = "one") -> tuple[str, Fraction, list[str]]:
+    """The scenario, its starting capital used as written and the lines the
+    command prints of it."""
     width = max(2, len(str(n)))
     names = [f"node-{i:0{width}d}" for i in range(1, n + 1)]
-    stakes = [UNIT * weight(h.seed, name) for name in names]
-    total = sum(stakes)
-    busy = stakes.index(min(stakes))
-    least = Fraction(stakes[busy], total)
-    most = layout(stakes, Fraction(1), busy)[1]
-    reach = f"this layout of {n} nodes reaches {float(least):.6f} to {float(most):.6f}"
-    if asked < least:
-        raise cast.Usage(f"--capital-used {cast.decimal(asked)} is below what {reach}"
-                         f" ({float(least):.6f} the smallest node's stake share)")
-    cents, written = layout(stakes, asked, busy)
+    if shape == "spread":
+        stakes, cents, written = spread(n, asked)
+        reach = f"the spread layout of {n} nodes reaches {float(Fraction(n // 2, n)):.6f} to 1"
+        said = [f"Spread layout: every node holds {SPREAD_LPT:,} LPT; the first {n // 2} are paid more than their stake",
+                "share and the others less."]
+    else:
+        stakes = [UNIT * weight(h.seed, name) for name in names]
+        total = sum(stakes)
+        busy = stakes.index(min(stakes))
+        least = Fraction(stakes[busy], total)
+        most = layout(stakes, Fraction(1), busy)[1]
+        reach = f"this layout of {n} nodes reaches {float(least):.6f} to {float(most):.6f}"
+        if asked < least:
+            raise cast.Usage(f"--capital-used {cast.decimal(asked)} is below what {reach}"
+                             f" ({float(least):.6f} the smallest node's stake share)")
+        cents, written = layout(stakes, asked, busy)
+        said = [f"{names[busy]}, of least stake, is paid more than its stake share;",
+                "every other node is paid less than its stake share."]
     if abs(written - asked) > ACCURACY:
         raise cast.Usage(f"--capital-used {cast.decimal(asked)} cannot be written within {cast.decimal(ACCURACY)}:"
                          f" {reach}")
     paid = [(jobs(c)[1], jobs(c)[2] * cast.FACE) if c else None for c in cents]
     p = cast.plan(names, paid, h, conditions)
+    if conditions.drift:  # prices chosen anew: round 1 as they write it
+        written = cast.capital_used([js[0] * (price or 0) for js, price in zip(p.jobs[:n], p.prices[:n])], stakes)
+        if abs(written - asked) > ACCURACY:
+            raise cast.Usage(f"--capital-used {cast.decimal(asked)}: at the prices drift chooses, round 1 gives"
+                             f" {float(written):.6f}, not within {cast.decimal(ACCURACY)}")
     lines = cast.head(f"capital-used-{cast.decimal(asked)}-active-{cast.decimal(h.active)}", [
         f"Written by simulator/cast-capital-used: {n} nodes at a starting capital used of {cast.decimal(asked)}",
-        f"(as written, {float(written):.6f}); {h.said()}.",
-        f"{names[busy]}, of least stake, is paid more than its stake share;",
-        "every other node is paid less than its stake share.", *p.said], h)
+        f"(as written, {float(written):.6f}); {h.said()}.", *said, *p.said], h)
     tails, placed = cast.pooled([(f"holders-{name}", stake - stake // 100, name)
                                  for name, stake in zip(names, stakes)], h)
     held = [stake - each for stake, each in zip(stakes, placed)]
     lines += cast.market(p, held + [min(stakes)])
     lines += tails
-    return "\n".join(lines) + "\n", written
+    return "\n".join(lines) + "\n", written, [*(f"  {x}" for x in p.printed),
+                                               cast.passive(p, stakes + [min(stakes)])]
 
 
 def main(argv: list[str]) -> int:
     try:
-        h, conditions, out, own, rest = cast.arguments(argv, {"--nodes": None, "--capital-used": None})
+        h, conditions, out, own, rest = cast.arguments(argv, {"--nodes": None, "--capital-used": None,
+                                                              "--layout": None})
         if rest:
             raise cast.Usage(f"{rest[0]} is not understood here")
         if "--capital-used" not in own:
             raise cast.Usage("--capital-used names the starting share of capital used, such as 0.7")
         n = cast.whole("--nodes", own.get("--nodes", "10"), 2)
-        written, as_written = text(n, cast.share("--capital-used", own["--capital-used"]), h, conditions)
+        if own.get("--layout", "one") not in LAYOUTS:
+            raise cast.Usage(f"--layout is one of {', '.join(LAYOUTS)}")
+        written, as_written, printed = text(n, cast.share("--capital-used", own["--capital-used"]), h, conditions,
+                                            own.get("--layout", "one"))
     except cast.Usage as error:
         return usage(str(error))
     try:
@@ -182,6 +256,8 @@ def main(argv: list[str]) -> int:
         return 2
     print(f"{out}: {n} nodes, starting capital used {float(as_written):.6f} as written"
           f" (asked {own['--capital-used']})")
+    for line in printed:
+        print(line)
     return 0
 
 

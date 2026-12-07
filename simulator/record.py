@@ -892,7 +892,9 @@ class Record:
     def __init__(self, folder: Path, s: scenario.Scenario, text: str, run: dict):
         self.folder, self.s, self.run = reserve(Path(folder)), s, run
         (self.folder / "scenario.toml").write_text(text)
-        (self.folder / "acts.jsonl").write_text("")
+        # One handle for the run, a line written as each act happens: opening the
+        # file again for each act took two thirds of the time a long run spent writing acts.
+        self.acts_file = open(self.folder / "acts.jsonl", "w", buffering=1)
         (self.folder / "rounds.jsonl").write_text("")
         self.acts: list[dict] = []
         self.rounds: list[dict] = []
@@ -913,8 +915,7 @@ class Record:
         self.by_round.setdefault(line["round"], []).append(line)
         if line["act"] == "job" and line["booked_micro_usdc"]:
             self.last_paid.setdefault(line["who"], {})[line["capability"]] = line["to"]
-        with open(self.folder / "acts.jsonl", "a") as f:
-            f.write(json.dumps(line, separators=(",", ":")) + "\n")
+        self.acts_file.write(json.dumps(line, separators=(",", ":")) + "\n")
 
     def jobs(self, round_: int) -> int:
         return len(jobs_of(self.by_round.get(round_, [])))

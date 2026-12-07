@@ -58,12 +58,26 @@ price too low for the share asked, is refused (64).
 - drift: in each month of 30 rounds (an assumption of the cast's: the
   rulebook leaves a round's length open), the share asked of fee share
   changes hands among the nodes paid in round 1, the round's total held.
-  Month m's draws, the first 8 bytes, big-endian, of SHA-256 of
-  `<seed>/<node>/<m>/drift`, mod 10^6, plus 1, weigh the nodes; the
-  month's shares are the last month's moved toward those weights so that
-  half the sum of the moves is the share asked. Rounds 2 to 31 are month
-  1, and each of its rounds reaches a thirtieth more of its moves, so
-  round 31 holds month 1's shares; month 2 is rounds 32 to 61, and so on.
+  From the last month's end s, month m draws a direction: each node's
+  share times exp(sigma z), z the standard normal of SHA-256 of
+  `<seed>/<node>/<m>/drift` (normal), renormalized; sigma is solved once,
+  so that the share changing hands from the start shares to such a
+  direction is the share asked on average over SAMPLES draws. The month's
+  end is s moved toward the direction by exactly the share asked,
+  rounded to millionths that sum to 1. A direction nearer s than the
+  share asked, or an end that would leave a paid node at 0, is drawn
+  again (`/retry/<j>`), at most MOST_REDRAWS times, then refused (64);
+  the redraws are counted in the file's comment. Rounds 2 to 31 are
+  month 1, each a thirtieth more of the way, so round 31 holds month 1's
+  end; month 2 is rounds 32 to 61, and so on. A drift cast prices each
+  paid node anew (drift_prices) so whole jobs follow the shares closely:
+  the share that changed hands in each full month, between the whole-job
+  fees of rounds 1 and 31, 31 and 61 and so on, is printed and written in
+  the comment, and must be within TURNOVER_TOLERANCE of the share asked
+  when drift is the only condition, or the cast is refused (64). Shares
+  drift from where fees are, independent of stake, so a path may heal or
+  worsen capital used: each command prints capital used round by round
+  were no holder to move.
 
 A ramp is applied to the shares drift leaves, and a shock to the fees both
 leave. The same arguments give the same text, byte for byte.
@@ -72,6 +86,8 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import math
+import statistics
 from fractions import Fraction
 
 FACE = 10_000  # micro-USDC: one cent, every node's ticket face
@@ -85,6 +101,11 @@ RULEBOOK_UNBONDING = 21
 MONTH = 30  # rounds a month, the cast's own assumption
 SHARE_TOLERANCE = Fraction(1, 100)  # of all fees: a share asked is written within it, every round
 NEWCOMER = "newcomer"
+MILLION = 10**6
+MOST_REDRAWS = 20  # seeded redraws of a month's drift direction before the cast is refused
+SAMPLES = 200  # drawn directions sigma is solved over
+DRIFT_FACES = 10  # the most faces a drift cast prices a job at, where its round-1 fees allow
+TURNOVER_TOLERANCE = Fraction(5, 1000)  # of all fees: each full month's realized turnover within it of the asked
 
 
 class Usage(Exception):
@@ -360,6 +381,7 @@ class Plan:
     jobs: list[list[int]]  # each node's jobs in each round, 1 on
     enters: int  # the round the newcomer enters, 1 when there is none
     said: list[str]  # what was asked, for the file's comment
+    printed: list[str] = dataclasses.field(default_factory=list)  # what the command prints of it
 
     def steps(self, i: int) -> list[tuple[int, int]]:
         """Node i's app's demand steps: each round its jobs change."""
@@ -367,37 +389,132 @@ class Plan:
         return [(r + 1, jobs[r]) for r in range(1, len(jobs)) if jobs[r] != jobs[r - 1]]
 
 
-def drawn(seed: int, name: str, month: int) -> int:
-    return int.from_bytes(hashlib.sha256(f"{seed}/{name}/{month}/drift".encode()).digest()[:8], "big")
+def normal(seed: int, name: str, month: int | str, redraw: int = 0) -> float:
+    """A standard normal draw: the inverse normal of the uniform the first 8
+    bytes, big-endian, of SHA-256 of `<seed>/<name>/<month>/drift` give
+    ((x + 1/2) / 2^64), `/retry/<j>` appended for the j-th redraw."""
+    key = f"{seed}/{name}/{month}/drift" + (f"/retry/{redraw}" if redraw else "")
+    x = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")
+    return statistics.NormalDist().inv_cdf((x + 0.5) / 2**64)
 
 
-def drifting(names: list[str], start: list[Fraction], moved: Fraction, h: Holders) -> list[list[Fraction]]:
-    """Each round's shares under drift: at each month's end, the last
-    month's shares moved toward that month's drawn weights so that half
-    the sum of the moves is `moved`; each round of the month a thirtieth
-    more of the way. Nodes of share 0 at the start take no part."""
-    paid = [i for i, s in enumerate(start) if s]
+def direction(s: dict[int, Fraction], z: dict[int, float], sigma: float) -> dict[int, Fraction]:
+    """Shares s each times exp(sigma z), renormalized, exactly from their
+    floats taken to 10^-15."""
+    raw = {i: float(s[i]) * math.exp(sigma * z[i]) for i in s}
+    total = sum(raw.values())
+    whole = {i: round(x / total * 10**15) for i, x in raw.items()}
+    return {i: Fraction(x, sum(whole.values())) for i, x in whole.items()}
+
+
+def apart(s: dict[int, Fraction], w: dict[int, Fraction]) -> Fraction:
+    """Half the sum of the moves from s to w: the share that changes hands."""
+    return sum((abs(w[i] - s[i]) for i in s), Fraction(0)) / 2
+
+
+def spread_of(start: dict[int, Fraction], moved: Fraction, names: list[str], seed: int) -> float:
+    """sigma for which the expected share changing hands from the start
+    shares to their drawn direction is `moved`: the mean over SAMPLES drawn
+    directions (`<seed>/<node>/sigma-<k>/drift`), solved by halving."""
+    z = [{i: normal(seed, names[i], f"sigma-{k}") for i in start} for k in range(SAMPLES)]
+    s = {i: float(x) for i, x in start.items()}
+
+    def mean(sigma: float) -> float:
+        out = 0.0
+        for zk in z:
+            raw = {i: s[i] * math.exp(sigma * zk[i]) for i in s}
+            total = sum(raw.values())
+            out += sum(abs(raw[i] / total - s[i]) for i in s) / 2
+        return out / len(z)
+    low, high = 0.0, 16.0
+    if mean(high) < moved:
+        raise Usage(f"--drift {decimal(moved)} is more than these shares can change hands in a month: at most about"
+                    f" {mean(high):.4f}")
+    for _ in range(40):
+        mid = (low + high) / 2
+        low, high = (mid, high) if mean(mid) < moved else (low, mid)
+    return high
+
+
+def millionths(x: dict[int, Fraction]) -> dict[int, Fraction]:
+    """Shares summing to 1 rounded to millionths summing to exactly 10^6:
+    each floored, and the millionths left over one each to the largest
+    remainders (of equal, the first)."""
+    units = {i: int(v * MILLION) for i, v in x.items()}
+    left = MILLION - sum(units.values())
+    for i in sorted(x, key=lambda i: (-(x[i] * MILLION - units[i]), i))[:left]:
+        units[i] += 1
+    return {i: Fraction(u, MILLION) for i, u in units.items()}
+
+
+@dataclasses.dataclass(frozen=True)
+class Drift:
+    """Month ends of a drift and how they were reached."""
+    ends: list[list[Fraction]]  # the shares at the end of month 0 (the start), 1, 2, ...
+    sigma: float
+    redraws: int  # seeded redraws taken, over all months
+
+
+def drifting(names: list[str], start: list[Fraction], moved: Fraction, h: Holders) -> Drift:
+    """Each month's end under drift: from the last month's end s, the
+    drawn direction w (s times exp(sigma z), renormalized), and s moved
+    toward it so that exactly `moved` changes hands, s + (w - s) x moved /
+    apart(s, w), rounded to millionths summing to 1. Where w is less than
+    `moved` from s, or a node paid at the start would round to 0, the
+    direction is drawn again (`/retry/<j>`), at most MOST_REDRAWS times,
+    then the cast is refused. Nodes of share 0 at the start take no part."""
+    paid = [i for i, x in enumerate(start) if x]
     if len(paid) < 2:
         raise Usage("--drift moves fee share among the nodes paid, and this cast pays fewer than two")
-    ends = [start]
+    sigma = spread_of({i: start[i] for i in paid}, moved, names, h.seed)
+    ends, redraws = [list(start)], 0
     for month in range(1, (h.rounds - 2) // MONTH + 2):
-        s = ends[-1]
-        weights = {i: drawn(h.seed, names[i], month) % 10**6 + 1 for i in paid}
-        total = sum(weights.values())
-        w = {i: Fraction(weights[i], total) for i in paid}
-        apart = sum((abs(w[i] - s[i]) for i in paid), Fraction(0)) / 2
-        room = min((s[i] / (s[i] - w[i]) for i in paid if w[i] < s[i]), default=Fraction(0)) * apart
-        if moved > room:
-            raise Usage(f"--drift {decimal(moved)} moves more than month {month}'s draws can: at most"
-                        f" {float(room):.6f} without a share below 0")
-        ends.append([s[i] + (w[i] - s[i]) * moved / apart if i in weights else s[i] for i in range(len(s))])
-    path = []
-    for r in range(1, h.rounds + 1):
+        s = {i: ends[-1][i] for i in paid}
+        for j in range(MOST_REDRAWS + 1):
+            w = direction(s, {i: normal(h.seed, names[i], month, j) for i in paid}, sigma)
+            far = apart(s, w)
+            if far >= moved:
+                end = millionths({i: s[i] + (w[i] - s[i]) * moved / far for i in paid})
+                if all(end.values()):
+                    break
+            redraws += 1 if j < MOST_REDRAWS else 0
+        else:
+            raise Usage(f"--drift {decimal(moved)}: month {month}'s direction, drawn {MOST_REDRAWS + 1} times, never"
+                        f" moved that much with every paid node above 0")
+        ends.append([end.get(i, x) for i, x in enumerate(ends[-1])])
+    return Drift(ends, sigma, redraws)
+
+
+def path_of(ends: list[list[Fraction]], rounds: int) -> list[list[Fraction]]:
+    """Each round's shares between month ends: rounds 2 to 31 are month 1,
+    each a thirtieth more of the way, round 31 at month 1's end, and so on."""
+    out = []
+    for r in range(1, rounds + 1):
         month = -(-(r - 1) // MONTH)
         part = Fraction(r - 1 - MONTH * (month - 1), MONTH) if month else Fraction(0)
         a, b = ends[max(0, month - 1)], ends[month]
-        path.append([x + (y - x) * part for x, y in zip(a, b)])
-    return path
+        out.append([x + (y - x) * part for x, y in zip(a, b)])
+    return out
+
+
+def drift_prices(prices: list[int | None], base: list[int], target: list[list[Fraction]]) -> list[int | None]:
+    """Each priced node's price under drift, in whole faces: of those at
+    which its round-1 fees are whole jobs (so round 1 is as before) and
+    its most fees of any round fit its capacity, the largest up to
+    DRIFT_FACES; else the least such above it, up to MOST_FACES; else the
+    least that fits its capacity. A price of DRIFT_FACES is one job in
+    DRIFT_FACES x FACE / the round's fees of the fees moving."""
+    out = []
+    for i, p in enumerate(prices):
+        if p is None:
+            out.append(None)
+            continue
+        need = max(1, math.ceil(max(t[i] for t in target) / (CAPACITY * FACE)))
+        whole = [f for f in range(need, MOST_FACES + 1) if base[i] % (f * FACE) == 0] if base[i] else []
+        below = [f for f in whole if f <= DRIFT_FACES]
+        out.append((below[-1] if below else whole[0] if whole else max(need, DRIFT_FACES if not base[i] else need))
+                   * FACE)
+    return out
 
 
 def plan(names: list[str], paid: list[tuple[int, int] | None], h: Holders, c: Conditions) -> Plan:
@@ -420,12 +537,15 @@ def plan(names: list[str], paid: list[tuple[int, int] | None], h: Holders, c: Co
         raise Usage(f"--shock names a node of the cast: {c.shock[0]} is not one")
     start = [Fraction(b, total or 1) for b in base]
     shares = [list(start) for _ in range(rounds)]
+    drift = None
     if c.drift:
-        shares = drifting(names, start, c.drift, h)
+        drift = drifting(names, start, c.drift, h)
+        shares = path_of(drift.ends, rounds)
         checked |= {i for i, b in enumerate(base) if b}
         said.append(f"Demand drifts: {decimal(c.drift)} of fee share changes hands each month of {MONTH} rounds"
-                    f" among the nodes paid in round 1, drawn from the seed, reached evenly round by round;"
-                    f" each round's total held.")
+                    f" among the nodes paid in round 1, toward shares drawn from the seed as each node's share times"
+                    f" a log-normal factor (sigma {drift.sigma:.4f}), reached evenly round by round; each round's"
+                    f" total held.")
     if c.ramp:
         name, reach, over, first = c.ramp
         k = names.index(name)
@@ -454,10 +574,17 @@ def plan(names: list[str], paid: list[tuple[int, int] | None], h: Holders, c: Co
         checked.add(k)
         said.append(f"Demand falls: {name} loses {decimal(lost)} of its fees from round {at}, the others' unchanged,"
                     f" so each round's total falls with it.")
+    if drift:
+        prices = drift_prices(prices, base, target)
     jobs = [[0] * len(prices) for _ in range(rounds)]
     worst = Fraction(0)
+    fitted = drift_jobs(target, prices, c.drift) if drift and not (c.ramp or c.shock) else None
     for r in range(rounds):  # a round whose fees all go is written with no jobs
-        jobs[r], miss = whole_jobs(target[r], prices, checked)
+        if fitted:
+            jobs[r] = fitted[r]
+            miss = max(share_miss(jobs[r], prices, target[r], i) for i in checked)
+        else:
+            jobs[r], miss = whole_jobs(target[r], prices, checked)
         if miss > SHARE_TOLERANCE:
             i = max(checked, key=lambda i: (share_miss(jobs[r], prices, target[r], i), -i))
             raise Usage(f"{names[i]}'s share asked in round {r + 1}, {float(target[r][i] / sum(target[r])):.6f},"
@@ -473,7 +600,63 @@ def plan(names: list[str], paid: list[tuple[int, int] | None], h: Holders, c: Co
     if said:
         said.append(f"Each node's fees are whole jobs at its price: each share asked is written within"
                     f" {decimal(SHARE_TOLERANCE)} of all fees in every round, {float(worst):.6f} at most here.")
-    return Plan(names, prices, jobs, enters, said)
+    printed = []
+    if drift:
+        months = [changed_hands([js[r - MONTH] * (p or 0) for js, p in zip(jobs, prices)],
+                                [js[r] * (p or 0) for js, p in zip(jobs, prices)]) for r in range(MONTH, rounds, MONTH)]
+        held = not (c.ramp or c.shock)
+        far = [i for i, x in enumerate(months) if abs(x - c.drift) > TURNOVER_TOLERANCE]
+        if held and far:
+            raise Usage(f"--drift {decimal(c.drift)}: month {far[0] + 1}'s fee share changing hands in whole jobs,"
+                        f" {float(months[far[0]]):.6f}, is not within {decimal(TURNOVER_TOLERANCE)} of it")
+        each = " ".join(f"{float(x):.4f}" for x in months)
+        line = (f"Drift as written, in whole jobs: fee share changing hands in each of the {len(months)} full months"
+                f" {each}" + (f" (min {float(min(months)):.4f}, mean {float(sum(months) / len(months)):.4f},"
+                              f" max {float(max(months)):.4f})" if months else "")
+                + (f", each within {decimal(TURNOVER_TOLERANCE)} of {decimal(c.drift)}" if held else
+                   ", with the ramp's or the shock's moves in them") + f"; largest miss of a node's share"
+                f" {float(worst):.6f}; {drift.redraws} redraw(s).")
+        said.append(line)
+        printed.append(line)
+    return Plan(names, prices, jobs, enters, said, printed)
+
+
+def changed_hands(a: list[int], b: list[int]) -> Fraction:
+    """Half the sum of the moves between two fee vectors, each normalized."""
+    sa, sb = sum(a), sum(b)
+    return Fraction(sum(abs(x * sb - y * sa) for x, y in zip(a, b)), 2 * sa * sb)
+
+
+def drift_jobs(target: list[list[Fraction]], prices: list[int | None], moved: Fraction) -> list[list[int]]:
+    """Each round's jobs under drift alone: each node's whole number of
+    jobs nearest its target (of two as near, the larger). At each full
+    month's end (rounds 31, 61, ...) each node may take the other whole
+    number next to its target instead, one node at a time, the node first
+    in the cast's order of those that bring the fee share changing hands
+    since the last month's end (changed_hands) nearest `moved`, while one
+    does: a choice of rounding, each node within a job of its target."""
+    def fees(js: list[int]) -> list[int]:
+        return [j * (p or 0) for j, p in zip(js, prices)]
+    jobs = [[int(t / p + Fraction(1, 2)) if p else 0 for t, p in zip(row, prices)] for row in target]
+    for end in range(MONTH, len(target), MONTH):
+        before, js = fees(jobs[end - MONTH]), jobs[end]
+        miss = abs(changed_hands(before, fees(js)) - moved)
+        while miss:
+            best = None
+            for i, p in enumerate(prices):
+                if not p or target[end][i] / p == int(target[end][i] / p):
+                    continue
+                low = int(target[end][i] / p)
+                other = list(js)
+                other[i] = low + 1 if js[i] == low else low
+                trial = abs(changed_hands(before, fees(other)) - moved)
+                if best is None or trial < best[0]:
+                    best = (trial, other)
+            if best is None or best[0] >= miss:
+                break
+            miss, js = best
+        jobs[end] = js
+    return jobs
 
 
 def share_miss(jobs: list[int], prices: list[int | None], target: list[Fraction], i: int) -> Fraction:
@@ -516,6 +699,21 @@ def whole_jobs(target: list[Fraction], prices: list[int | None], checked: set[in
             break
         miss, jobs = best
     return jobs, miss
+
+
+def passive(p: Plan, stakes: list[int]) -> str:
+    """Capital used each round were no holder to move: the stakes as
+    written (the newcomer's from the round it enters) against the fees as
+    written, its start, mean, least and end, as the command prints it."""
+    by_round = []
+    for r in range(len(p.jobs[0])):
+        fees = [js[r] * (price or 0) for js, price in zip(p.jobs, p.prices)]
+        held = [0 if name == NEWCOMER and r + 1 < p.enters else s for name, s in zip(p.names, stakes)]
+        by_round.append(capital_used(fees, held))
+    least = min(range(len(by_round)), key=lambda r: (by_round[r], r))
+    return (f"  were no holder to move, capital used would start at {float(by_round[0]):.4f}, average"
+            f" {float(sum(by_round) / len(by_round)):.4f}, be least in round {least + 1} at {float(by_round[least]):.4f}"
+            f" and end at {float(by_round[-1]):.4f}")
 
 
 def market(p: Plan, own: list[int]) -> list[str]:

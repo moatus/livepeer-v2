@@ -24,6 +24,20 @@ may import them.
   part of the round's ceiling, as the calculator gives it. Its by-round
   figure is each round's earned over possible. It measures a named node, so
   it is given one.
+- fee_reward_share: one node's share of the reward its fees could carry,
+  `fee_reward_share`. Earned is reward_share's. Possible is, summed the
+  same way, its share of the round's settled fees (its `fees` over every
+  node's) of the nodes' emission, as reward_share takes it: a round with
+  no fees adds nothing to it. So a node whose stake caps its reward
+  earns less than 1 of it, however small its stake share, where
+  reward_share would give it 1 on its own bond alone. Its by-round figure
+  is each round's earned over possible. It is given a node too.
+
+A window, `window=(a, b)` to measured(), cuts the rounds to a to b before
+any measure is taken; simulator/sweep's --from-round and --to-round give
+it. read() is the record's full reader; read_rounds() reads only the
+scenario, run.json and the round lines, each checked as record.read
+checks it, which is all these measures read.
 
 FIGURES is the scorecard's registry (studies/formats/README.md, "The
 scorecard"): one entry per figure a study gives every cell, each a whole
@@ -36,6 +50,7 @@ measures above, floored. MEASURES stays the sweep's.
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
 from fractions import Fraction
 from pathlib import Path
@@ -103,12 +118,31 @@ def reward_share(r: Run, node: str | None) -> dict:
             "reward_share": Fraction(sum(earned_by)) / possible if possible else None}
 
 
+def fee_reward_share(r: Run, node: str | None) -> dict:
+    if node is None:
+        raise MeasureError("fee_reward_share measures one node: name it (--node <name>)")
+    if node not in r.run["orchestrators"]:
+        raise MeasureError(f"fee_reward_share: {node} is not a node of {r.s.name}")
+    earned_by, possible_by = [], []
+    for line in r.rounds:
+        nodes = line["orchestrators"]
+        emission = int(line["capped_wei"]) + sum(int(o["eligible_wei"]) for o in nodes.values())
+        fees = sum(o["fees"] for o in nodes.values())
+        earned_by.append(int(nodes[node]["eligible_wei"]))
+        possible_by.append(Fraction(emission * nodes[node]["fees"], fees) if fees else Fraction(0))
+    possible = sum(possible_by)
+    return {"by_round": [Fraction(e) / p if p else None for e, p in zip(earned_by, possible_by)],
+            "fee_reward_share": Fraction(sum(earned_by)) / possible if possible else None}
+
+
 MEASURES = {m.name: m for m in (
     Measure("capital_used", "the share of the nodes' emission the network earns", ("capital_used",), capital_used),
     Measure("largest_stake_share", "the largest node's share of stake",
             ("largest_stake_share_max", "largest_stake_share_end"), largest_stake_share),
     Measure("reward_share", "the node's share of its possible reward", ("reward_share",), reward_share,
             needs_node=True),
+    Measure("fee_reward_share", "the node's share of the reward its fee share could carry", ("fee_reward_share",),
+            fee_reward_share, needs_node=True),
 )}
 
 
@@ -118,11 +152,32 @@ def read(folder: Path) -> Run:
     return Run(Path(folder), s, run, [line for line in rounds if line["round"] <= s.rounds], acts, rounds)
 
 
-def measured(folder: Path | Run, names: list[str] | None = None, node: str | None = None) -> dict[str, dict]:
-    """Each named measure of one run (every one by default), by name. A
-    record the reader refuses raises record.RecordError or
-    scenario.ScenarioError; a measure that cannot be taken, MeasureError."""
+def read_rounds(folder: Path) -> Run:
+    """A run folder's scenario, run.json and round lines, each checked
+    against the format as record.read checks it, cut to the file's rounds:
+    no act is read, nor the round lines' sums against the acts."""
+    folder = Path(folder)
+    s = scenario.read(folder / "scenario.toml")
+    try:
+        run = json.loads((folder / "run.json").read_text())
+    except (OSError, ValueError) as error:
+        raise record.RecordError(f"{folder / 'run.json'}: {error}") from None
+    record.check_run(run)
+    lines = record.read_lines(folder / "rounds.jsonl")
+    for line in lines:
+        record.check_round(line)
+    return Run(folder, s, run, [line for line in lines if line["round"] <= s.rounds], [], lines)
+
+
+def measured(folder: Path | Run, names: list[str] | None = None, node: str | None = None,
+             window: tuple[int, int] | None = None) -> dict[str, dict]:
+    """Each named measure of one run (every one by default), by name, over
+    the rounds of `window`, a to b, when given. A record the reader refuses
+    raises record.RecordError or scenario.ScenarioError; a measure that
+    cannot be taken, MeasureError."""
     r = folder if isinstance(folder, Run) else read(folder)
+    if window is not None:
+        r = dataclasses.replace(r, rounds=[line for line in r.rounds if window[0] <= line["round"] <= window[1]])
     out = {}
     for name in names if names is not None else list(MEASURES):
         if name not in MEASURES:

@@ -226,24 +226,28 @@ def figures_of(names: list[str]) -> list[str]:
     return [f for n in names for f in measures.MEASURES[n].figures]
 
 
-def rows(points: list[tuple[str, ...]], made: list[list[Made]], names: list[str], node: str | None) -> list[dict]:
+def rows(points: list[tuple[str, ...]], made: list[list[Made]], names: list[str], node: str | None,
+         window: tuple[int | None, int | None] = (None, None)) -> list[dict]:
     """One row per grid point, in the grid's order: its outcomes, the
-    candidate its runs' records name (None for the rulebook's) and, for each
-    figure, its mean, least and largest over the point's seeds."""
+    candidate its runs' records name (None for the rulebook's), the rounds
+    measured (`window`, a to b, each None for the file's first or last) and,
+    for each figure, its mean, least and largest over the point's seeds.
+    Each run is read by measures.read_rounds: its round lines, not its acts."""
     out = []
     for values, runs in zip(points, made):
         row = {"values": values, "seeds": [m.seed for m in runs], "runs": [m.folder.name for m in runs if m.folder],
-               "outcomes": "", "candidate": None, "figures": {}}
+               "outcomes": "", "candidate": None, "figures": {}, "window": None}
         refused = sorted({m.refused for m in runs if m.refused})
         got: dict[str, list[Fraction]] = {f: [] for f in figures_of(names)}
         codes: dict[str, int] = {}
         for m in runs:
             if m.folder is None:
                 continue
-            r = measures.read(m.folder)
+            r = measures.read_rounds(m.folder)
             codes[r.run["outcome"]["code"]] = codes.get(r.run["outcome"]["code"], 0) + 1
             row["candidate"] = row["candidate"] or r.run.get("candidate")  # a point's runs differ in the seed alone
-            for measure in measures.measured(r, names, node).values():
+            row["window"] = (window[0] or 1, window[1] or r.s.rounds)
+            for measure in measures.measured(r, names, node, row["window"]).values():
                 for f, x in measure.items():
                     if f != "by_round" and x is not None:
                         got[f].append(x)
@@ -254,6 +258,14 @@ def rows(points: list[tuple[str, ...]], made: list[list[Made]], names: list[str]
                           for f, xs in got.items()}
         out.append(row)
     return out
+
+
+def rounds_of(table: list[dict]) -> str:
+    """The rounds the table's figures are over, in words."""
+    windows = sorted({row["window"] for row in table if row["window"]})
+    if len(windows) == 1:
+        return f"rounds {windows[0][0]} to {windows[0][1]}"
+    return "each row's rounds, from_round to to_round" if windows else "the file's rounds"
 
 
 def label(name: str, keys: list[str], row: dict) -> str:
@@ -268,7 +280,7 @@ def under(name: str, keys: list[str], table: list[dict]) -> list[str]:
 
 
 def header(keys: list[str], names: list[str]) -> list[str]:
-    return [*keys, "seeds", "outcomes", "candidate", "candidate_says",
+    return [*keys, "seeds", "outcomes", "candidate", "candidate_says", "from_round", "to_round",
             *(f"{f}_{w}" for f in figures_of(names) for w in ("mean", "min", "max")), "runs"]
 
 
@@ -278,7 +290,7 @@ def table_csv(keys: list[str], names: list[str], table: list[dict]) -> str:
     w.writerow(header(keys, names))
     for row in table:
         w.writerow([*row["values"], " ".join(map(str, row["seeds"])), row["outcomes"], row["candidate"] or "",
-                    scenario.CANDIDATE_SAYS if row["candidate"] else "",
+                    scenario.CANDIDATE_SAYS if row["candidate"] else "", *(row["window"] or ("", "")),
                     *(measures.shown(x) for f in figures_of(names) for x in row["figures"][f]), " ".join(row["runs"])])
     return out.getvalue()
 
@@ -307,7 +319,7 @@ def table_html(name: str, keys: list[str], names: list[str], table: list[dict], 
             cells += f"<td>{measures.shown(mean)} ({measures.shown(lo)} to {measures.shown(hi)})</td>" if mean is not None else "<td></td>"
         body.append(f"<tr>{cells}</tr>")
     said = (f"Each row is one grid point of {name}, run the fast way at each seed; each figure is its mean over the"
-            f" seeds, with the least and the largest. Every figure is a share of 1, over the file's rounds: "
+            f" seeds, with the least and the largest. Every figure is a share of 1, over {rounds_of(table)}: "
             + "; ".join(f"{m}, {measures.MEASURES[m].says}" for m in names)
             + (f" ({node})" if node and "reward_share" in names else "") + ".")
     return page(f"{name}: the sweep", said, f"<table><tr>{head}</tr>\n" + "\n".join(body) + "\n</table>",
@@ -339,8 +351,8 @@ def chart_html(name: str, keys: list[str], names: list[str], table: list[dict]) 
                      f' ({measures.shown(lo)} to {measures.shown(hi)})</title></circle>')
     parts.append("</svg>")
     measure = next(m for m in names if fig in measures.MEASURES[m].figures)
-    said = (f"{fig}: {measures.MEASURES[measure].says}, by grid point of {name}: the dot is the mean over the seeds,"
-            " the line runs from the least to the largest.")
+    said = (f"{fig}: {measures.MEASURES[measure].says}, by grid point of {name}, over {rounds_of(table)}: the dot is"
+            " the mean over the seeds, the line runs from the least to the largest.")
     return page(f"{name}: {fig}", said, "".join(parts), under(name, keys, table))
 
 
