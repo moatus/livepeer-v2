@@ -852,11 +852,108 @@ def tickets_of(node: dict) -> dict[int, int]:
     return {int(g): c for g, c in node.get("tickets_micro_usdc", {}).items()}
 
 
-def by_round_of(acts: list[dict]) -> dict[int, list[dict]]:
+def by_round_of(acts) -> dict[int, list[dict]] | ByRound:
+    """Each round's acts, by round, in the record's order: of a list, a
+    dict; of a record's Acts, its ByRound, which reads a round's acts when
+    asked for them."""
+    if isinstance(acts, Acts):
+        return acts.by_round()
     out: dict[int, list[dict]] = {}
     for a in acts:
         out.setdefault(a["round"], []).append(a)
     return out
+
+
+ROUND_FIRST = b'{"round":'  # how an act line the record writes begins
+
+
+def round_of(raw: bytes) -> int:
+    """An act line's round, from the line as written: its first key, else read."""
+    if raw.startswith(ROUND_FIRST):
+        end = raw.find(b",", len(ROUND_FIRST))
+        if end > 0 and raw[len(ROUND_FIRST):end].lstrip(b"-").isdigit():
+            return int(raw[len(ROUND_FIRST):end])
+    return json.loads(raw)["round"]
+
+
+class Acts:
+    """A record's acts.jsonl read back as it is gone through, so no act is
+    held for longer than a caller holds it: each iteration reads the file
+    again from its start, in its order. by_round() indexes where each
+    round's lines are, once; of_kind() reads only the lines of some acts."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._by_round: ByRound | None = None
+
+    def __iter__(self):
+        with open(self.path, "rb") as f:
+            for raw in f:
+                if raw.strip():
+                    yield json.loads(raw)
+
+    def of_kind(self, *kinds: str):
+        """The acts of these kinds, in the record's order; a line is read only
+        when it holds one of their names, quoted, however it is spaced."""
+        marks = [b'"' + k.encode() + b'"' for k in kinds]
+        with open(self.path, "rb") as f:
+            for raw in f:
+                if any(m in raw for m in marks):
+                    a = json.loads(raw)
+                    if a["act"] in kinds:
+                        yield a
+
+    def by_round(self) -> ByRound:
+        if self._by_round is None:
+            runs: dict[int, list[list[int]]] = {}  # round: [offset, lines], one for each stretch of its lines
+            last: dict[int, int] = {}  # round: the offset just after its last line
+            at = 0
+            with open(self.path, "rb") as f:
+                for raw in f:
+                    if raw.strip():
+                        r = round_of(raw)
+                        if last.get(r) == at:
+                            runs[r][-1][1] += 1
+                        else:
+                            runs.setdefault(r, []).append([at, 1])
+                        last[r] = at + len(raw)
+                    at += len(raw)
+            self._by_round = ByRound(self.path, runs)
+        return self._by_round
+
+
+class ByRound:
+    """A record's acts by round, as by_round_of gives a list's, each round's
+    read from acts.jsonl when asked for: get(r) is a new list each time."""
+
+    def __init__(self, path: Path, runs: dict[int, list[list[int]]]):
+        self.path, self.runs = path, runs
+
+    def __iter__(self):
+        return iter(self.runs)
+
+    def __contains__(self, r: int) -> bool:
+        return r in self.runs
+
+    def get(self, r: int, default=None) -> list[dict] | None:
+        if r not in self.runs:
+            return default
+        out = []
+        with open(self.path, "rb") as f:
+            for at, lines in self.runs[r]:
+                f.seek(at)
+                out += [json.loads(f.readline()) for _ in range(lines)]
+        return out
+
+    def __getitem__(self, r: int) -> list[dict]:
+        if r not in self.runs:
+            raise KeyError(r)
+        return self.get(r)
+
+
+def of_kind(acts, *kinds: str) -> list[dict]:
+    """The acts of these kinds, in the record's order, of a list or of a record's Acts."""
+    return list(acts.of_kind(*kinds)) if isinstance(acts, Acts) else [a for a in acts if a["act"] in kinds]
 
 
 def differences(got, want, at: str = "") -> list[str]:
@@ -887,7 +984,10 @@ def reserve(folder: Path) -> Path:
 
 class Record:
     """A run folder being written: the scenario as run, then each act and
-    each round as it happens, and run.json, rewritten at each change."""
+    each round as it happens, and run.json, rewritten at each change. It
+    holds the acts of the rounds from the last with a line on, which play
+    still reads, and running sums of the rest: every act is in acts.jsonl,
+    read back by `acts`."""
 
     def __init__(self, folder: Path, s: scenario.Scenario, text: str, run: dict):
         self.folder, self.s, self.run = reserve(Path(folder)), s, run
@@ -896,10 +996,12 @@ class Record:
         # file again for each act took two thirds of the time a long run spent writing acts.
         self.acts_file = open(self.folder / "acts.jsonl", "w", buffering=1)
         (self.folder / "rounds.jsonl").write_text("")
-        self.acts: list[dict] = []
         self.rounds: list[dict] = []
-        self.by_round: dict[int, list[dict]] = {}
+        self.by_round: dict[int, list[dict]] = {}  # the acts of the rounds from the last with a line on
         self.booked = self.settled = 0  # to the last round line written
+        self.owed: dict[tuple[str, str], int] = {}  # booked less settled to date, by app and node (balance)
+        # Each node's jobs of each round, by capability: those served and what all booked (play.own_round).
+        self.served: dict[tuple[int, str], tuple[dict[str, int], dict[str, int]]] = {}
         # Each app's own record of where it last paid, by capability: the node of
         # its latest job of the capability that booked a payment.
         self.last_paid: dict[str, dict[str, str]] = {}
@@ -913,12 +1015,25 @@ class Record:
         check_run(self.run)
         (self.folder / "run.json").write_text(json.dumps(self.run, indent=1) + "\n")
 
+    @property
+    def acts(self) -> Acts:
+        """Every act written so far, read back from acts.jsonl as it is gone through."""
+        return Acts(self.folder / "acts.jsonl")
+
     def act(self, line: dict) -> None:
         check_act(line)
-        self.acts.append(line)
         self.by_round.setdefault(line["round"], []).append(line)
-        if line["act"] == "job" and line["booked_micro_usdc"]:
-            self.last_paid.setdefault(line["who"], {})[line["capability"]] = line["to"]
+        if line["act"] == "job":
+            if line["booked_micro_usdc"]:
+                self.last_paid.setdefault(line["who"], {})[line["capability"]] = line["to"]
+                if line["to"] is not None:
+                    key = (line["who"], line["to"])
+                    self.owed[key] = self.owed.get(key, 0) + line["booked_micro_usdc"]
+            if line["to"] is not None:
+                served, booked = self.served.setdefault((line["round"], line["to"]), ({}, {}))
+                booked[line["capability"]] = booked.get(line["capability"], 0) + line["booked_micro_usdc"]
+                if line["outcome"] == "succeeded":
+                    served[line["capability"]] = served.get(line["capability"], 0) + 1
         self.acts_file.write(json.dumps(line, separators=(",", ":")) + "\n")
 
     def jobs(self, round_: int) -> int:
@@ -936,6 +1051,11 @@ class Record:
         check_round(line)
         check_rollups(self.s, mine, [line], self.booked, self.settled, held)
         self.booked, self.settled = booked, settled
+        for app, entry in line["apps"].items():
+            for node, v in entry["settled"].items():
+                self.owed[(app, node)] = self.owed.get((app, node), 0) - v
+        for r in [r for r in self.by_round if r < round_]:  # play reads no round before this one again
+            del self.by_round[r]
         self.rounds.append(line)
         if read.explorer is not None:
             self.run["explorer"]["rounds"][str(read.chain_round)] = read.explorer
@@ -951,14 +1071,14 @@ class Record:
 
     def unsettled(self) -> dict[tuple[str, str], int]:
         """Each app and node whose booked to date differs from its settled to date."""
-        return {k: v for k, v in balance(self.acts, self.rounds).items() if v}
+        return {k: v for k, v in self.owed.items() if v}
 
 
 def balance(acts: list[dict], rounds: list[dict]) -> dict[tuple[str, str], int]:
     """Booked less settled to date, by app and node."""
     out: dict[tuple[str, str], int] = {}
-    for a in jobs_of(acts):
-        if a["to"] is not None and a["booked_micro_usdc"]:
+    for a in acts:
+        if a["act"] == "job" and a["to"] is not None and a["booked_micro_usdc"]:
             out[(a["who"], a["to"])] = out.get((a["who"], a["to"]), 0) + a["booked_micro_usdc"]
     for line in rounds:
         for app, entry in line["apps"].items():
@@ -1011,7 +1131,10 @@ def validator_steps(acts: list[dict], rounds: list[dict]) -> tuple[list[tuple[in
     observe step of every node. Also each step's label, by what it is: the
     act's index in `acts`, or ("observe", round, node)."""
     stakes = [(line["chain_round"], {n: int(o["stake_wei"]) for n, o in line["orchestrators"].items()}) for line in rounds]
-    by = by_round_of([dict(a, index=i) for i, a in enumerate(acts)])
+    by: dict[int, list[dict]] = {}  # the validator acts alone, each with its index in `acts`
+    for i, a in enumerate(acts):
+        if a["act"] in VALIDATOR_ACTS:
+            by.setdefault(a["round"], []).append(dict(a, index=i))
     steps, labels = [], {}
     for line in rounds:
         r, chain = line["round"], line["chain_round"]
@@ -1111,7 +1234,9 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
     the file's [deployment] changes that run.json does not list in
     changed_parameters and stand_ins; a record with offers in some round,
     or with offer acts, missing them for a node in another round; and
-    offers in force that are not the file's with its offer acts applied."""
+    offers in force that are not the file's with its offer acts applied.
+    It reads only the acts held_acts keeps, read once."""
+    acts, last = held_acts(s, acts)
     default_delay = scenario.rulebook_parameters()["reward_delay_rounds"] if any(a["act"] == "claim" for a in acts) else 0
     executed = {line["round"]: line["chain_round"] for line in rounds}
     for a in acts:
@@ -1190,10 +1315,39 @@ def holds_together(s: scenario.Scenario, run: dict, acts: list[dict], rounds: li
                and not (x == OBSERVED_STAND_IN and OBSERVED_STAND_IN_BEFORE in run["stand_ins"])]
     if missing:
         return f"run.json's stand_ins do not list {'; '.join(missing)}"
-    return faults_hold(s, run, acts)
+    return faults_hold(s, run, acts, last)
 
 
-def faults_hold(s: scenario.Scenario, run: dict, acts: list[dict]) -> str | None:
+HELD_KINDS = ("claim", "offer", "withdraw-offer", SELL, "swap", *FAULT_ACTS)  # the acts holds_together reads, by kind
+
+
+def held_acts(s: scenario.Scenario, acts) -> tuple[list[dict], int]:
+    """The acts holds_together and faults_hold read, in the record's order:
+    those of HELD_KINDS, those with a reason, a short operator's, and jobs
+    sent to a node in a round it is down; and the last round any act is of.
+    Of a record's Acts, a line is read only when it may be one of them."""
+    short = {o.name for o in s.orchestrators if o.strategy == scenario.SHORT}
+
+    def kept(a: dict) -> bool:
+        return (a["act"] in HELD_KINDS or "reason" in a or a["who"] in short
+                or (a["act"] == "job" and a["to"] is not None and s.down(a["to"], a["round"])))
+    if not isinstance(acts, Acts):
+        return [a for a in acts if kept(a)], max((a["round"] for a in acts), default=0)
+    last = max(acts.by_round(), default=0)
+    if short or s.faults:
+        return [a for a in acts if kept(a)], last
+    marks = [b'"' + k.encode() + b'"' for k in (*HELD_KINDS, "reason")]
+    out = []
+    with open(acts.path, "rb") as f:
+        for raw in f:
+            if any(m in raw for m in marks):
+                a = json.loads(raw)
+                if kept(a):
+                    out.append(a)
+    return out, last
+
+
+def faults_hold(s: scenario.Scenario, run: dict, acts: list[dict], last: int | None = None) -> str | None:
     """A record of [[faults]] holds together when its fault lines are the
     file's, round by round; run.json lists each fault of the file, in its
     order, with its rounds; no job is sent to a node in its down rounds; and
@@ -1203,7 +1357,7 @@ def faults_hold(s: scenario.Scenario, run: dict, acts: list[dict]) -> str | None
             return f"{a['who']}'s job of round {a['round']} is sent to {a['to']}, which is down in that round"
     lines = [a for a in acts if a["act"] in FAULT_ACTS and "service" in a]
     want = [fault_line(r, f, act) for r in range(1, s.rounds + 1) for f, act in fault_lines(s, r)]
-    last = max((a["round"] for a in acts), default=0)
+    last = max((a["round"] for a in acts), default=0) if last is None else last  # the last round of every act
     if lines != want[:len(lines)] or any(x["round"] < last for x in want[len(lines):]):
         return f"the record's fault lines {lines} are not the file's [[faults]], {want}"
     if not s.faults:
@@ -1232,8 +1386,20 @@ def credited_buys(run: dict) -> list[dict]:
 FACES = "faces"  # a redeem step's count of identical tickets, when more than one
 
 
+class NoStep(Exception):
+    """An act the calculator's ledger has no step for: the reason a replay cannot be made."""
+
+
 def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = ()
                  ) -> tuple[list[dict], str | None]:
+    """ledger_steps_of's steps, as a list, or the reason it cannot be."""
+    try:
+        return [step for step, _ in ledger_steps_of(s, acts, rounds, buys)], None
+    except NoStep as why:
+        return [], str(why)
+
+
+def ledger_steps_of(s: scenario.Scenario, acts, rounds: list[dict], buys: list[dict] | tuple = ()):
     """The record as the calculator's ledger steps: the nodes there from the
     start and the starting bonds the round before the file's first, one payer
     funded with every fee; then in each round, a node entering registers and
@@ -1244,12 +1410,14 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buy
     each of `buys` (credited_buys) in its chain round is a `buy` of what it
     spent and bought, so the claims and withdrawals after it pay what R-28
     gives, and each node's stake is observed. A buy after the last line
-    comes last. Or the reason it cannot be."""
+    comes last. Each step is given with the act it is of (None for the
+    others), as it is made, so no round's acts are held past it; an act it
+    has no step for raises NoStep."""
     at = rounds[0]["chain_round"] - 1
-    steps: list[dict] = []
+    steps: list[tuple[dict, dict | None]] = []  # made, not yet given
 
-    def add(**step) -> None:
-        steps.append({k: (str(v) if isinstance(v, int) else v) for k, v in step.items()})
+    def add(act: dict | None = None, **step) -> None:
+        steps.append(({k: (str(v) if isinstance(v, int) else v) for k, v in step.items()}, act))
     first = [o for o in s.orchestrators if o.enter_round <= 1]
     for o in first:
         add(round=at, action="register", node=o.name)
@@ -1260,11 +1428,14 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buy
             add(round=at, action="bond", holder=holder, node=node, amount_wei=lpt * scenario.LPT_WEI)
     add(round=at, action="fund", payer="apps", deposit_micro_usdc=sum(line["fees_micro_usdc"] for line in rounds),
         earmark_micro_usdc=0)
+    yield from steps
     by_round = by_round_of(acts)
     ticket = 0
     for line in rounds:
+        steps = []
         r = line["chain_round"]
-        for a in by_round.get(line["round"], []):
+        mine = by_round.get(line["round"], [])
+        for a in mine:
             if a["act"] == "register" and a["outcome"] == "succeeded":  # it enters before the round's jobs
                 own = next(o for o in s.orchestrators if o.name == a["who"])
                 add(round=r, action="register", node=own.name)
@@ -1275,7 +1446,7 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buy
                     add(round=r, action="redeem", ticket=f"t{ticket + 1}", payer="apps", node=n, created_round=r,
                         face_micro_usdc=int(gross), **({FACES: count} if count > 1 else {}))
                     ticket += count
-        for a in by_round.get(line["round"], []):
+        for a in mine:
             if a["act"] in ("job", "register", *NO_LEDGER_STEP) or a["outcome"] != "succeeded":
                 continue
             if a["act"] == "announce":
@@ -1284,7 +1455,7 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buy
                 continue
             action = LEDGER_ACTS.get(a["act"])
             if action is None:
-                return [], f"the calculator's ledger has no step here for {a['act']}"
+                raise NoStep(f"the calculator's ledger has no step here for {a['act']}")
             step = {"round": r, "action": action}
             if a["act"] == "claim":
                 step.update(caller=a["who"], node=a["node"], earned_round=a["earned_round"],
@@ -1299,17 +1470,29 @@ def ledger_steps(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buy
                         step[key] = a[key]
                 if "earned_rounds" in a:
                     step["rounds"] = [str(x) for x in a["earned_rounds"]]
-            add(**step)
+            add(a, **step)
         for x in buys:
             if x["chain_round"] == r:
                 add(round=r, action="buy", usdc_micro_usdc=x["bought"]["usdc_in_micro_usdc"], lpt_wei=x["bought"]["lpt_out_wei"])
         for o in s.orchestrators:
             add(round=r, action="observe_stake", node=o.name)
+        yield from steps
+    steps = []
     for x in buys:
         if x["chain_round"] > rounds[-1]["chain_round"]:
             add(round=x["chain_round"], action="buy", usdc_micro_usdc=x["bought"]["usdc_in_micro_usdc"],
                 lpt_wei=x["bought"]["lpt_out_wei"])
-    return steps, None
+    yield from steps
+
+
+def ledger_inputs_of(acts, rounds: list[dict], buys: list[dict] | tuple = ()) -> dict:
+    """ledger_inputs of the steps ledger_steps_of makes, from the record
+    itself: an announcement that succeeded in a round with a line, and a buy
+    in a line's chain round or after the last."""
+    lined, chains = {line["round"] for line in rounds}, {line["chain_round"] for line in rounds}
+    announces = any(a["outcome"] == "succeeded" and a["round"] in lined for a in of_kind(acts, "announce"))
+    buying = any(x["chain_round"] in chains or x["chain_round"] > rounds[-1]["chain_round"] for x in buys)
+    return {**({"authority": "G"} if announces else {}), **({"lpt_supply_wei": "0"} if buying else {})}
 
 
 def ledger_inputs(steps: list[dict]) -> dict:
@@ -1350,7 +1533,7 @@ def ledger(s: scenario.Scenario, steps: list[dict], members: dict | None = None)
 
 def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys: list[dict] | tuple = (),
                   part_totals: dict | None = None, compared: list | None = None
-                  ) -> tuple[list[dict], str | None, tuple[int, str] | None]:
+                  ) -> tuple[str | None, tuple[int, str] | None]:
     """The record's acts replayed through the calculator's ledger, checked
     against what the record read from the chain: each node's stake in every
     round, and the parts each succeeded withdrawal paid its holder
@@ -1368,26 +1551,22 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
     `credited` was compared, so a replay that stopped before a buy can be
     told from one that checked them all. Once nothing is refused and nothing
     differs, `part_totals`, when given, takes each holder's node parts stored
-    in the replay, the withdrawn ones among them, in wei."""
-    steps, why = ledger_steps(s, acts, rounds, buys)
-    if why:
-        return steps, why, None
+    in the replay, the withdrawn ones among them, in wei. The reason and the
+    difference are returned; the steps are made as the replay takes them
+    (ledger_steps_of), so no round's acts are held past its steps."""
     by_chain = {line["chain_round"]: line for line in rounds}
-    by_round = by_round_of(acts)
-    withdrawals = iter([a for line in rounds for a in by_round.get(line["round"], [])
-                        if a["act"] == "withdraw-parts" and a["outcome"] == "succeeded"])
     bought = iter(buys)  # ledger_steps makes their `buy` steps in their order
-    replay = figures.ledger(ledger_inputs(steps), s.deployment, rules=s.candidate)
+    replay = figures.ledger(ledger_inputs_of(acts, rounds, buys), s.deployment, rules=s.candidate)
     refused, differs = [], None
     cash = {o.name for o in s.orchestrators if o.cash_micro_usdc is not None}
     paid = dict.fromkeys(cash, 0)  # each payout's USDC to the round before
     # The replay's result at a chain round's end, read once for all its cash nodes: their stakes are
     # observed one after another at the round's end, with no other step between.
     ended: tuple[str, dict] | None = None
+    cash_sales = sales_of(of_kind(acts, SELL, "swap"), cash) if cash else []  # read once, for cash_differs
     try:
-        for i, x in enumerate(steps, 1):
-            if x["action"] == "withdraw_parts":
-                a = next(withdrawals)
+        for i, (x, a) in enumerate(ledger_steps_of(s, acts, rounds, buys), 1):
+            if x["action"] == "withdraw_parts":  # `a`, its act
                 parts = [replay.part(x["holder"], x["node"], e) for e in x["rounds"]]
                 pays = sum(int(p["amount_wei"]) for p in parts if p and not p["withdrawn"])
             if x["action"] == "buy" and s.candidate is not None:
@@ -1410,7 +1589,7 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
                 elif x["node"] in cash:
                     if ended is None or ended[0] != x["round"]:
                         ended = (x["round"], replay.result())
-                    differs = cash_differs(ended[1], line, x["node"], paid, acts)
+                    differs = cash_differs(ended[1], line, x["node"], paid, cash_sales)
             elif x["action"] == "withdraw_parts" and pays != int(a["received_wei"]):
                 differs = (a["round"], f"the calculator's replay pays {a['who']} {pays} wei of parts from {a['node']},"
                                        f" earned in chain rounds {', '.join(x['rounds'])}, withdrawn in round {a['round']}; the chain paid"
@@ -1422,22 +1601,27 @@ def ledger_replay(s: scenario.Scenario, acts: list[dict], rounds: list[dict], bu
                     line = by_chain.get(buy["chain_round"], rounds[-1])
                     differs = (line["round"], f"the buy in chain round {buy['chain_round']} credited {buy.get('credited')},"
                                               f" the calculator's replay of the record {calc}")
+    except NoStep as why:  # no replay can be made: nothing it compared counts
+        if compared is not None:
+            compared.clear()
+        return str(why), None
     except ValueError as error:
-        return steps, None if differs else f"the calculator refused the replay of the record's acts: {error}", differs
+        return None if differs else f"the calculator refused the replay of the record's acts: {error}", differs
     if differs:
-        return steps, None, differs
+        return None, differs
     if refused:
-        return steps, (f"the calculator refuses {len(refused)} of the record's acts, the first"
-                       f" {refused[0][0]['action']} with {refused[0][1]}"), None
+        return (f"the calculator refuses {len(refused)} of the record's acts, the first"
+                f" {refused[0][0]['action']} with {refused[0][1]}"), None
     if part_totals is not None:
         part_totals.update(replay.node_part_totals())
-    return steps, None, differs
+    return None, differs
 
 
 def cash_differs(out: dict, line: dict, node: str, paid: dict[str, int], acts: list[dict]) -> tuple[int, str] | None:
     """A node's `cash` in a round line against the replay's result at that
     round's end, `out`: what the replay paid its payout since the round
-    before (`paid`, updated), and its account's LPT less every sale to then."""
+    before (`paid`, updated), and its account's LPT less every sale to then
+    (of `acts`, which may be its sales alone)."""
     got = int(out["paid_micro_usdc"].get(node, 0))
     received, paid[node] = got - paid[node], got
     sold = sum(int(a["lpt_wei"]) for a in sales_of(acts, {node}) if a["round"] <= line["round"])
@@ -1474,7 +1658,8 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
         if line["round"] != r:
             return outcome(INCOMPLETE, r, f"the record has no line for round {r}")
         # booked less settled to date, by app and node: the acts to this round, the lines to this one
-        mine = by_round.get(r, []) + ([x for rr, xs in by_round.items() if rr < 1 for x in xs] if r == 1 else [])
+        this = by_round.get(r, [])
+        mine = this + ([x for rr in by_round if rr < 1 for x in by_round.get(rr)] if r == 1 else [])
         for key, v in balance(mine, [line]).items():
             left[key] = left.get(key, 0) + v
         for (app, node), v in left.items():
@@ -1491,7 +1676,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
                                                           f" {calc['nodes'][n][figure]}")
         if line["capped_wei"] != calc["capped_wei"]:
             return outcome(CALCULATOR_DIFFERS, r, f"capped_wei is {line['capped_wei']}, the calculator's {calc['capped_wei']}")
-        found = minted(line, by_round.get(r, []), by_chain, s.in_force, rules=s.candidate)
+        found = minted(line, this, by_chain, s.in_force, rules=s.candidate)
         if found:
             return outcome(found[0], r, found[1])
         if r in scored_differ:
@@ -1525,7 +1710,11 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
     # What a fault excuses: an app's unsettled amount on a node equal to the
     # faces of its lost cohort tickets there. Anything more, or less, is not.
     lost = lost_faces(run)
-    left = {k: v for k, v in balance(acts, rounds).items() if v != lost.get(k, 0)}
+    # balance(acts, rounds): what the loop summed, the acts of rounds without a line added
+    for rr in [rr for rr in by_round if rr > len(rounds)]:
+        for key, v in balance(by_round.get(rr), []).items():
+            left[key] = left.get(key, 0) + v
+    left = {k: v for k, v in left.items() if v != lost.get(k, 0)}
     if live and s.faults:
         found = fault_happened(s, run)
         if found:
@@ -1541,7 +1730,7 @@ def reconcile(s: scenario.Scenario, run: dict, acts: list[dict], rounds: list[di
     if found:
         return outcome(found[0], len(rounds), found[1])
     buys, compared = credited_buys(run), []
-    _, why, differs = ledger_replay(s, acts, rounds, buys, compared=compared)
+    why, differs = ledger_replay(s, acts, rounds, buys, compared=compared)
     if differs:
         return outcome(CALCULATOR_DIFFERS, differs[0], differs[1])
     # Under a candidate, a buy's credited is checked by the replay alone: a replay that stopped before

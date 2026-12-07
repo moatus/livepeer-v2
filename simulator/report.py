@@ -107,7 +107,7 @@ def holders_lpt(s: scenario.Scenario, acts: list[dict], rounds: list[dict], buys
     The buys that credited Claims, `buys`, are steps of the ledger, so a part
     holds what R-28 adds. Or None and the reason."""
     parts: dict[str, int] = {}
-    _, why, differs = record.ledger_replay(s, acts, rounds, buys, parts)
+    why, differs = record.ledger_replay(s, acts, rounds, buys, parts)
     if why or differs:
         return None, why or differs[1]
     return {h: parts.get(h, 0) for h in [o.name for o in s.orchestrators] + [d.name for d in s.delegators]}, None

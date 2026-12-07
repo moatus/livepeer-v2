@@ -228,12 +228,7 @@ def own_round(o: scenario.Orchestrator, rec: record.Record, rr: int, node: dict 
     """An operator's entry of round rr in its own record: its jobs served and
     booked by capability, its cost (the round line's, `node`, else its jobs
     served at the file's cost) and its switches."""
-    served, booked = {}, {}
-    for a in rec.by_round.get(rr, []):
-        if a["act"] == "job" and a["to"] == o.name:
-            booked[a["capability"]] = booked.get(a["capability"], 0) + a["booked_micro_usdc"]
-            if a["outcome"] == "succeeded":
-                served[a["capability"]] = served.get(a["capability"], 0) + 1
+    served, booked = (dict(x) for x in rec.served.get((rr, o.name), ({}, {})))
     costs = {x.capability: x.cost_micro_usdc for x in o.offers + o.may_offer}
     return {"round": rr, "served": served, "booked_micro_usdc": booked,
             "cost_micro_usdc": node["cost"] if node else sum(costs[c] * n for c, n in served.items()),

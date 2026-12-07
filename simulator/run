@@ -59,6 +59,7 @@ file cannot set it, and run.json lists it among the stand-ins.
 from __future__ import annotations
 
 import contextlib
+import gc
 import json
 import os
 import shutil
@@ -185,6 +186,13 @@ def write_status(status: Path | None, folder: Path) -> bool:
     return True
 
 
+# Python's collector makes a full pass over every object it tracks once a quarter more have lasted, and at most
+# once in this many passes over the younger ones (10 by default). A long fast run's model holds millions of objects
+# for the whole run, and its record no longer holds every act beside them: at the default, full passes came four
+# times as often as when it did, a fifth of a 100-node year's time; at 100, about as often as then.
+FULL_PASS_EVERY = 100
+
+
 def fast(path: Path | None, s: scenario.Scenario, status: Path | None = None, folder: Path | None = None,
          text: str | None = None, report: bool = True) -> int:
     """The run the fast way. `folder`, when given, is where the record goes in
@@ -222,18 +230,24 @@ def fast(path: Path | None, s: scenario.Scenario, status: Path | None = None, fo
                 " figure, since every rule counts rounds started (R-18)")
     began = time.monotonic()
     r = 1
+    collector = gc.get_threshold()
+    gc.set_threshold(collector[0], collector[1], FULL_PASS_EVERY)
     try:
         play.play(s, world, rec, say)
         r = 2
         run["buyback"] = world.buy_back(rec.rounds)
         if s.faults:
             run["faults"] = world.fault_record()
+        # The fast model's state, the run's largest, is let go before reconciliation, which reads the record alone.
+        world = None
+        gc.collect()
         run["outcome"] = record.reconcile(s, run, rec.acts, rec.rounds)
     except KeyboardInterrupt:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), "the run was stopped")
     except (world_module.FastWorldError, record.RecordError) as error:
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), str(error))
     finally:
+        gc.set_threshold(*collector)
         rec.write_run()
         rec.close()
     seconds = time.monotonic() - began

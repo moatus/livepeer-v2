@@ -1176,16 +1176,18 @@ def check_owner_accounts(_: scenario.Scenario) -> None:
                    (len(entered) > 0, int(every[owner_on]["lpt_wei"])), (True, sum(int(a["minted_wei"]) for a in entered)))
 
 
-def fast_record(s: scenario.Scenario, text: str, into: Path, w: fast.FastWorld | None = None) -> record.Record:
+def fast_record(s: scenario.Scenario, text: str, into: Path, w: fast.FastWorld | None = None,
+                said=lambda _: None) -> record.Record:
     """The file run the fast way, as `run --fast` runs it, in world `w` when
-    given, into a record folder whose run.json holds its buyback, faults and outcome."""
+    given, into a record folder whose run.json holds its buyback, faults and
+    outcome, what play says to `said`."""
     w = w or fast.FastWorld(s)
     run = json.loads((FORMATS / "run.json").read_text())
     outcome = run.pop("outcome")
     run.update(way="fast", accounts={}, explorer={"block": 0, "chain_block": 0, "names": {}, "rounds": {}},
                **w.run_record(), buyback=None, **({"faults": None} if s.faults else {}), outcome=outcome)
     rec = record.Record(into / f"run-{len(list(into.iterdir()))}", s, text, run)
-    play.play(s, w, rec, say=lambda _: None)
+    play.play(s, w, rec, say=said)
     run["buyback"] = w.buy_back(rec.rounds)
     if s.faults:
         run["faults"] = w.fault_record()
@@ -1198,7 +1200,7 @@ def fast_run(s: scenario.Scenario, text: str, into: Path, w: fast.FastWorld | No
              ) -> tuple[list[dict], list[dict], dict]:
     """fast_record's acts, round lines and outcome."""
     rec = fast_record(s, text, into, w)
-    return rec.acts, rec.rounds, rec.run["outcome"]
+    return list(rec.acts), rec.rounds, rec.run["outcome"]
 
 
 def run_fast(path: Path) -> subprocess.CompletedProcess | None:
@@ -2378,7 +2380,7 @@ def check_fast_stake(_: scenario.Scenario) -> None:
             unclaimed = [rounds[-1]["chain_round"]]  # the last round is claimed by no one
             refused = [dict(a, earned_rounds=unclaimed) if a is later else a for a in moved]
             expect("the ledger refuses the later withdrawal", record.ledger_replay(s, [dict(a, earned_rounds=unclaimed)
-                   if a is later else a for a in acts], rounds)[1] is not None, True)
+                   if a is later else a for a in acts], rounds)[0] is not None, True)
             got = record.reconcile(s, run, refused, rounds)
             expect("the same, with a later withdrawal the ledger refuses",
                    (got["code"], got["round"], part["who"] in got["detail"]), (record.CALCULATOR_DIFFERS, part["round"], True))
@@ -3873,7 +3875,7 @@ def check_cuts_on_schedule(_: scenario.Scenario) -> None:
         expect("buys on schedule at a lowered burn reconcile, each credits, and a claimed round with a buy is withdrawn from",
                (run["outcome"]["code"], credited == {x["chain_round"] for x in buys}, bool(claimed & drawn & credited)),
                (record.RECONCILED, True, True))
-        _, why, differs = record.ledger_replay(s, acts, rounds)
+        why, differs = record.ledger_replay(s, acts, rounds)
         expect("without the buys, the replay pays the holder less than the run did", (why, bool(differs)), (None, True))
         forged = copy.deepcopy(run)
         step = next(x for x in forged["buyback"]["steps"] if "credited" in x)
@@ -4469,7 +4471,7 @@ def check_operator_cash(_: scenario.Scenario) -> None:
         for name, case in cases.items():
             s = scenario.parse(case)
             rec = fast_record(s, case, Path(tmp))
-            got[name] = (s, rec.run, rec.acts, rec.rounds)
+            got[name] = (s, rec.run, list(rec.acts), rec.rounds)
             expect(f"operator-cash.toml, {name}: the fast way, every round", (rec.run["outcome"]["code"], len(rec.rounds)),
                    (record.RECONCILED, 25))
     held = {n: [line["orchestrators"]["atlas"]["cash"]["held"] for line in g[3]] for n, g in got.items()}
@@ -4613,7 +4615,7 @@ def check_operator_cash_market(_: scenario.Scenario) -> None:
             FAILURES.append("a sale to the pool that receives nothing was made")
         except fast.FastWorldError as error:
             expect("a sale to the pool that receives nothing stops the run", "a swap must receive some USDC" in str(error), True)
-    run, acts, rounds = rec.run, rec.acts, rec.rounds
+    run, acts, rounds = rec.run, list(rec.acts), rec.rounds
     expect("operator-cash-market.toml: the fast way, every round", (run["outcome"]["code"], len(rounds)), (record.RECONCILED, 25))
     sales = record.sales_of(acts, {"atlas"})
     expect("operator-cash-market.toml: atlas' sales to the pool, by round and LPT",
@@ -4672,8 +4674,8 @@ def check_operator_cash_market(_: scenario.Scenario) -> None:
     kept.cleanup()
     unsold = [a for a in acts if a is not sales[0]]
     expect("the reconciler: LPT on hand is the replay's less the sales to the pool",
-           (record.ledger_replay(s, acts, rounds, record.credited_buys(run))[2],
-            (record.ledger_replay(s, unsold, rounds, record.credited_buys(run))[2] or (None, ""))[0]), (None, 10))
+           (record.ledger_replay(s, acts, rounds, record.credited_buys(run))[1],
+            (record.ledger_replay(s, unsold, rounds, record.credited_buys(run))[1] or (None, ""))[0]), (None, 10))
 
 
 def fault_run(text: str, into: Path, w: fast.FastWorld | None = None) -> tuple[scenario.Scenario, Path]:
@@ -5281,6 +5283,70 @@ def check_measures(_: scenario.Scenario) -> None:
 SWEEP_COLUMNS = ("rounds,seeds,outcomes,candidate,candidate_says,from_round,to_round,capital_used_mean,capital_used_min,capital_used_max,"
                  "largest_stake_share_max_mean,largest_stake_share_max_min,largest_stake_share_max_max,"
                  "largest_stake_share_end_mean,largest_stake_share_end_min,largest_stake_share_end_max,runs")
+
+
+def check_streamed_acts(_: scenario.Scenario) -> None:
+    """A record's acts read back from acts.jsonl as it is gone through
+    (record.Acts) are its acts, every one, in its order: whole, by round
+    (record.ByRound), by kind, and as holds_together keeps them, as the list
+    of them gives them; also from a copy whose lines are spaced, one with
+    its round not first, and whose rounds interleave. Reconciliation takes
+    the same verdict from either, on the record and on it with a claim taken
+    out. The record holds no round before its last line's, and its running
+    booked less settled is the acts', as are each node's jobs served and
+    booked of each round that an operator's own record reads, and each
+    round's jobs play says. A streamed read that dropped or reordered an
+    act fails here."""
+    path = HERE / "whole-cast.toml"
+    s = scenario.parse(path.read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        said: list[str] = []
+        rec = fast_record(s, path.read_text(), Path(tmp), said=said.append)
+        listed = record.read_lines(rec.folder / "acts.jsonl")
+        run = json.loads((rec.folder / "run.json").read_text())
+        rounds = record.read_lines(rec.folder / "rounds.jsonl")
+        served: dict = {}
+        for a in listed:
+            if a["act"] == "job" and a["to"] is not None:
+                done, booked = served.setdefault((a["round"], a["to"]), ({}, {}))
+                booked[a["capability"]] = booked.get(a["capability"], 0) + a["booked_micro_usdc"]
+                done[a["capability"]] = done.get(a["capability"], 0) + (a["outcome"] == "succeeded")
+        served = {k: ({c: n for c, n in done.items() if n}, booked) for k, (done, booked) in served.items()}
+        jobs = {int(m.group(1)): int(m.group(2)) for m in (re.match(r"  round (\d+) \(.*\): (\d+) job", x) for x in said) if m}
+        expect("the record: no round held before its last line's; its unsettled, each node's jobs served and booked,"
+               " and each round's jobs said, the acts'",
+               ([r for r in rec.by_round if r < rounds[-1]["round"]], rec.unsettled(), rec.served,
+                bool(jobs) and jobs == {r: sum(1 for a in listed if a["act"] == "job" and a["round"] == r) for r in jobs}),
+               ([], {k: v for k, v in record.balance(listed, rounds).items() if v}, served, True))
+        kinds = {a["act"] for a in listed}
+        expect("the record holds jobs (some refused), claims, transfers and withdrawals of parts in more than one round",
+               ({"job", "claim", "transfer", "withdraw-parts"} <= kinds, len({a["round"] for a in listed}) > 2,
+                any(a["act"] == "job" and a["outcome"] != "succeeded" for a in listed)), (True, True, True))
+        later = next(i for i, a in enumerate(listed) if a["round"] == 2)
+        interleaved = listed[:later - 1] + [listed[later], listed[later - 1]] + listed[later + 1:]
+        spaced = Path(tmp) / "spaced.jsonl"
+        spaced.write_text("".join(json.dumps(dict(sorted(a.items())) if i % 3 == 0 else a) + "\n"
+                                  for i, a in enumerate(interleaved)))
+        claim = next(i for i, a in enumerate(listed) if a["act"] == "claim" and a["outcome"] == "succeeded")
+        dropped = Path(tmp) / "dropped.jsonl"
+        dropped.write_text("".join(json.dumps(a, separators=(",", ":")) + "\n" for i, a in enumerate(listed) if i != claim))
+        past = Path(tmp) / "past.jsonl"  # a job booked in a round after the last line, which nothing settles
+        job = next(a for a in listed if a["act"] == "job" and a["booked_micro_usdc"])
+        past.write_text((rec.folder / "acts.jsonl").read_text() + json.dumps(dict(job, round=rounds[-1]["round"] + 1)) + "\n")
+        for name, file in (("as written", rec.folder / "acts.jsonl"), ("spaced and interleaved", spaced),
+                           ("a claim taken out", dropped), ("a job past the last line", past)):
+            acts, want = record.Acts(file), record.read_lines(file)
+            by, by_list = acts.by_round(), record.by_round_of(want)
+            expect(f"{name}: streamed, every act in order; by round; by kind; as holds_together keeps them",
+                   (list(acts), list(by), [by.get(r) for r in by], record.of_kind(acts, "claim", "transfer"),
+                    record.held_acts(s, acts)),
+                   (want, list(by_list), list(by_list.values()), [a for a in want if a["act"] in ("claim", "transfer")],
+                    record.held_acts(s, want)))
+            verdict = record.reconcile(s, run, acts, rounds)
+            expect(f"{name}: reconciled streamed as from the list", verdict, record.reconcile(s, run, want, rounds))
+            if name != "spaced and interleaved":
+                expect(f"{name}: its verdict", verdict["code"], {"as written": record.RECONCILED,
+                       "a claim taken out": record.CALCULATOR_DIFFERS, "a job past the last line": record.INCOMPLETE}[name])
 
 
 def check_sweep(_: scenario.Scenario) -> None:
@@ -5980,6 +6046,7 @@ def steps(s: scenario.Scenario) -> int:
                        ("faults: a down node's validator", check_down_validator),
                        ("owners, and the strategies of attack profiles", check_owners),
                        ("each owner's account, at its scores, terms, entry and announced cut", check_owner_accounts),
+                       ("a record's acts read back as a stream", check_streamed_acts),
                        ("the measures of a run, against live-start worked by hand", check_measures),
                        ("simulator/sweep: its table, and a sweep run again", check_sweep),
                        ("simulator/sweep under a candidate", check_sweep_candidate),
