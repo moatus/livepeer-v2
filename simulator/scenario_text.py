@@ -181,7 +181,8 @@ WORDS = {
     # a delegator
     "lpt": "Stake, LPT", "start_on": "Node it starts on", "chance_millionths": "Chance of a move, millionths",
     "fee_rounds": "Rounds of fees it weighs", "yield_rounds": "Rounds of yield it weighs",
-    "look_every_rounds": "Looks once every, rounds", "least_gain_millionths": "Least gain to move, millionths",
+    "look_every_rounds": "Looks once every, rounds",
+    "look_offset_rounds": "Rounds its first look is moved on by", "least_gain_millionths": "Least gain to move, millionths",
     "placing": "Where its moves go",
     # [buyback] and a trader's trades
     "pool_usdc_micro_usdc": "Pool's USDC at the start, micro-USDC", "pool_lpt": "Pool's LPT at the start, LPT",

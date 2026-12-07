@@ -1,0 +1,45 @@
+# Two entries of holders that each look once a year, in different rounds:
+# formats/README.md, "A delegator's choices", Looking. early's seven
+# members look in rounds 1 to 7 and late's in rounds 211 to 217, once each
+# in the file's 420 rounds.
+name = "staggered-looks"
+seed = 5
+rounds = 420
+
+[capabilities]
+caption = { runner = "hello-world" }
+
+[[orchestrators]]
+name = "atlas"
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 250000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[orchestrators]]
+name = "borealis"
+self_stake_lpt = 1000
+offers = [{ capability = "caption", price_micro_usdc = 300000, capacity = 4, cost_micro_usdc = 60000 }]
+
+[[apps]]
+name = "studio"
+budget_micro_usdc = 100000000
+route = "lowest_price"
+demand = { caption = 3 }
+
+[[delegators]]
+name = "early"
+count = 7
+lpt = 200
+strategy = "follow_fees"
+fee_rounds = 7
+look_every_rounds = 420                   # once a year
+start_on = "borealis"                     # look_offset_rounds 0: rounds 1 to 7
+
+[[delegators]]
+name = "late"
+count = 7
+lpt = 200
+strategy = "follow_fees"
+fee_rounds = 7
+look_every_rounds = 420
+look_offset_rounds = 210                  # rounds 211 to 217
+start_on = "borealis"

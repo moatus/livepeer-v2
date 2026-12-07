@@ -24,6 +24,7 @@ a key it then ignores. A key is added, never renamed.
 | `refused.jsonl` | Job lines of `acts.jsonl` that did not succeed: a job paid and then failed, one the node could not take, and demand no node offers |
 | `run.json` | A live run's `run.json`: what ran, under what, the explorer's figures for each chain round, and the outcome |
 | `moving-stake.toml` | A scenario with `[deployment]`, orchestrator strategies and delegators that move stake |
+| `staggered-looks.toml` | Two entries of holders that look once in 420 rounds, one with `look_offset_rounds`: "A delegator's choices", Looking, worked |
 | `decisions.json` | One round's view of `moving-stake.toml` and the acts each kind of strategy decides from it, with its draws |
 | `stake-acts.jsonl` | Lines of `acts.jsonl` for every act on stake and rewards, succeeded and refused |
 | `claim-round.jsonl` | Two rounds of `moving-stake.toml` in `acts.jsonl` and `rounds.jsonl`: the second holds the nodes' claims of the first and what they minted |
@@ -780,22 +781,30 @@ A delegator's `strategy` is one of:
   against LPT.
 
 **A delegator's choices.** `follow_fees` and `follow_yield` may also give
-three keys, and `wander` the first; `hold` takes none, and a key a strategy
+four keys, and `wander` the first two; `hold` takes none, and a key a strategy
 does not take is `UNKNOWN_FIELD`. A file that gives none moves as before.
 
 | Key | Values | Default |
 |---|---|---|
 | `look_every_rounds` | whole, 1 or more (else `SCENARIO_UNREADABLE`) | 1 |
+| `look_offset_rounds` | whole, 0 or more (else `SCENARIO_UNREADABLE`) | 0 |
 | `least_gain_millionths` | whole, 0 or more | 0 |
 | `placing` | `"largest_gap"` or `"spread"` (else `UNKNOWN_NAME`) | `"largest_gap"` |
 
 - **Looking.** Member i of its entry (1 to `count`; an entry without
-  `count` is member 1) with `look_every_rounds = n` acts only in the file's
-  rounds r with (r − 1) mod n = (i − 1) mod n. In another round it does
-  nothing at all, not even `withdraw-parts`, and takes no draw: its parts
-  wait for its next look, since a part never expires. With `count = 7` and
-  n = 7, member 1 looks in rounds 1, 8, 15, member 2 in 2, 9, 16, and so
-  on: one member a round.
+  `count` is member 1) with `look_every_rounds = n` and
+  `look_offset_rounds = o` acts only in the file's rounds r with
+  (r − 1) mod n = (o + i − 1) mod n. In another round it does nothing at
+  all, not even `withdraw-parts`, and takes no draw: its parts wait for
+  its next look, since a part never expires. With `count = 7`, n = 7 and
+  o = 0, member 1 looks in rounds 1, 8, 15, member 2 in 2, 9, 16, and so
+  on: one member a round. The offset moves the whole entry on by o rounds,
+  its members still in consecutive rounds, so entries that look seldom can
+  look in different rounds: with n = 420, `count = 7` and o = 210, members
+  1 to 7 look in rounds 211 to 217, once each in a year of 420 rounds, and
+  an entry beside it with o = 0 in rounds 1 to 7 (`staggered-looks.toml`).
+  At o = 0 it is the rule without an offset, so a file that gives none
+  looks as before.
 - **Least gain.** With w the weights it moves by (fees for `follow_fees`,
   paid fees for `follow_yield`) and d each node's stake due, a move from
   node f to node t is made only when t pays at least
@@ -825,8 +834,9 @@ sends 60 × min(300, 200) / 600 = 20 LPT to c; `spread` sends
 pays 30 / 600 = 0.05 at a, 0.133 at b and 0.3 at c: at
 `least_gain_millionths = 500000` (half as much again) both pass; at
 2000000 (three times) b fails, 0.133 < 0.15, and only c's 20 moves.
-`../weekly-fifth.toml` writes all three: a fifth of all stake bonded at the
-start in seven holders that each look once in seven rounds and spread.
+`../weekly-fifth.toml` writes all but the offset: a fifth of all stake
+bonded at the start in seven holders that each look once in seven rounds
+and spread.
 
 **Owners.** An entry of `[[orchestrators]]`, `[[apps]]` or `[[delegators]]`
 may give `owner`, a name (not empty, holding no `/`, else

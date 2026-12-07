@@ -131,11 +131,11 @@ def text(cast_of: dict, wallets: int, h: cast.Holders, conditions: cast.Conditio
             left[node] -= placed
             stakes[node] += placed
             wallet_lpt += placed
+    entries, placed = cast.pooled([(f"pool-{names[node]}", rest, names[node]) for node, rest in enumerate(left)], h)
+    tails += entries
     for node, rest in enumerate(left):
-        entries, placed = cast.holders(f"pool-{names[node]}", rest, names[node], h)
-        tails += entries
-        own[node] += rest - placed  # what three equal holders cannot split
-        stakes[node] += placed + own[node]
+        own[node] += rest - placed[node]  # what three equal holders cannot split
+        stakes[node] += placed[node] + own[node]
     fees = [w[0] * w[1] if w else 0 for w in paid]
     p = cast.plan(names, paid, h, conditions)
     lines = cast.head(f"network-active-{cast.decimal(h.active)}", [

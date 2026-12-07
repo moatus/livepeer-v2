@@ -151,11 +151,9 @@ def text(n: int, asked: Fraction, h: cast.Holders, conditions: cast.Conditions =
         f"(as written, {float(written):.6f}); {h.said()}.",
         f"{names[busy]}, of least stake, is paid more than its stake share;",
         "every other node is paid less than its stake share.", *p.said], h)
-    tails, held = [], []
-    for name, stake in zip(names, stakes):
-        entries, placed = cast.holders(f"holders-{name}", stake - stake // 100, name, h)
-        tails += entries
-        held.append(stake - placed)
+    tails, placed = cast.pooled([(f"holders-{name}", stake - stake // 100, name)
+                                 for name, stake in zip(names, stakes)], h)
+    held = [stake - each for stake, each in zip(stakes, placed)]
     lines += cast.market(p, held + [min(stakes)])
     lines += tails
     return "\n".join(lines) + "\n", written

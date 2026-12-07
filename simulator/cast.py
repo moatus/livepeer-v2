@@ -16,10 +16,13 @@ strategy and the rounds it reads, the unbonding wait, rounds and seed; the
 active holders' three choices (formats/README.md, "A delegator's
 choices"), each written into every active entry only when given; and the
 holders a pooled entry is split among (3 by default), so that a look once
-in n rounds is staggered across an entry's members, which is refused
-below n. Inactive stake holds. Every value is whole: a holding's active
-part is floor(holding x share), and what its equal holders cannot split
-goes to the node's own bond.
+in n rounds is staggered across an entry's members. With fewer holders
+than n, the pooled entries that look are staggered too: of the E written,
+the k-th gives look_offset_rounds floor((k - 1) x n / E), so the entries
+look in different rounds of each n (pooled); with as many holders as n or
+more, none gives an offset, and a wallet's entry never does. Inactive stake holds. Every value is whole: a
+holding's active part is floor(holding x share), and what its equal
+holders cannot split goes to the node's own bond.
 
 Conditions on demand (Conditions) are written as `demand_from` steps on the
 apps that pay the nodes, with a comment line saying what was asked; with
@@ -108,6 +111,12 @@ class Holders:
         chose = "".join(f", {key} {value}" for key, value in self.choices())
         held = f"; {self.count} holders a pooled entry" if self.count != HOLDERS else ""
         return f"{moves}{chose}{held}; unbonding {self.unbonding} rounds; {self.rounds} rounds; seed {self.seed}"
+
+    def staggered(self) -> bool:
+        """Whether the rounds between looks, n, are more than a pooled
+        entry's holders, so its members look in only some rounds of each n
+        and the pooled entries are staggered by an offset (pooled)."""
+        return self.look_every_rounds is not None and self.look_every_rounds > self.count
 
     def choices(self) -> list[tuple[str, int | str]]:
         """The choices given, as an active entry writes them."""
@@ -202,9 +211,6 @@ def arguments(argv: list[str], own: dict[str, object]
         raise Usage("--out names the scenario file written")
     if h.get("unbonding", 1) > 840:
         raise Usage("--unbonding takes 1 to 840 rounds (R-25)")
-    if h.get("count", HOLDERS) < h.get("look_every_rounds", 1):
-        raise Usage(f"--holders {h.get('count', HOLDERS)} is fewer than --look-every-rounds"
-                    f" {h['look_every_rounds']}: some rounds no holder of an entry would look")
     holders_ = Holders(**h)
     return holders_, conditions(asked, holders_.rounds), out, given, rest
 
@@ -296,12 +302,13 @@ def split(lpt: int, h: Holders, count: int) -> tuple[int, int]:
     return active, (lpt - active * count) // count
 
 
-def holders(name: str, lpt: int, on: str, h: Holders, count: int | None = None, owner: str | None = None
-            ) -> tuple[list[str], int]:
+def holders(name: str, lpt: int, on: str, h: Holders, count: int | None = None, owner: str | None = None,
+            offset: int | None = None) -> tuple[list[str], int]:
     """The entries of a holding of `lpt` LPT on node `on`, as `count`
     holders (h.count when not given): <name>-active, which follows the
-    strategy with the choices given, and <name>-holding, which holds, each
-    left out when it holds nothing; and the LPT placed."""
+    strategy with the choices given and the offset, when given, and
+    <name>-holding, which holds, each left out when it holds nothing; and
+    the LPT placed."""
     count = h.count if count is None else count
     active, holding = split(lpt, h, count)
     out = []
@@ -312,11 +319,29 @@ def holders(name: str, lpt: int, on: str, h: Holders, count: int | None = None, 
         out += [f"count = {count}"] if count > 1 else []
         out += [f"lpt = {each}", f'strategy = "{strategy}"']
         out += [f"{STRATEGIES[strategy]} = {h.window}"] if strategy in STRATEGIES else []
-        out += [f"{k} = {v}" if isinstance(v, int) else f'{k} = "{v}"'
-                for k, v in h.choices()] if strategy in STRATEGIES else []
+        if strategy in STRATEGIES:
+            for k, v in h.choices():
+                out += [f"{k} = {v}" if isinstance(v, int) else f'{k} = "{v}"']
+                out += [f"look_offset_rounds = {offset}"] if k == "look_every_rounds" and offset is not None else []
         out += [f'start_on = "{on}"']
         out += [f'owner = "{owner}"'] if owner else []
     return out, (active + holding) * count
+
+
+def pooled(holdings: list[tuple[str, int, str]], h: Holders) -> tuple[list[str], list[int]]:
+    """The pooled entries of each holding (name, LPT, node), in order, as
+    holders() writes them, and the LPT each placed. When h.staggered(), the
+    k-th of the E holdings with an active entry gives it look_offset_rounds
+    floor((k - 1) x n / E), n its look_every_rounds: over n rounds every
+    member looks once, and the entries' looks are spread over the n."""
+    looking = [name for name, lpt, _ in holdings if split(lpt, h, h.count)[0] >= 1] if h.staggered() else []
+    offsets = {name: (k * h.look_every_rounds) // len(looking) for k, name in enumerate(looking)}
+    lines, placed = [], []
+    for name, lpt, on in holdings:
+        entries, each = holders(name, lpt, on, h, offset=offsets.get(name))
+        lines += entries
+        placed.append(each)
+    return lines, placed
 
 
 def capital_used(fees: list[int], stakes: list[int]) -> Fraction:

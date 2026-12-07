@@ -245,8 +245,9 @@ class Strategy:
 
 
 LARGEST_GAP, SPREAD = "largest_gap", "spread"
-# How often it looks: member i of its entry acts only in file rounds r with (r - 1) mod n = (i - 1) mod n (delegate()).
-LOOKING = {"look_every_rounds": Option(int, 1, least=1)}
+# How often it looks, and from which round: member i of its entry acts only in file rounds r with
+# (r - 1) mod n = (o + i - 1) mod n, n its look_every_rounds and o its look_offset_rounds (delegate()).
+LOOKING = {"look_every_rounds": Option(int, 1, least=1), "look_offset_rounds": Option(int, 0)}
 # Which moves it makes and where they go (toward()).
 CHOOSING = {"least_gain_millionths": Option(int, 0), "placing": Option(str, LARGEST_GAP, among=(LARGEST_GAP, SPREAD))}
 
@@ -473,8 +474,8 @@ def delegate(delegator: scenario.Delegator, view: View, draw) -> list:
     in a round it does not look in, before anything is read or drawn."""
     strategy = STRATEGIES[delegator.strategy]
     if "look_every_rounds" in strategy.options:
-        every = delegator.option("look_every_rounds")
-        if (view.round - 1) % every != (delegator.member - 1) % every:
+        every, offset = delegator.option("look_every_rounds"), delegator.option("look_offset_rounds")
+        if (view.round - 1) % every != (offset + delegator.member - 1) % every:
             return []
     return strategy.decide(delegator, view, draw)
 
