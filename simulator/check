@@ -5292,11 +5292,12 @@ def check_streamed_acts(_: scenario.Scenario) -> None:
     of them gives them; also from a copy whose lines are spaced, one with
     its round not first, and whose rounds interleave. Reconciliation takes
     the same verdict from either, on the record and on it with a claim taken
-    out. The record holds no round before its last line's, and its running
-    booked less settled is the acts', as are each node's jobs served and
-    booked of each round that an operator's own record reads, and each
-    round's jobs play says. A streamed read that dropped or reordered an
-    act fails here."""
+    out, and on it with a key or an act kind spelled with an escape (an
+    operator's act given a reason is refused either way). The record holds
+    no round before its last line's, and its running booked less settled is
+    the acts', as are each node's jobs served and booked of each round that
+    an operator's own record reads, and each round's jobs play says. A
+    streamed read that dropped, reordered or passed over an act fails here."""
     path = HERE / "whole-cast.toml"
     s = scenario.parse(path.read_text())
     with tempfile.TemporaryDirectory() as tmp:
@@ -5333,8 +5334,16 @@ def check_streamed_acts(_: scenario.Scenario) -> None:
         past = Path(tmp) / "past.jsonl"  # a job booked in a round after the last line, which nothing settles
         job = next(a for a in listed if a["act"] == "job" and a["booked_micro_usdc"])
         past.write_text((rec.folder / "acts.jsonl").read_text() + json.dumps(dict(job, round=rounds[-1]["round"] + 1)) + "\n")
+        # An act kind spelled with an escape, as JSON may: a transfer.
+        moved = next(i for i, a in enumerate(listed) if a["act"] == "transfer")
+        kind = Path(tmp) / "kind.jsonl"
+        kind.write_text("".join(x.replace('"act":"transfer"', '"act":"tr\\u0061nsfer"') if i == moved else x
+                                for i, x in enumerate((rec.folder / "acts.jsonl").read_text().splitlines(keepends=True))))
+        expect("the transfer spelled with an escape: written so, and read back as a transfer",
+               ("\\u0061" in kind.read_text(), record.read_lines(kind)[moved]["act"]), (True, "transfer"))
         for name, file in (("as written", rec.folder / "acts.jsonl"), ("spaced and interleaved", spaced),
-                           ("a claim taken out", dropped), ("a job past the last line", past)):
+                           ("a claim taken out", dropped), ("a job past the last line", past),
+                           ("a transfer spelled with an escape", kind)):
             acts, want = record.Acts(file), record.read_lines(file)
             by, by_list = acts.by_round(), record.by_round_of(want)
             expect(f"{name}: streamed, every act in order; by round; by kind; as holds_together keeps them",
@@ -5346,7 +5355,35 @@ def check_streamed_acts(_: scenario.Scenario) -> None:
             expect(f"{name}: reconciled streamed as from the list", verdict, record.reconcile(s, run, want, rounds))
             if name != "spaced and interleaved":
                 expect(f"{name}: its verdict", verdict["code"], {"as written": record.RECONCILED,
-                       "a claim taken out": record.CALCULATOR_DIFFERS, "a job past the last line": record.INCOMPLETE}[name])
+                       "a claim taken out": record.CALCULATOR_DIFFERS, "a job past the last line": record.INCOMPLETE,
+                       "a transfer spelled with an escape": record.RECONCILED}[name])
+    # A key spelled with an escape: an operator's act given a reason, which only a short operator's has, in a record
+    # with no short operator and no fault, whose kept acts are found without reading every line.
+    path = HERE / "scores-follow-service.toml"
+    s = scenario.parse(path.read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        rec = fast_record(s, path.read_text(), Path(tmp))
+        listed = record.read_lines(rec.folder / "acts.jsonl")
+        run = json.loads((rec.folder / "run.json").read_text())
+        rounds = record.read_lines(rec.folder / "rounds.jsonl")
+        names = {o.name for o in s.orchestrators}
+        given = next(i for i, a in enumerate(listed) if a["who"] in names and a["act"] not in record.HELD_KINDS)
+        reason = Path(tmp) / "reason.jsonl"
+        reason.write_text("".join(x.rstrip()[:-1] + ',"re\\u0061son":"short"}\n' if i == given else x for i, x in
+                                  enumerate((rec.folder / "acts.jsonl").read_text().splitlines(keepends=True))))
+        acts, want = record.Acts(reason), record.read_lines(reason)
+        expect("scores-follow-service: no short operator nor fault; the reason spelled with an escape, and read back",
+               (any(o.strategy == scenario.SHORT for o in s.orchestrators), bool(s.faults),
+                "\\u0061" in reason.read_text(), want[given].get("reason")), (False, False, True, "short"))
+        expect("a reason spelled with an escape: held as from the list", record.held_acts(s, acts), record.held_acts(s, want))
+        expect("a reason spelled with an escape: refused, streamed and from the list",
+               (record.reconcile(s, run, acts, rounds)["code"], record.reconcile(s, run, want, rounds)["code"],
+                record.reconcile(s, run, record.Acts(rec.folder / "acts.jsonl"), rounds)["code"]),
+               (record.INCOMPLETE, record.INCOMPLETE, record.RECONCILED))
+    expect("a line's round, as read, when its round is named twice or spelled with an escape",
+           [record.round_of(x) for x in
+            (b'{"round":1,"round":5}\n', b'{"round":1,"r\\u006fund":5}\n', b'{"round":7,"a":1}\n')],
+           [5, 5, 7])
 
 
 def check_sweep(_: scenario.Scenario) -> None:

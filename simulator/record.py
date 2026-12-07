@@ -867,9 +867,23 @@ def by_round_of(acts) -> dict[int, list[dict]] | ByRound:
 ROUND_FIRST = b'{"round":'  # how an act line the record writes begins
 
 
+def literal(raw: bytes) -> bool:
+    """Whether a line spells every string as its bytes: JSON writes any other
+    spelling of a key or a value (an escape) with a backslash. Only such a
+    line may be passed over for lacking a name, quoted; any other is read."""
+    return b"\\" not in raw
+
+
+def may_hold(raw: bytes, marks: list[bytes]) -> bool:
+    """Whether a line may hold one of these quoted names: it holds one as
+    written, or it is not literal and must be read to tell."""
+    return not literal(raw) or any(m in raw for m in marks)
+
+
 def round_of(raw: bytes) -> int:
-    """An act line's round, from the line as written: its first key, else read."""
-    if raw.startswith(ROUND_FIRST):
+    """An act line's round, from the line as written: its first key when the
+    line is literal and names `round` once, else read."""
+    if raw.startswith(ROUND_FIRST) and literal(raw) and raw.count(b'"round"') == 1:
         end = raw.find(b",", len(ROUND_FIRST))
         if end > 0 and raw[len(ROUND_FIRST):end].lstrip(b"-").isdigit():
             return int(raw[len(ROUND_FIRST):end])
@@ -894,11 +908,11 @@ class Acts:
 
     def of_kind(self, *kinds: str):
         """The acts of these kinds, in the record's order; a line is read only
-        when it holds one of their names, quoted, however it is spaced."""
+        when it may hold one of their names (may_hold), however it is spaced."""
         marks = [b'"' + k.encode() + b'"' for k in kinds]
         with open(self.path, "rb") as f:
             for raw in f:
-                if any(m in raw for m in marks):
+                if may_hold(raw, marks):
                     a = json.loads(raw)
                     if a["act"] in kinds:
                         yield a
@@ -1340,7 +1354,7 @@ def held_acts(s: scenario.Scenario, acts) -> tuple[list[dict], int]:
     out = []
     with open(acts.path, "rb") as f:
         for raw in f:
-            if any(m in raw for m in marks):
+            if may_hold(raw, marks):
                 a = json.loads(raw)
                 if kept(a):
                     out.append(a)
