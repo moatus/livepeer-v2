@@ -21,7 +21,7 @@ or on --workers of them. The seed is not a key --vary takes. A value the
 scenario reader refuses is that grid point's refusal, and so is a run that
 ends INCOMPLETE; the others run.
 
-A sweep's seed changes only the draws a run takes inside it (an app's
+Seeds. A sweep's seed changes only the draws a run takes inside it (an app's
 varied demand, a stake-weighted route, a wandering holder's move): the
 market the file writes, its stakes and its demand, stays as written. A
 cast's --seed (simulator/cast-capital-used, simulator/cast-network) is
@@ -89,6 +89,10 @@ def whole(text: str) -> int | None:
 
 
 def main(argv: list[str]) -> int:
+    if "--help" in argv or "-h" in argv:
+        usage()
+        say("\n" + next(x for x in __doc__.split("\n\n") if x.startswith("Seeds.")))
+        return 0
     if not argv or argv[0].startswith("-"):
         return usage()
     files = []
@@ -152,9 +156,6 @@ def main(argv: list[str]) -> int:
             return usage(f"{file}: {error}" if len(files) > 1 else str(error))
         if ["seed"] in paths[-1]:
             return usage("the seed is not varied with --vary: --seeds gives each grid point its seeds")
-        if (window[1] or read[-1].rounds) > read[-1].rounds or (window[0] or 1) > (window[1] or read[-1].rounds):
-            return usage(f"--from-round {window[0] or 1} to --to-round {window[1] or read[-1].rounds}: the rounds"
-                         f" measured are of {read[-1].name}'s 1 to {read[-1].rounds}, the first not after the last")
         nodes = [o.name for o in read[-1].orchestrators]
         if node is not None and node not in nodes:
             return usage(f"--node {node} is not a node of {read[-1].name}: it has {', '.join(nodes)}")
@@ -174,6 +175,17 @@ def main(argv: list[str]) -> int:
         return 2
 
     grid = list(itertools.product(*(values for _, values in vary)))
+    for file, text, r, at in zip(files, texts, read, paths):  # the window, against each scenario as its point edits it
+        for point in grid if window != [None, None] else ():
+            try:
+                edited = scenario.parse(scenario_text.rewrite(text, list(zip(at, point)))) if at else r
+            except (scenario.ScenarioError, scenario_text.Unplaced, ValueError):
+                continue  # the point's own refusal, its row's
+            first, last = window[0] or 1, window[1] or edited.rounds
+            if last > edited.rounds or first > last:
+                where = (f" at {', '.join(f'{key} {value}' for (key, _), value in zip(vary, point))}" if point else "")
+                return usage(f"--from-round {first} to --to-round {last}: the rounds measured are of {edited.name}'s 1"
+                             f" to {edited.rounds}{where}, the first not after the last")
     points, asked = [], []
     for file, text, r, at in zip(files, texts, read, paths):
         for point in grid:

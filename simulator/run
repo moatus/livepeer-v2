@@ -235,6 +235,7 @@ def fast(path: Path | None, s: scenario.Scenario, status: Path | None = None, fo
         run["outcome"] = record.outcome(record.INCOMPLETE, stopped_in(r, rec), str(error))
     finally:
         rec.write_run()
+        rec.close()
     seconds = time.monotonic() - began
     say(f"  {len(rec.rounds)} round(s) in {seconds:.1f} s, {len(rec.rounds) / max(seconds, 1e-9):,.1f} a second")
     if report:
@@ -339,6 +340,7 @@ def live(path: Path, s: scenario.Scenario, status: Path | None = None, explorer:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         world.close()
         rec.write_run()
+        rec.close()
     leave_report(folder)
     return show(run["outcome"], run)
 

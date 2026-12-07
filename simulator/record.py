@@ -905,6 +905,10 @@ class Record:
         self.last_paid: dict[str, dict[str, str]] = {}
         self.write_run()
 
+    def close(self) -> None:
+        """The record's handle on acts.jsonl closed: no act is written after."""
+        self.acts_file.close()
+
     def write_run(self) -> None:
         check_run(self.run)
         (self.folder / "run.json").write_text(json.dumps(self.run, indent=1) + "\n")

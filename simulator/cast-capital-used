@@ -40,7 +40,11 @@ whatever the seed. The first k = floor(n / 2) nodes are paid more than
 their stake share, F of 10,000 cents a round between them, and the other
 n - k less, 1 - F between them, so capital used is k/n + 1 - F: F = 1 +
 k/n - asked, which reaches k/n (F = 1) to 1 (F = k/n, fees as stakes);
-another share is refused (64). Each favored node is paid the most
+another share is refused (64). Every node is paid at least a cent a
+round, so of that range it reaches about k/n + (n - k)/10,000 to 1 (or
+1 + k/n - k/10,000 where that is less), which is empty past 10,000
+nodes: a share asked that would pay the favored or the other nodes
+less than a cent each is refused (64), saying so and naming the range. Each favored node is paid the most
 whole-job cents up to its even part of F; the others together the cents
 that give the asked share against that, split evenly, each node's cents
 the nearest whole-job cents, what that misses carried to the next; the
@@ -153,6 +157,17 @@ def jobs(cents: int) -> tuple[int, int, int]:
 
 
 SPREAD_LPT = 50_000  # each node's stake in the spread layout
+CENTS = FEES // cast.FACE  # the cents a round of a spread layout
+
+
+def representable(n: int) -> tuple[Fraction, Fraction]:
+    """The capital used a spread layout of n nodes reaches with every node
+    paid at least a cent a round, k = floor(n / 2) favored: the others'
+    (asked - k/n) of the cents at least one each, and the favored ones'
+    (1 + k/n - asked) at least one each, about. Empty (low above high)
+    past CENTS nodes."""
+    k = n // 2
+    return Fraction(k, n) + Fraction(n - k, CENTS), min(Fraction(1), 1 + Fraction(k, n) - Fraction(k, CENTS))
 LAYOUTS = ("one", "spread")
 
 
@@ -166,12 +181,19 @@ def spread(n: int, asked: Fraction) -> tuple[list[int], list[int], Fraction]:
     what that misses carried to the next. Its stakes, cents and capital
     used as written."""
     k = n // 2
+    low, high = representable(n)
+    reach = (f"the spread layout of {n} nodes reaches {float(Fraction(k, n)):.6f} (k/n, k = {k} nodes favored) to 1,"
+             + (f" and pays every node at least a cent a round from {float(low):.6f} to {float(high):.6f}" if low <= high
+                else f" but cannot pay every node a cent a round: {n} nodes is more than {CENTS} cents can pay"))
     if not Fraction(k, n) <= asked <= 1:
-        raise cast.Usage(f"--capital-used {cast.decimal(asked)}: the spread layout of {n} nodes reaches"
-                         f" {float(Fraction(k, n)):.6f} (k/n, k = {k} nodes favored) to 1")
-    each = (1 + Fraction(k, n) - asked) * (FEES // cast.FACE) / k
+        raise cast.Usage(f"--capital-used {cast.decimal(asked)}: {reach}")
+    each = (1 + Fraction(k, n) - asked) * CENTS / k
     favored = [jobs(int(each))[0]] * k
     rest = round((asked - Fraction(k, n)) * sum(favored) / (1 - asked + Fraction(k, n)))
+    if not favored[0] or rest < n - k:
+        group = "favored" if not favored[0] else "other"
+        raise cast.Usage(f"--capital-used {cast.decimal(asked)}: the spread layout would pay its {group} nodes less"
+                         f" than a cent a round each; {reach}")
     others, carry = [], 0
     for i in range(n - k):
         want = rest // (n - k) + (1 if i < rest % (n - k) else 0) + carry
@@ -191,7 +213,8 @@ def text(n: int, asked: Fraction, h: cast.Holders, conditions: cast.Conditions =
     names = [f"node-{i:0{width}d}" for i in range(1, n + 1)]
     if shape == "spread":
         stakes, cents, written = spread(n, asked)
-        reach = f"the spread layout of {n} nodes reaches {float(Fraction(n // 2, n)):.6f} to 1"
+        reach = "the spread layout of {} nodes pays every node a cent a round from {:.6f} to {:.6f}".format(
+            n, *map(float, representable(n)))
         said = [f"Spread layout: every node holds {SPREAD_LPT:,} LPT; the first {n // 2} are paid more than their stake",
                 "share and the others less."]
     else:
@@ -230,6 +253,9 @@ def text(n: int, asked: Fraction, h: cast.Holders, conditions: cast.Conditions =
 
 
 def main(argv: list[str]) -> int:
+    if "--help" in argv or "-h" in argv:
+        print(__doc__.strip().split("\n\n")[1] + "\n\n" + next(x for x in __doc__.split("\n\n") if x.startswith("Seeds.")))
+        return 0
     try:
         h, conditions, out, own, rest = cast.arguments(argv, {"--nodes": None, "--capital-used": None,
                                                               "--layout": None})

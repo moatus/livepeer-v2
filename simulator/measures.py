@@ -155,7 +155,9 @@ def read(folder: Path) -> Run:
 def read_rounds(folder: Path) -> Run:
     """A run folder's scenario, run.json and round lines, each checked
     against the format as record.read checks it, cut to the file's rounds:
-    no act is read, nor the round lines' sums against the acts."""
+    no act is read, nor the round lines' sums against the acts. The lines
+    must be the rounds from 1, in order, and a run that ended must hold
+    every round of its file, or RecordError."""
     folder = Path(folder)
     s = scenario.read(folder / "scenario.toml")
     try:
@@ -166,6 +168,15 @@ def read_rounds(folder: Path) -> Run:
     lines = record.read_lines(folder / "rounds.jsonl")
     for line in lines:
         record.check_round(line)
+    # In place of reconciliation, which reads the acts: the lines are the rounds from 1, in order, and a run
+    # that ended (not INCOMPLETE) holds every round of its file.
+    for i, line in enumerate(lines, 1):
+        if line["round"] != i:
+            raise record.RecordError(f"{folder / 'rounds.jsonl'}: line {i} is round {line['round']}: the lines are the"
+                                     " rounds from 1, in order")
+    if run["outcome"]["code"] != record.INCOMPLETE and len(lines) < s.rounds:
+        raise record.RecordError(f"{folder / 'rounds.jsonl'}: the run ended {run['outcome']['code']} with lines to round"
+                                 f" {len(lines)} of the file's {s.rounds}")
     return Run(folder, s, run, [line for line in lines if line["round"] <= s.rounds], [], lines)
 
 

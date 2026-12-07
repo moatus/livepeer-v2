@@ -73,8 +73,13 @@ price too low for the share asked, is refused (64).
   paid node anew (drift_prices) so whole jobs follow the shares closely:
   the share that changed hands in each full month, between the whole-job
   fees of rounds 1 and 31, 31 and 61 and so on, is printed and written in
-  the comment, and must be within TURNOVER_TOLERANCE of the share asked
-  when drift is the only condition, or the cast is refused (64). Shares
+  the comment, and must be within TURNOVER_TOLERANCE of the share asked,
+  or the cast is refused (64). With a ramp or a shock as well, that holds
+  for each full month that ends before the round the other condition
+  first moves fees in (the ramp's first round, the shock's round); the
+  months after are printed as written, since the other condition moves
+  fees too. The SHOWN_MISSES nodes whose share misses most in some round
+  are printed with that miss. Shares
   drift from where fees are, independent of stake, so a path may heal or
   worsen capital used: each command prints capital used round by round
   were no holder to move.
@@ -105,6 +110,7 @@ MILLION = 10**6
 MOST_REDRAWS = 20  # seeded redraws of a month's drift direction before the cast is refused
 SAMPLES = 200  # drawn directions sigma is solved over
 DRIFT_FACES = 10  # the most faces a drift cast prices a job at, where its round-1 fees allow
+SHOWN_MISSES = 3  # the nodes whose largest miss of their share a drift cast prints, largest first
 TURNOVER_TOLERANCE = Fraction(5, 1000)  # of all fees: each full month's realized turnover within it of the asked
 
 
@@ -392,10 +398,15 @@ class Plan:
 def normal(seed: int, name: str, month: int | str, redraw: int = 0) -> float:
     """A standard normal draw: the inverse normal of the uniform the first 8
     bytes, big-endian, of SHA-256 of `<seed>/<name>/<month>/drift` give
-    ((x + 1/2) / 2^64), `/retry/<j>` appended for the j-th redraw."""
+    ((x + 1/2) / 2^64), `/retry/<j>` appended for the j-th redraw. A
+    uniform that rounds to 1.0 as a float (the top 1,024 values of x) has
+    no inverse: `/again` is appended and the hash taken again."""
     key = f"{seed}/{name}/{month}/drift" + (f"/retry/{redraw}" if redraw else "")
-    x = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")
-    return statistics.NormalDist().inv_cdf((x + 0.5) / 2**64)
+    while True:
+        u = (int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big") + 0.5) / 2**64
+        if u < 1.0:
+            return statistics.NormalDist().inv_cdf(u)
+        key += "/again"
 
 
 def direction(s: dict[int, Fraction], z: dict[int, float], sigma: float) -> dict[int, Fraction]:
@@ -578,9 +589,13 @@ def plan(names: list[str], paid: list[tuple[int, int] | None], h: Holders, c: Co
         prices = drift_prices(prices, base, target)
     jobs = [[0] * len(prices) for _ in range(rounds)]
     worst = Fraction(0)
-    fitted = drift_jobs(target, prices, c.drift) if drift and not (c.ramp or c.shock) else None
+    # Drift alone up to the round a ramp or a shock first moves fees (the ramp's first round, the shock's round):
+    # its rounds are fitted, and its full months held to the share asked; the months after are as written.
+    until = min(([c.ramp[3]] if c.ramp else []) + ([c.shock[2]] if c.shock else []), default=rounds + 1)
+    fitted = drift_jobs(target[:until - 1], prices, c.drift) if drift else []
+    per_node: dict[int, tuple[Fraction, int]] = {}  # each checked node's largest miss of its share, and its round
     for r in range(rounds):  # a round whose fees all go is written with no jobs
-        if fitted:
+        if r < len(fitted):
             jobs[r] = fitted[r]
             miss = max(share_miss(jobs[r], prices, target[r], i) for i in checked)
         else:
@@ -591,6 +606,12 @@ def plan(names: list[str], paid: list[tuple[int, int] | None], h: Holders, c: Co
                         f" cannot be written in whole jobs at the prices within {decimal(SHARE_TOLERANCE)}:"
                         f" {float(miss):.6f} off at best")
         worst = max(worst, miss)
+        if drift:
+            fees, aim = [j * (p or 0) for j, p in zip(jobs[r], prices)], sum(target[r])
+            for i in checked:
+                x = abs(Fraction(fees[i], sum(fees) or 1) - target[r][i] / aim) if aim else Fraction(0)
+                if x > per_node.get(i, (-1, 0))[0]:
+                    per_node[i] = (x, r + 1)
         busy = [i for i, j in enumerate(jobs[r]) if j > CAPACITY]
         if said and busy:
             i = busy[0]
@@ -604,18 +625,22 @@ def plan(names: list[str], paid: list[tuple[int, int] | None], h: Holders, c: Co
     if drift:
         months = [changed_hands([js[r - MONTH] * (p or 0) for js, p in zip(jobs, prices)],
                                 [js[r] * (p or 0) for js, p in zip(jobs, prices)]) for r in range(MONTH, rounds, MONTH)]
-        held = not (c.ramp or c.shock)
-        far = [i for i, x in enumerate(months) if abs(x - c.drift) > TURNOVER_TOLERANCE]
-        if held and far:
+        held = [i for i in range(len(months)) if MONTH * (i + 1) + 1 < until]  # month i + 1 ends in that round
+        far = [i for i in held if abs(months[i] - c.drift) > TURNOVER_TOLERANCE]
+        if far:
             raise Usage(f"--drift {decimal(c.drift)}: month {far[0] + 1}'s fee share changing hands in whole jobs,"
                         f" {float(months[far[0]]):.6f}, is not within {decimal(TURNOVER_TOLERANCE)} of it")
         each = " ".join(f"{float(x):.4f}" for x in months)
         line = (f"Drift as written, in whole jobs: fee share changing hands in each of the {len(months)} full months"
                 f" {each}" + (f" (min {float(min(months)):.4f}, mean {float(sum(months) / len(months)):.4f},"
                               f" max {float(max(months)):.4f})" if months else "")
-                + (f", each within {decimal(TURNOVER_TOLERANCE)} of {decimal(c.drift)}" if held else
-                   ", with the ramp's or the shock's moves in them") + f"; largest miss of a node's share"
-                f" {float(worst):.6f}; {drift.redraws} redraw(s).")
+                + (f", each within {decimal(TURNOVER_TOLERANCE)} of {decimal(c.drift)}" if len(held) == len(months) else
+                   f", {'none' if not held else f'months 1 to {len(held)}'} held within {decimal(TURNOVER_TOLERANCE)} of"
+                   f" {decimal(c.drift)}, those after as written, with the {'ramp' if c.ramp and until == c.ramp[3] else 'shock'}"
+                   f"'s moves from round {until}") + "; the largest misses of a node's share "
+                + ", ".join(f"{names[i]} {float(x):.6f} (round {r})" for i, (x, r) in
+                            sorted(per_node.items(), key=lambda kv: (-kv[1][0], kv[0]))[:SHOWN_MISSES])
+                + f"; {drift.redraws} redraw(s).")
         said.append(line)
         printed.append(line)
     return Plan(names, prices, jobs, enters, said, printed)

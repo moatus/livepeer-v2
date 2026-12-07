@@ -14,10 +14,12 @@ import html
 import io
 import dataclasses
 import functools
+import hashlib
 import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -5355,6 +5357,40 @@ def check_sweep(_: scenario.Scenario) -> None:
         beyond = subprocess.run([*command, "--to-round", "9"], capture_output=True, text=True, timeout=FAST_DEADLINE)
         expect("a window beyond the file's rounds", (beyond.returncode, "the rounds measured are of" in beyond.stdout),
                (64, True))
+        # The window is held against each scenario as its grid point edits it: round 3 is beyond the point of 2
+        # rounds, though the file has 3; round 4 is within a point of 4 rounds, though not within the file.
+        short = subprocess.run([*command, "--from-round", "3", "--to-round", "3"], capture_output=True, text=True,
+                               timeout=FAST_DEADLINE)
+        longer = subprocess.run([str(HERE / "sweep"), str(HERE / "two-apps.toml"), "--out", str(Path(tmp) / "longer"),
+                                 "--vary", "rounds", "4", "--workers", "1", "--to-round", "4"], capture_output=True,
+                                text=True, timeout=FAST_DEADLINE)
+        expect("a window against each point's rounds: beyond a shorter point refused, naming it; within a longer one run",
+               (short.returncode, "of two-apps's 1 to 2 at rounds 2," in short.stdout, longer.returncode), (64, True, 0))
+        # The round lines alone, in place of reconciliation: a finished run missing a line, or with its lines out
+        # of order, is not measured.
+        gap = out / "runs" / rows[1]["runs"].split()[0] / "rounds.jsonl"  # a run of 3 rounds
+        gap.write_text("".join(gap.read_text().splitlines(keepends=True)[:1] + gap.read_text().splitlines(keepends=True)[2:]))
+        missing = subprocess.run(windowed.args, capture_output=True, text=True, timeout=FAST_DEADLINE)
+        expect("a finished run missing a round line: the sweep exits 2, naming it",
+               (missing.returncode, "line 2 is round 3: the lines are the rounds from 1, in order" in missing.stdout),
+               (2, True))
+        # live-start stopped after 4 of its 18 rounds: its lines swapped, or its run.json saying it ended.
+        for name, cut, ended in (("swapped", lambda xs: [xs[1], xs[0], *xs[2:]], False), ("ended", list, True)):
+            bad = Path(tmp) / name
+            shutil.copytree(FORMATS / "live-start", bad)
+            (bad / "rounds.jsonl").write_text("".join(cut((bad / "rounds.jsonl").read_text().splitlines(keepends=True))))
+            if ended:
+                run = json.loads((bad / "run.json").read_text())
+                run["outcome"] = record.outcome(record.RECONCILED)
+                (bad / "run.json").write_text(json.dumps(run))
+            try:
+                measures.read_rounds(bad)
+                said = None
+            except record.RecordError as error:
+                said = str(error).split(": ", 1)[1]
+            expect(f"the round lines alone, {name}: refused", said,
+                   {"swapped": "line 1 is round 2: the lines are the rounds from 1, in order",
+                    "ended": "the run ended RECONCILED with lines to round 4 of the file's 18"}[name])
         two = (HERE / "two-apps.toml").read_text()
         made = sweep.run_all([(two, [(["seed"], "100")], 7)], Path(tmp) / "seeded", said=lambda _: None)
         expect("a seed set beside the run's seed", [m.folder for m in made], [None])
@@ -5647,7 +5683,8 @@ def check_cast_conditions(_: scenario.Scenario) -> None:
         expect("a drift: it prints the months and the passive path, and says them and its redraws in the file",
                ("fee share changing hands in each of the 2 full months" in done.stdout,
                 "were no holder to move, capital used would start at" in done.stdout,
-                "# Drift as written, in whole jobs:" in text and "redraw(s)." in text), (True, True, True))
+                "# Drift as written, in whole jobs:" in text and "redraw(s)." in text
+                and "the largest misses of a node's share node-" in text), (True, True, True))
         names = [o.name for o in scenario.parse(text).orchestrators]
         start = [shares[0][n] for n in names]
         stakes = [stake_lpt(scenario.parse(text), n) for n in names]
@@ -5676,6 +5713,32 @@ def check_cast_conditions(_: scenario.Scenario) -> None:
             refused = str(error)
         expect("a drift whole jobs cannot write within 0.005 is refused, naming the month", refused,
                "--drift 0.007: month 1's fee share changing hands in whole jobs, 0.012195, is not within 0.005 of it")
+        # With a shock as well, a month that ends before the shock's round is held to it all the same; those after
+        # are printed as written.
+        try:
+            cast.plan(["a", "b"], [(20, 10 * cast.FACE)] * 2, cast.Holders(rounds=40),
+                      cast.Conditions(drift=Fraction(7, 1000), shock=("a", Fraction(1, 2), 35)))
+            refused = None
+        except cast.Usage as error:
+            refused = str(error)
+        expect("a drift with a shock in round 35: month 1, ending in round 31, still refused outside 0.005", refused,
+               "--drift 0.007: month 1's fee share changing hands in whole jobs, 0.012195, is not within 0.005 of it")
+        mixed = (*used, "--nodes", "11", "--rounds", "91", "--drift", "0.1", "--shock", "node-01", "--shock-share", "0.9",
+                 "--shock-round", "62")
+        done, text = wrote(*mixed)
+        shares = cast_shares(scenario.parse(text)) if text else []
+        expect("a drift with a shock in round 62: months 1 and 2 within 0.005 of 0.1 from the file, and said held",
+               (done.returncode, [abs(changed(shares[r - 30], shares[r]) - Fraction(1, 10)) <= Fraction(5, 1000)
+                                  for r in (30, 60)] if shares else None,
+                "months 1 to 2 held within 0.005 of 0.1, those after as written, with the shock's moves from round 62"
+                in done.stdout), (0, [True, True], True))
+        real = hashlib.sha256
+        with mock.patch.object(cast.hashlib, "sha256", lambda b: real(b) if b.endswith(b"/again") else
+                               mock.Mock(digest=lambda: b"\xff" * 32)):
+            top = cast.normal(1, "a", 1)
+        expect("a uniform that rounds to 1.0 is drawn again from the hash with /again",
+               top, statistics.NormalDist().inv_cdf(
+                   (int.from_bytes(real(b"1/a/1/drift/again").digest()[:8], "big") + 0.5) / 2**64))
         # A month whose first direction is not far enough is drawn again; with no redraw allowed, refused.
         hold = cast.MOST_REDRAWS
         try:
@@ -5793,25 +5856,37 @@ def check_cast_conditions(_: scenario.Scenario) -> None:
         low = wrote(*used, "--nodes", "11", "--layout", "spread", "--capital-used", "0.45")[0]
         expect("the spread layout below k/n is refused, naming its range",
                (low.returncode, "reaches 0.454545 (k/n, k = 5 nodes favored) to 1" in low.stdout), (64, True))
+        under = wrote("cast-capital-used", "--nodes", "11", "--layout", "spread", "--capital-used", "0.455")[0]
+        huge = wrote(*used, "--nodes", "20002", "--rounds", "1", "--layout", "spread")[0]
+        expect("a spread layout that would pay nodes under a cent is refused, saying so and naming what it pays",
+               (under.returncode, "would pay its other nodes less than a cent a round each" in under.stdout,
+                "pays every node at least a cent a round from 0.455145 to 1.000000" in under.stdout,
+                huge.returncode, "would pay its favored nodes less than a cent" in huge.stdout,
+                "cannot pay every node a cent a round: 20002 nodes is more than 10000 cents can pay" in huge.stdout),
+               (64, True, True, 64, True, True))
+        helped = [subprocess.run([str(HERE / c), "--help"], capture_output=True, text=True, timeout=FAST_DEADLINE)
+                  for c in ("cast-capital-used", "cast-network", "sweep")]
+        expect("--help of both casts and the sweep: its usage and what its seeds change",
+               [(x.returncode, "--seed" in x.stdout, "\nSeeds. " in x.stdout) for x in helped], [(0, True, True)] * 3)
         expect("a layout not known", wrote(*used, "--layout", "two")[0].returncode, 64)
         expect("the default layout as before", wrote(*used, "--layout", "one")[1], wrote(*used)[1])
 
-        # cast-network --capital-used: delegated stake moved toward the fees, own bonds as the snapshot gives them.
+        # cast-network --capital-used: delegated stake moved toward the fees, own bonds as the same cast writes them
+        # without it.
         known = json.loads((HERE / "made-up-network-snapshot.json").read_text())
-        own = [max(1, int(Fraction(o["operator_address_stake_in_own_pool_lpt"])))
-               for o in sorted(known["orchestrators"], key=lambda o: o["stake_rank_at_capture"])]
         plain = scenario.parse(wrote(*net)[1])
+        own = [o.self_stake_lpt for o in plain.orchestrators]
         done, text = wrote(*net, "--capital-used", "0.9")
         s = scenario.parse(text) if text else None
         expect("cast-network --capital-used 0.9: its exit, capital used within 0.0001 as read, every own bond the"
-               " snapshot's, all stake as without it, the wallets' share before and after said",
+               " cast's without it, all stake as without it, the wallets' share before and after said",
                (done.returncode, s and abs(used_written(s) - Fraction(9, 10)) <= Fraction(1, 10**4),
                 s and [o.self_stake_lpt for o in s.orchestrators], s and sum(stake_lpt(s, o.name) for o in s.orchestrators),
                 "held 0.3650 of stake before the move" in done.stdout),
                (0, True, own, sum(stake_lpt(plain, o.name) for o in plain.orchestrators), True))
         far = wrote(*net, "--capital-used", "0.2")[0]
         expect("cast-network --capital-used beyond what the move reaches is refused, naming the range",
-               (far.returncode, "reaches 0.500000 to 0.999900" in far.stdout), (64, True))
+               (far.returncode, "reaches 0.500000 to 0.999800" in far.stdout), (64, True))
         alone = json.loads(json.dumps(known))
         for o in alone["orchestrators"]:
             o["live_pool_stake_lpt"] = o["operator_address_stake_in_own_pool_lpt"] = "1000"

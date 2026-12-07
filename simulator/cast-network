@@ -49,8 +49,9 @@ study over other markets writes one cast per seed and sweeps them as
 several files.
 
 --capital-used x starts the network at capital used x instead, by moving
-delegated stake toward the fees, every operator's own bond as the snapshot
-gives it (at least 1 LPT). With S all stake, own_i a node's own bond, d_i
+delegated stake toward the fees, every operator's own bond as the cast
+without --capital-used writes it: the snapshot's in whole LPT, at least
+1, and what its pool's equal holders cannot split. With S all stake, own_i a node's own bond, d_i
 its delegated stake and f_i its share of the fees as written, its target
 is t_i = max(0, f_i S - own_i), the targets scaled to sum to the delegated
 stake; every node moves the same part l of the way, d_i + l (t_i - d_i),
@@ -61,9 +62,10 @@ largest remainders (of equal, the node first by rank). A node's wallets
 keep their bonds where it gains, and where it loses each wallet's bond is
 scaled down with it (floored); the rest is its pool's, and what the pool's
 equal holders cannot split is one more holder, <pool>-rest, that holds, so
-no own bond changes. The file as written is read again and its capital
-used must be within 0.0001 of x, or it is refused (64), naming the range
-l from 0 to 1 reaches.
+no own bond changes. A capital used l from 0 to 1 does not reach is
+refused (64), naming that range; the file as written is read again and
+its capital used must be within 0.0001 of x, or it is refused (64),
+naming the range again.
 
 It prints the cast's starting capital used as written, the stake and fee
 shares of the ten largest nodes, the wallets' share of stake (before and
@@ -150,10 +152,10 @@ def bonds(cast_of: dict, delegated: list[int]) -> list[dict[int, int]]:
     return out
 
 
-def moved(cast_of: dict, fees: list[int], asked: Fraction) -> tuple[list[int], Fraction]:
+def moved(cast_of: dict, fees: list[int], asked: Fraction) -> tuple[list[int], Fraction, tuple[Fraction, Fraction]]:
     """Each node's delegated LPT moved toward the fees so that capital used
-    is `asked` (the module's --capital-used), and the l found. Refused when
-    l from 0 to 1 does not reach it."""
+    is `asked` (the module's --capital-used), the l found, and the capital
+    used l from 0 to 1 reaches. Refused when that does not hold `asked`."""
     own = cast_of["own"]
     d = [max(0, s - o) for s, o in zip(cast_of["stake"], own)]
     total, delegated = sum(own) + sum(d), sum(d)
@@ -177,7 +179,7 @@ def moved(cast_of: dict, fees: list[int], asked: Fraction) -> tuple[list[int], F
     whole = [int(x) for x in exact]
     for i in sorted(range(len(exact)), key=lambda i: (-(exact[i] - whole[i]), i))[:delegated - sum(whole)]:
         whole[i] += 1
-    return whole, b
+    return whole, b, (low, high)
 
 
 def text(cast_of: dict, wallets: int, h: cast.Holders, conditions: cast.Conditions = cast.Conditions(),
@@ -192,39 +194,45 @@ def text(cast_of: dict, wallets: int, h: cast.Holders, conditions: cast.Conditio
             for f in cast_of["fees"]]
     p = cast.plan(names, paid, h, conditions)
     fees = [js[0] * (price or 0) for js, price in zip(p.jobs[:n], p.prices[:n])]  # round 1, at the prices written
+
+    def placing(held: list[dict[int, int]], delegated: list[int]) -> tuple[list[str], list[int], list[int], list[int], int]:
+        """The holders' entries for the wallets' bonds `held` and the pools'
+        rest of `delegated`: the entries, the LPT left to each pool, what its
+        equal holders placed of it, the LPT placed on each node, and the
+        wallets' LPT."""
+        left, stakes, tails, wallet_lpt = list(delegated), [0] * n, [], 0
+        for i, on in enumerate(held, 1):
+            wallet = f"wallet-{i:02d}"
+            for node, bond in on.items():
+                entries, placed = cast.holders(f"{wallet}-{names[node]}", bond, names[node], h, count=1, owner=wallet)
+                tails += entries
+                left[node] -= placed
+                stakes[node] += placed
+                wallet_lpt += placed
+        entries, placed = cast.pooled([(f"pool-{names[node]}", rest, names[node]) for node, rest in enumerate(left)], h)
+        return tails + entries, left, placed, [s + x for s, x in zip(stakes, placed)], wallet_lpt
+
     own = list(cast_of["own"])
     delegated = [max(0, s - o) for s, o in zip(cast_of["stake"], own)]
-    before = sum(sum(b.values()) for b in bonds(cast_of, delegated))
+    held = bonds(cast_of, delegated)
+    tails, left, placed, stakes, wallet_lpt = placing(held, delegated)
+    own = [o + x - y for o, x, y in zip(own, left, placed)]  # what a pool's equal holders cannot split: its own bond's
     printed = []
-    if asked is None:
-        held = bonds(cast_of, delegated)
-    else:
-        target, lam = moved(cast_of, fees, asked)
+    if asked is not None:  # the own bonds as without it, and the delegated stake moved
+        before = sum(sum(b.values()) for b in held)
+        delegated = [max(0, s - o) for s, o in zip(cast_of["stake"], own)]
+        target, lam, reach = moved(dict(cast_of, own=own), fees, asked)
         held = [{node: b if target[node] >= delegated[node] else b * target[node] // delegated[node]
-                 for node, b in on.items()} for on in bonds(cast_of, delegated)]
+                 for node, b in on.items()} for on in held]
         printed.append(f"  delegated stake moved {float(lam):.6f} of the way toward the fees: the {wallets} largest"
                        f" wallets held {before / sum(cast_of['stake']):.4f} of stake before the move")
-        delegated = target
-    left = list(delegated)  # delegated, still to place
-    stakes = [0] * n  # as written: the holders' LPT, then the own bond
-    tails, wallet_lpt = [], 0
-    for i, on in enumerate(held, 1):
-        wallet = f"wallet-{i:02d}"
-        for node, bond in on.items():
-            entries, placed = cast.holders(f"{wallet}-{names[node]}", bond, names[node], h, count=1, owner=wallet)
-            tails += entries
-            left[node] -= placed
-            stakes[node] += placed
-            wallet_lpt += placed
-    entries, placed = cast.pooled([(f"pool-{names[node]}", rest, names[node]) for node, rest in enumerate(left)], h)
-    tails += entries
-    for node, rest in enumerate(left):
-        if asked is not None and rest > placed[node]:  # own bonds as the snapshot gives them: one more holder
-            tails += ["", "[[delegators]]", f'name = "pool-{names[node]}-rest"', f"lpt = {rest - placed[node]}",
-                      'strategy = "hold"', f'start_on = "{names[node]}"']
-        elif asked is None:
-            own[node] += rest - placed[node]  # what three equal holders cannot split
-        stakes[node] += rest + own[node] if asked is not None else placed[node] + own[node]
+        tails, left, placed, stakes, wallet_lpt = placing(held, target)
+        for node, rest in enumerate(left):
+            if rest > placed[node]:  # the own bonds as without it: one more holder
+                tails += ["", "[[delegators]]", f'name = "pool-{names[node]}-rest"', f"lpt = {rest - placed[node]}",
+                          'strategy = "hold"', f'start_on = "{names[node]}"']
+                stakes[node] += rest - placed[node]
+    stakes = [s + o for s, o in zip(stakes, own)]
     lines = cast.head(f"network-active-{cast.decimal(h.active)}", [
         f"Written by simulator/cast-network from a network snapshot: {n} active nodes, by stake rank;",
         f"stake and fee shares over its {cast_of['rounds']} rounds wholly in its window; the {wallets} largest wallets",
@@ -236,7 +244,8 @@ def text(cast_of: dict, wallets: int, h: cast.Holders, conditions: cast.Conditio
         got = used_as_read(written)
         if abs(got - asked) > ACCURACY:
             raise cast.Usage(f"--capital-used {cast.decimal(asked)}: the file as written gives {float(got):.6f}, not"
-                             f" within {cast.decimal(ACCURACY)}")
+                             f" within {cast.decimal(ACCURACY)}; moving delegated stake toward the fees reaches"
+                             f" {float(reach[0]):.6f} to {float(reach[1]):.6f} before the stakes are whole LPT")
     printed += [f"  {x}" for x in p.printed]
     passive = cast.passive(p, stakes + [min(stakes)])
     return written, {"names": names, "stakes": stakes, "fees": fees, "wallet_lpt": wallet_lpt,
@@ -260,6 +269,9 @@ def used_as_read(text: str) -> Fraction:
 
 
 def main(argv: list[str]) -> int:
+    if "--help" in argv or "-h" in argv:
+        print(__doc__.strip().split("\n\n")[1] + "\n\n" + next(x for x in __doc__.split("\n\n") if x.startswith("Seeds.")))
+        return 0
     try:
         h, conditions, out, given, rest = cast.arguments(argv, {"--wallets": None, "--capital-used": None})
         if len(rest) != 1:
