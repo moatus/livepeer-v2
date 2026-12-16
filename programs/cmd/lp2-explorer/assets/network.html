@@ -1,25 +1,25 @@
-{{define "content"}}<div class="title"><h1>Network</h1><p class="sub">The economy at a glance, every figure read at one block.</p></div>
+{{define "content"}}<div class="title"><h1>Network</h1><p class="sub">Fees, stake and token supply at the same block.</p></div>
 {{with $.Doc.ComputedCheck}}{{if .Disagreeing}}<div class="card alarm" role="alert"><strong>{{if eq (len .Disagreeing) 1}}A round disagrees{{else}}{{len .Disagreeing}} rounds disagree{{end}} with the chain:</strong> {{range $i, $r := .Disagreeing}}{{if $i}}, {{end}}<a href="/rounds/{{$r}}">round {{$r}}</a>{{end}}. A payment the chain recorded is not the rulebook's figure from the explorer's inputs, so the round's computed figures are withheld.</div>
 {{end}}{{end}}<section>
 <div class="hero">
 <div class="card round">{{with $.Clock}}{{ring 96 8 .Progress}}<div><div class="big">Round {{.Round}}</div><div class="s">{{.Into}} of {{.Length}} blocks into the round</div>{{else}}{{ring 96 8 0}}<div><div class="big">Round {{$.Num $.Doc.Round}}</div>{{end}}<div class="s">It started at block {{$.Num $.Doc.RoundStartBlock}}, {{$.When $.Doc.RoundStartTime}}</div><div class="s">Fees this round {{$.USDC $.Doc.TotalFees}} · total stake {{$.LPT $.Doc.TotalStake}}</div></div></div>
 <div class="kpis three">
-<div><span class="k">Fees, last ended round</span><span class="v">{{$.USDC $.Doc.Headline.FeesLastRound}}</span><span class="s">{{with $.Doc.FeeFlow.LastRound}}<a href="/rounds/{{.Round}}">Round {{.Round}}</a>, paid by apps{{else}}No round has ended yet{{end}}</span></div>
-<div><span class="k">Fees, all-time</span><span class="v">{{$.USDC $.Doc.Headline.Fees}}</span><span class="s">Paid by apps</span></div>
-<div><span class="k">LPT supply now</span><span class="v">{{$.LPT $.Doc.Headline.Supply}}</span><span class="s">Test LPT's total supply</span></div>
-<div><span class="k">LPT minted, all-time</span><span class="v">{{$.LPT $.Doc.Headline.Minted}}</span><span class="s">To nodes, validators and the treasury</span></div>
-<div><span class="k">LPT burned, all-time</span><span class="v">{{$.LPT $.Doc.Headline.Burned}}</span><span class="s">By buys, and what nodes did not earn of what was bought</span></div>
-<div><span class="k">Net change in LPT supply</span><span class="v">{{$.Signed $.Doc.Headline.Net}}</span><span class="s">Minted less burned</span></div>
+<div><span class="k">Last round’s fees</span><span class="v">{{$.USDC $.Doc.Headline.FeesLastRound}}</span><span class="s">{{with $.Doc.FeeFlow.LastRound}}<a href="/rounds/{{.Round}}">Round {{.Round}}</a>{{else}}No round has ended yet{{end}}</span></div>
+<div><span class="k">Total fees</span><span class="v">{{$.USDC $.Doc.Headline.Fees}}</span><span class="s">Paid by apps</span></div>
+<div><span class="k">Current supply</span><span class="v">{{$.LPT $.Doc.Headline.Supply}}</span></div>
+<div><span class="k">LPT minted, all-time</span><span class="v">{{$.LPT $.Doc.Headline.Minted}}</span></div>
+<div><span class="k">LPT burned, all-time</span><span class="v">{{$.LPT $.Doc.Headline.Burned}}</span></div>
+<div><span class="k">Net supply change</span><span class="v">{{$.Signed $.Doc.Headline.Net}}</span></div>
 </div>
 </div>
 </section>
-<section><div class="head"><h2>MFS balance: how well work and stake match</h2><p>{{with $.Doc.MFS}}Rounds {{.From}} to {{.To}}: the {{.Counted}} of the last {{mfsRounds}} ended rounds that had fees and stake.{{else}}The last {{mfsRounds}} ended rounds that had fees and stake.{{end}} A node's reward share is the smaller of its share of the fees and its share of the stake (R-08). A round's balance is the sum of its nodes' reward shares: 100 % when every node's share of the work equals its share of the stake, less as they drift apart.</p></div>
+<section><div class="head"><h2>MFS balance: how well work and stake match</h2><p>{{with $.Doc.MFS}}Rounds {{.From}} to {{.To}}. {{.Counted}} {{if eq .Counted 1}}round had{{else}}rounds had{{end}} both fees and stake. {{end}}Balance reaches 100% when each node’s share of fees matches its share of stake.</p></div>
 <div class="card">{{with $.Doc.MFS}}<div class="mfsgrid"><div class="mfswrap"><h3>{{mfsTitle}}</h3>{{mfs $.MFS}}<p class="dim small">The dots are each node's shares over rounds {{.From}} to {{.To}} taken together; the balance is counted round by round.</p></div>
-<div><div class="balancefig"><span class="k">Balance, the mean of the rounds' {{template "balancemark"}}</span><span class="v">{{$.Share .Balance}}</span><span class="s">The rest, {{$.Rest .Balance}} of the nodes' pool, is never minted because of the cap</span></div>
+<div><div class="balancefig"><span class="k">Average round balance {{template "balancemark"}}</span><span class="v">{{$.Share .Balance}}</span><span class="s">The cap leaves {{$.Rest .Balance}} of the nodes’ reward pool unminted.</span></div>
 <p class="formula">reward share = min(fee share, stake share)</p>
 <table class="mfstable"><tr><th>Node</th><th class="n">Fee share</th><th class="n">Stake share</th><th class="n">Reward share</th><th>Capped by</th></tr>
 {{range $.MFSRows}}<tr>{{if .Others}}<td>{{.Label}}</td><td></td><td></td><td class="n">{{$.Short .Reward}}</td><td></td>{{else}}<td><a href="/orchestrators/{{.Named.Address.Hex}}" title="{{.Named.Address.Hex}}">{{nameOf .Named}}</a></td><td class="n {{if .FeeSmaller}}pick{{else}}drop{{end}}">{{$.Short .Fee}}</td><td class="n {{if .StakeSmaller}}pick{{else}}drop{{end}}">{{$.Short .Stake}}</td><td class="n pick">{{$.Short .Reward}}</td><td>{{.Caps}}</td>{{end}}</tr>
-{{end}}<tr class="tot"><td colspan="3">All nodes: the balance, the mean of the rounds'</td><td class="n pick">{{$.Short .Balance}}</td><td></td></tr></table></div></div>
+{{end}}<tr class="tot"><td colspan="3">Average round balance</td><td class="n pick">{{$.Short .Balance}}</td><td></td></tr></table></div></div>
 <div class="head chart-head"><h3>The balance in each round</h3><p>Each of the last {{48}} ended rounds: a bar's height is the round's balance out of 100 %; the dashed line is 100 %, and a round with no fees or no stake leaves a gap. Each bar opens its round's page.</p></div>
 {{balanceChart .Rounds}}
 {{else}}<p class="empty">{{if $.Read}}No ended round of the last {{mfsRounds}} had fees and stake{{else}}{{$.Missing}}{{end}}</p>{{end}}</div></section>
