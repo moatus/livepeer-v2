@@ -1,0 +1,178 @@
+"""Checks of the request page, over HTTP, on the real traffic service's limits.
+
+    python3 demo/test_request_ui.py
+
+Needs aiohttp. The service's own Traffic takes every call; only the node it
+would pay is replaced, so nothing is bought and no wallet or network is used.
+"""
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from aiohttp import FormData, web
+from aiohttp.test_utils import TestClient, TestServer
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "simulator")]
+
+import request_ui
+
+# Under another name, as the service runs: as __main__, not network_traffic.
+spec = importlib.util.spec_from_file_location("traffic_service", HERE / "network_traffic.py")
+service = sys.modules["traffic_service"] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(service)
+
+TEMPLATE = "<$kind|$error|$text|$calls/$budget>"
+LINE = "The band plays on."
+
+
+class RequestPageTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        template = Path(self.dir.name, "page.html")
+        template.write_text(TEMPLATE)
+        patch = mock.patch.object(request_ui, "PAGE", template)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        self.activity = Path(self.dir.name, "activity.jsonl")
+        self.traffic = service.Traffic({
+            "activity": str(self.activity), "max_calls": 3, "every_s": 1,
+            "tickets": {"Subtitles": [], "Clips": []}, "payers": {"Subtitles": "0xa", "Clips": "0xb"},
+        }, None, None, None, None)
+        self.traffic.node_for = lambda app: {"name": "Test", "node": "0xc", "app": app, "url": ""}
+        self.traffic.classify = mock.AsyncMock(return_value=(200, "music"))
+        self.traffic.ask = mock.AsyncMock(return_value=(200, "done", None))
+        app = web.Application(client_max_size=16 << 10)
+        app.add_routes([web.get("/status", self.traffic.status), web.post("/call", self.traffic.requested)])
+        request_ui.install(app, self.traffic)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.origin = str(self.client.make_url("")).rstrip("/")
+
+    async def send(self, fields, **headers):
+        answer = await self.client.post("/send", data=fields, headers=headers, allow_redirects=False)
+        return answer, await answer.text()
+
+    def records(self):
+        return [json.loads(x) for x in self.activity.read_text().splitlines()] if self.activity.exists() else []
+
+    async def test_each_kind_opens_with_an_example(self):
+        for path, kind, text in (("/", "classification", service.SUBTITLES[0]),
+                                 ("/?kind=echo", "echo", service.GREETINGS[0]),
+                                 ("/?kind=frame", "frame", service.SUBTITLES[0]),
+                                 ("/?kind=metadata", "metadata", service.SUBTITLES[0]),
+                                 ("/?kind=%3Cscript%3E", "classification", service.SUBTITLES[0])):
+            answer = await self.client.get(path)
+            self.assertEqual((answer.status, await answer.text()), (200, f"<{kind}||{text}|0/3>"))
+            self.assertNotIn("Access-Control-Allow-Origin", answer.headers)
+
+    async def test_the_real_page_takes_every_value(self):
+        page = HERE / "request.html"
+        if not page.exists():
+            self.skipTest("request.html is not written yet")
+        with mock.patch.object(request_ui, "PAGE", page):
+            answer = await self.client.get("/?kind=echo")
+            text = await answer.text()
+        self.assertEqual(answer.status, 200)
+        self.assertIn(service.GREETINGS[0], text)
+        for name in ("$kind", "$error", "$text", "$calls", "$budget"):
+            self.assertNotIn(name, text)
+
+    async def test_a_sent_form_is_one_call_and_opens_its_record(self):
+        for n, (fields, shown) in enumerate((
+                ({"kind": "classification", "text": "One\r\ntwo"}, "One\ntwo"),
+                ({"kind": "frame", "clip": "orbit", "at_ms": "7999", "text": "unused"}, "Frame of orbit at 8.00 s"),
+                ({"kind": "metadata", "clip": "sunrise", "at_ms": "4000"}, "Details of the clip sunrise")), 1):
+            answer, _ = await self.send(fields, Origin=self.origin)
+            records = self.records()
+            self.assertEqual((answer.status, len(records), records[-1]["input"]), (303, n, shown))
+            self.assertEqual(answer.headers["Location"], f"http://127.0.0.1:18787/activity?id={records[-1]['id']}")
+        self.assertEqual((self.traffic.classify.await_count, self.traffic.ask.await_count), (1, 2))
+
+    async def test_a_frame_time_left_out_is_the_middle(self):
+        await self.send({"kind": "frame", "clip": "orbit"})
+        self.assertEqual(self.traffic.ask.await_args.args[2]["at_ms"], 4000)
+
+    async def test_a_failed_job_still_opens_its_record_and_is_not_retried(self):
+        self.traffic.classify.side_effect = OSError("no route")
+        answer, _ = await self.send({"kind": "classification", "text": LINE})
+        self.assertEqual((answer.status, self.records()[0]["status"]), (303, 502))
+        self.assertEqual(self.traffic.classify.await_count, 1)
+
+    async def test_the_returned_id_cannot_change_the_address(self):
+        self.traffic.call = mock.AsyncMock(return_value={"id": "//x.test/?a=1&b#\r\nc"})
+        answer, _ = await self.send({"kind": "echo", "text": LINE})
+        self.assertEqual(answer.headers["Location"],
+                         "http://127.0.0.1:18787/activity?id=%2F%2Fx.test%2F%3Fa%3D1%26b%23%0D%0Ac")
+
+    async def test_bad_input_sends_nothing(self):
+        for fields in ({}, {"kind": "other"}, {"kind": "echo"}, {"kind": "echo", "text": " "},
+                       {"kind": "classification", "text": "x" * 301}, {"kind": "frame", "clip": "../etc/passwd"},
+                       *({"kind": "frame", "clip": "orbit", "at_ms": at} for at in ("8000", "-1", "1.5", "", "٣")),
+                       {"kind": "metadata"}):
+            answer, text = await self.send(fields)
+            self.assertEqual(answer.status, 400, fields)
+            self.assertIn("|Check the form: ", text)
+        for data, kind, status in ((b"kind=echo&text=" + b"x" * 20000, "application/x-www-form-urlencoded", 413),
+                                   (b"kind=echo&text=hi", "application/x-www-form-urlencoded; charset=nope", 400),
+                                   (b"kind=echo&text=\xff", "application/x-www-form-urlencoded", 400),
+                                   (b'{"kind":"echo","text":"hi"}', "application/json", 400)):
+            answer, _ = await self.send(data, **{"Content-Type": kind})
+            self.assertEqual(answer.status, status, kind)
+        upload = FormData({"kind": "echo"})
+        upload.add_field("text", b"hi", filename="x")
+        self.assertEqual((await self.send(upload))[0].status, 400)
+        self.assertEqual((self.traffic.calls, self.records()), (0, []))
+
+    async def test_a_refused_text_comes_back_escaped(self):
+        typed = '</textarea><script>"$calls' + "x" * 300
+        _, text = await self.send({"kind": "echo", "text": typed})
+        self.assertIn("|&lt;/textarea&gt;&lt;script&gt;&quot;$callsxxx", text)
+
+    async def test_no_node_and_no_budget_are_said_plainly(self):
+        fields = {"kind": "classification", "text": LINE}
+        with mock.patch.object(self.traffic, "node_for", lambda app: None):
+            answer, text = await self.send(fields)
+        self.assertEqual(answer.status, 503)
+        self.assertIn(f"<classification|No node offers this job right now. Nothing was sent. Try again in a moment.|{LINE}|0/3>", text)
+        self.traffic.calls = 3
+        answer, text = await self.send(fields)
+        self.assertEqual(answer.status, 409)
+        self.assertIn("budget of calls is spent", text)
+        self.assertEqual(self.records(), [])
+
+    async def test_an_unexpected_failure_shows_no_internals(self):
+        self.traffic.call = mock.AsyncMock(side_effect=OSError("/secret/path"))
+        with mock.patch("builtins.print"):
+            answer, text = await self.send({"kind": "echo", "text": LINE})
+        self.assertEqual((answer.status, self.traffic.call.await_count), (500, 1))
+        self.assertNotIn("secret", text)
+
+    async def test_other_sites_and_hosts_are_refused_on_every_route(self):
+        job = {"kind": "echo", "text": LINE}
+        for headers in ({"Origin": "http://evil.test"}, {"Origin": "null"}, {"Origin": "http://127.0.0.1:18787"},
+                        {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
+                        {"Host": "evil.test", "Origin": "http://evil.test"}, {"Host": "127.0.0.1.evil.test"}):
+            for path, body in (("/send", {"data": job}), ("/call", {"json": job})):
+                answer = await self.client.post(path, headers=headers, allow_redirects=False, **body)
+                self.assertEqual(answer.status, 403, (path, headers))
+                self.assertNotIn("Access-Control-Allow-Origin", answer.headers)
+        for path in ("/", "/status"):
+            self.assertEqual((await self.client.get(path, headers={"Host": "evil.test"})).status, 403)
+        self.assertEqual(self.traffic.calls, 0)
+
+    async def test_programs_still_use_call_and_status(self):
+        answer = await self.client.post("/call", json={"kind": "echo", "text": LINE})
+        self.assertEqual((answer.status, (await answer.json())["output"]), (200, "done"))
+        self.assertEqual((await (await self.client.get("/status")).json())["calls"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
