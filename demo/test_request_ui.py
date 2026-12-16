@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from aiohttp import FormData, web
+from aiohttp import FormData
 from aiohttp.test_utils import TestClient, TestServer
 
 HERE = Path(__file__).resolve().parent
@@ -48,10 +48,7 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
         self.traffic.node_for = lambda app: {"name": "Test", "node": "0xc", "app": app, "url": ""}
         self.traffic.classify = mock.AsyncMock(return_value=(200, "music"))
         self.traffic.ask = mock.AsyncMock(return_value=(200, "done", None))
-        app = web.Application(client_max_size=16 << 10)
-        app.add_routes([web.get("/status", self.traffic.status), web.post("/call", self.traffic.requested)])
-        request_ui.install(app, self.traffic)
-        self.client = TestClient(TestServer(app))
+        self.client = TestClient(TestServer(service.service(self.traffic)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.origin = str(self.client.make_url("")).rstrip("/")
@@ -147,6 +144,11 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer.status, 409)
         self.assertIn("budget of calls is spent", text)
         self.assertEqual(self.records(), [])
+
+    async def test_a_restart_keeps_the_calls_already_counted(self):
+        await self.send({"kind": "echo", "text": LINE})
+        again = service.Traffic(self.traffic.config, None, None, None, None)
+        self.assertEqual((again.calls, again.config["max_calls"]), (1, 3))
 
     async def test_an_unexpected_failure_shows_no_internals(self):
         self.traffic.call = mock.AsyncMock(side_effect=OSError("/secret/path"))

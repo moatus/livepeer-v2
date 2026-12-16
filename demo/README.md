@@ -85,6 +85,13 @@ Subtitles app sends its jobs through the unmodified inference gateway, and the C
 app sends its own through Builder Core. Each has its own payer and the
 unmodified node's signer, and finds the nodes through the directory.
 
+Two pages open on the machine where `start` was run:
+
+| Page | What it is for |
+|---|---|
+| `http://127.0.0.1:28716/` | Send one job: a line to classify, a frame or the details of a sample clip, or an echo. The form goes through the same apps and the same budget as every other call, and then opens the job's record |
+| `http://127.0.0.1:18787/` | The explorer, which only reads. Its Activity page shows each job beside its settlement |
+
 The apps send a call every 15 seconds (`--every`) and at most 2,000 in all
 (`--calls`), and the payers are funded for that many and no more. Every start
 is fresh: a new chain, new keys and empty records. A node takes part as soon

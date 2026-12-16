@@ -15,8 +15,9 @@ and the Broker's FeeSettled for that ticket hash is its settlement. Nothing
 here claims a settlement: the record says only what the app saw.
 
 Each finished call, failed ones too, is one JSON line of activity.jsonl.
-On a loopback port, GET /status says how many calls there have been, and
-POST /call runs one now and answers with its record:
+On a loopback port, GET / is a form that sends one job (request_ui.py), GET
+/status says how many calls there have been, and POST /call runs one now and
+answers with its record:
 
     {"kind": "classification", "text": "..."}        {"kind": "echo", "text": "..."}
     {"kind": "frame" | "metadata", "clip": "sunrise", "at_ms": 1500}
@@ -42,6 +43,7 @@ from pathlib import Path
 from aiohttp import web
 
 import gateway_app
+import request_ui
 
 SYSTEM = "You review livestream subtitles. Output only the most likely topic: sports, weather, music or cooking."
 SUBTITLES = (
@@ -248,6 +250,13 @@ class Traffic:
         return web.json_response(record)
 
 
+def service(traffic: Traffic) -> web.Application:
+    app = web.Application(client_max_size=16 << 10)
+    app.add_routes([web.get("/status", traffic.status), web.post("/call", traffic.requested)])
+    request_ui.install(app, traffic)
+    return app
+
+
 async def main(config: dict) -> None:
     from livepeer_builder import ActorContext, BuilderEngine, EngineSettings
     from livepeer_builder.runtime.assembly import EngineSupply
@@ -273,9 +282,7 @@ async def main(config: dict) -> None:
             f"http://127.0.0.1:{config['relays']['Subtitles']}", config["directory"]))
         async with await BuilderEngine.create(settings, supply=supply) as engine:
             traffic = Traffic(config, engine, actor, policy, gateway)
-            app = web.Application(client_max_size=16 << 10)
-            app.add_routes([web.get("/status", traffic.status), web.post("/call", traffic.requested)])
-            runner = web.AppRunner(app, access_log=None)
+            runner = web.AppRunner(service(traffic), access_log=None)
             await runner.setup()
             await web.TCPSite(runner, "127.0.0.1", config["port"]).start()
             print("ready", flush=True)
