@@ -1,0 +1,616 @@
+#!/usr/bin/env python3
+"""demo/network: a local Livepeer network that keeps running, on one machine
+or two, with paid jobs you can watch and send.
+
+  demo/network start [--remote HOST --remote-dir DIR] [--every 15] [--calls 2000]
+                          start fresh: a new chain, new keys, no old records
+  demo/network status     what runs, and how many calls have been sent
+  demo/network call classification "Rain is expected tonight."
+  demo/network call frame --clip sunrise --at-ms 3000
+  demo/network call metadata --clip orbit
+  demo/network call echo "Hello"
+                          one paid job now, and its record
+  demo/network explorer   build the explorer again from its sources and restart it
+  demo/network stop       stop everything on both machines; the records stay
+                          until the next start
+
+The hub runs the chain with the full system's contracts, the keeper, the
+on-chain directory, two nodes (Studio, a small language model on CPU, and
+Beacon, an echo), the two apps that pay (network_traffic.py) and the
+explorer. The edge runs the third node, Harbor, with the media worker
+(media_runner.py). With --remote the hub runs on HOST, in DIR, a checkout of
+this same commit there, and the edge here: an SSH connection forwards the
+hub's loopback ports here and Harbor's port there. Nothing listens beyond
+loopback on either machine. Without it both run here.
+
+Each part is a systemd user service (lp2-network-hub, lp2-network-edge,
+lp2-network-explorer), so it outlives the shell that started it. State, logs
+and the throwaway keys are in .cache/network/. LP2_NETWORK_PORT_BASE
+(default 28700) moves the ports, except the explorer's, 18787.
+demo/README.md, "A network that keeps running", says the rest.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+STATE = ROOT / ".cache" / "network"
+BASE = int(os.environ.get("LP2_NETWORK_PORT_BASE", "28700"))
+os.environ["LP2_DEMO_PORT_BASE"] = str(BASE)  # common.py's chain is at the base
+sys.path[:0] = [str(HERE), str(ROOT / "simulator")]
+import common as c  # noqa: E402
+
+EXPLORER_PORT = 18787
+PORTS = {name: BASE + n for n, name in enumerate((
+    "chain", "studio", "studio_metrics", "studio_runner", "beacon", "beacon_metrics", "beacon_runner", "directory",
+    "gateway", "subtitles_signer", "subtitles_metrics", "subtitles_relay", "clips_signer", "clips_metrics",
+    "clips_relay", "control", "traffic", "harbor", "harbor_metrics", "harbor_runner"))}
+UNITS = {"hub": "lp2-network-hub", "edge": "lp2-network-edge", "explorer": "lp2-network-explorer"}
+LPT = 10**18
+
+# The nodes. Each price is one ticket's face less 1 micro-USDC, as the manifest's price is.
+NODES = {
+    "Studio": {"app": "chat", "price": "0.019999", "stake": 1500, "ports": "studio", "payer": "Subtitles"},
+    "Beacon": {"app": "echo", "price": "0.004999", "stake": 800, "ports": "beacon", "payer": "Clips"},
+    "Harbor": {"app": "media", "price": "0.049999", "stake": 1000, "ports": "harbor", "payer": "Clips"},
+}
+MODEL = {"name": "Qwen2.5-0.5B-Instruct, Q4_K_M GGUF", "route": "qwen2.5-0.5b-instruct",
+         "url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/"
+                "9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+         "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"}
+
+SPECS: dict[str, tuple] = {}
+KEYFILES: dict[str, Path] = {}
+launch = c.start
+
+
+def recorded_start(name: str, argv: list[str], cwd: Path | None = None) -> None:
+    """common.start, remembering how, so that keep_up can start it again."""
+    SPECS[name] = (argv, cwd)
+    launch(name, argv, cwd)
+
+
+c.start = recorded_start
+
+
+def tell(text: str) -> None:
+    print(text, flush=True)
+
+
+def keep_up() -> None:
+    for name, process in list(c.PROCS.items()):
+        if process.poll() is not None:
+            if name == "anvil":
+                raise c.Failed("the chain stopped, and its state with it: start the network again")
+            tell(f"{name} exited with status {process.returncode}; starting it again")
+            launch(name, *SPECS[name])
+
+
+def wait(what: str, ready, seconds: float):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        got = ready()
+        if got:
+            return got
+        time.sleep(1)
+    raise c.Failed(f"{what} did not happen within {seconds:.0f} s")
+
+
+def ask(port: int, path: str, body=None, timeout: float = 5):
+    """(status, JSON) from a loopback port, or (None, why)."""
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Content-Type": "application/json"},
+                                     data=None if body is None else json.dumps(body).encode())
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        try:
+            return error.code, json.loads(error.read())
+        except ValueError:
+            return error.code, {"error": str(error)}
+    except (OSError, ValueError) as error:
+        return None, {"error": str(error)}
+
+
+def write(path: Path, value) -> None:
+    """The file whole, or as it was: others read it as it changes."""
+    part = path.with_suffix(".part")
+    part.write_text(json.dumps(value, indent=2) + "\n")
+    part.replace(path)
+
+
+def use_tools() -> None:
+    """Put the pinned Foundry and Go first on the path, installed when missing."""
+    done = subprocess.run([str(ROOT / "tools" / "setup"), "foundry", "go"], stdout=subprocess.PIPE, text=True)
+    if done.returncode != 0:
+        raise c.NotRun("the pinned Foundry and Go could not be installed (tools/setup foundry go)")
+    os.environ["PATH"] = os.pathsep.join([*done.stdout.split(), os.environ["PATH"], str(Path.home() / ".local" / "bin")])
+    c.GO_ENV["PATH"] = os.environ["PATH"]
+
+
+def build(*programs: str) -> None:
+    for name in programs:
+        c.sh(["go", "build", "-o", str(c.RUN / "bin" / name), f"./cmd/{name}"], cwd=ROOT / "programs", env=c.GO_ENV)
+
+
+def set_up(part: str) -> None:
+    c.use("full-local.json")
+    c.MANIFEST["model"].update(MODEL)
+    c.RUN = STATE / part
+    c.RPC_FILE = c.RUN / "rpc-url"
+
+
+# --- a node's operator, on either machine ----------------------------------------
+
+def stake(name: str, *argv: str) -> str:
+    """One lp2-stake action as the node's own key; its output, also logged."""
+    done = subprocess.run([str(c.RUN / "bin" / "lp2-stake"), "--rpc-url", c.RPC, "--keystore-file", str(KEYFILES[name]),
+                           "--keystore-password-file", str(c.RUN / "pw"), "--stake-ledger-address", c.C["StakeLedger"],
+                           "--claims-address", c.C["Claims"], "--registry-address", c.C["Registry"],
+                           "--lpt-address", c.C["TestLPT"], "--controller-address", c.C["Controller"],
+                           "--parameters-address", c.C["Parameters"], *argv],
+                          capture_output=True, text=True)
+    with open(c.RUN / "logs" / "lp2-stake.log", "a") as log:
+        log.write(f"$ {name}: {' '.join(argv)}\n{done.stdout}{done.stderr}")
+    if done.returncode != 0:
+        raise c.Failed(f"lp2-stake {argv[0]} as {name}: {(done.stderr or done.stdout).strip()[-300:]}")
+    return done.stdout
+
+
+def account(name: str) -> None:
+    c.new_key(name)
+    KEYFILES[name] = c.keystore(name, c.RUN / "pw")
+
+
+def operate(name: str, node_bin: Path, join, metadata: str = "") -> None:
+    """Bring one node up as its operator would: register, join, bond, serve
+    and publish the address. Run again on the same network, it keeps the
+    node's key and bond."""
+    node, kept = NODES[name], c.RUN / f"operator-{name}.json"
+    port = PORTS[node["ports"]]
+    url = f"http://127.0.0.1:{port}"
+    if kept.is_file():
+        was = json.loads(kept.read_text())
+        c.KEY[name], c.ADDR[name], KEYFILES[name] = was["key"], was["address"], Path(was["keystore"])
+    else:
+        account(name)
+        stake(name, "register")
+        join({"name": name, "node": c.ADDR[name], "url": url})
+        stake(name, "bond", c.ADDR[name], str(node["stake"] * LPT))
+        write(kept, {"key": c.KEY[name], "address": c.ADDR[name], "keystore": str(KEYFILES[name])})
+    c.MANIFEST["price"]["job_price_usd"] = node["price"]
+    c.start_orchestrator(name.lower(), name, node_bin, KEYFILES[name], c.RUN / "pw", port, PORTS[f"{node['ports']}_metrics"],
+                         runner=(node["app"], node["app"], PORTS[f"{node['ports']}_runner"]), metadata=metadata)
+    c.send(c.KEY[name], c.C["Registry"], "setServiceURI(address,string)", c.ADDR[name], url)
+    tell(f"{name} ({c.ADDR[name]}) serves {node['app']} at {url}, bonded {node['stake']:,} test LPT")
+
+
+def collect(names: list[str]) -> None:
+    """Claim what each node has earned and withdraw its own part."""
+    for name in names:
+        try:
+            stake(name, "claim-due", c.ADDR[name])
+            stake(name, "withdraw-due", c.ADDR[name])
+        except c.Failed as error:
+            tell(str(error))
+
+
+# --- the hub ------------------------------------------------------------------------
+
+class Hub:
+    """What the edge asks the hub for: the network's addresses, and its place in it."""
+
+    def __init__(self):
+        self.nodes: list[dict] = []
+        self.lock = threading.Lock()
+        self.network = {"id": c.rpc("eth_getBlockByNumber", ["0x1", False])["hash"], "contracts": dict(c.C)}
+
+    def publish(self) -> None:
+        """nodes.json for the apps and labels.json for the explorer."""
+        write(c.RUN / "nodes.json", self.nodes)
+        accounts = {c.ADDR[a]: {"name": f"{a} app", "simulated": True} for a in ("Subtitles", "Clips")}
+        accounts |= {n["node"]: {"name": n["name"], "simulated": False} for n in self.nodes}
+        write(c.RUN / "labels.json", {"scenario": "Local demo network", "accounts": accounts})
+
+    def join(self, asked: dict) -> dict:
+        """A registered node's place: test LPT to bond, its payer's earmark
+        (R-21) and its name."""
+        name, node, url = asked["name"], asked["node"], asked["url"]
+        terms = NODES[name]
+        if url != f"http://127.0.0.1:{PORTS[terms['ports']]}":
+            raise ValueError(f"{name} serves on its own loopback port")
+        with self.lock:
+            if not c.call(c.C["Registry"], "isRegistered(address)", node):
+                raise ValueError(f"{node} is not registered")
+            if any(n["node"] == node for n in self.nodes):
+                return {"joined": name}
+            c.send(c.KEY["deployer"], c.C["TestLPT"], "transfer(address,uint256)", node, terms["stake"] * LPT)
+            fund(terms["payer"], 0, 10**6, node)
+            self.nodes = [n for n in self.nodes if n["name"] != name]
+            self.nodes.append({"name": name, "node": node, "url": url, "app": terms["app"]})
+            self.publish()
+        tell(f"{name} joined: {terms['stake']:,} test LPT granted, and {terms['payer']} set 1 USDC aside for it")
+        return {"joined": name}
+
+    def serve(self) -> None:
+        hub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def answer(self, status: int, value) -> None:
+                body = json.dumps(value).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.answer(200, {**hub.network, "nodes": hub.nodes}) if self.path == "/network.json" \
+                    else self.answer(404, None)
+
+            def do_POST(self):
+                if self.path != "/join":
+                    return self.answer(404, None)
+                try:
+                    body = self.rfile.read(min(4096, int(self.headers.get("Content-Length", 0))))
+                    self.answer(200, hub.join(json.loads(body)))
+                except (KeyError, TypeError, ValueError) as error:
+                    self.answer(400, {"error": str(error)})
+                except c.Failed as error:
+                    self.answer(500, {"error": str(error)})
+
+        server = ThreadingHTTPServer(("127.0.0.1", PORTS["control"]), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def fund(payer: str, deposit: int, earmark: int, node: str = "") -> None:
+    """Fresh mock USDC for the payer, put into its account at the Broker."""
+    c.send(c.KEY["deployer"], c.C["MockUSDC"], "mint(address,uint256)", c.ADDR[payer], deposit + earmark)
+    c.sh([str(c.RUN / "bin" / "lp2-fund"), "--rpc-url", c.RPC, "--keystore-file", str(KEYFILES[payer]),
+          "--keystore-password-file", str(c.RUN / "pw"), "--controller-address", c.C["Controller"],
+          "--usdc-address", c.C["MockUSDC"], "--deposit", str(deposit), "--earmark", str(earmark),
+          *(["--node", node] if node else [])])
+
+
+def start_model(model: Path) -> str:
+    """The model's server, held to two CPUs; the metadata the gateway chooses
+    its runner by."""
+    name, port = f"lp2-network-model-{BASE}", PORTS["studio_runner"]
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+    c.CONTAINERS.append(name)
+    c.start("model", ["docker", "run", "--rm", "--name", name, "-p", f"127.0.0.1:{port}:8080", "--cpus", "2",
+                      "--memory", "1400m", "-v", f"{model}:/model.gguf:ro", c.MANIFEST["model"]["server_image"],
+                      "-m", "/model.gguf", "--host", "0.0.0.0", "--port", "8080", "-t", "2", "-tb", "2", "-ngl", "0",
+                      "-c", "1024", "--parallel", "1"])
+    wait("the model's server answering", lambda: ask(port, "/health")[0] == 200, 120)
+    return json.dumps({"runner_contract": 1, "deployment_revision": f"sha256:{MODEL['sha256']}",
+                       "endpoints": {"chat_completions": {"profile": "openai.chat.v2"}},
+                       "model": {"name": MODEL["route"], "source": "hf:Qwen/Qwen2.5-0.5B-Instruct-GGUF"},
+                       "runner_id": "chat"}, separators=(",", ":"))
+
+
+def run_hub(every: float, calls: int) -> None:
+    import upstream
+
+    set_up("hub")
+    c.open_log()
+    (c.RUN / "pw").write_text(os.urandom(32).hex())
+    tell("building the contracts, the node and the programs")
+    c.sh(["forge", "build", "--root", str(ROOT / "contracts")])
+    node_bin, model = c.fetch_node(), c.fetch_model()
+    build("lp2-fund", "lp2-keeper", "lp2-stake", "lp2-responder", "lp2-receipt")
+    python, env = upstream.environment()
+    directory, gateway_python = upstream.directory(), upstream.gateway_environment()
+
+    c.start_chain()
+    for name in ("deployer", "Treasury"):
+        c.new_key(name)
+    for name in ("Keeper", "Subtitles", "Clips"):
+        account(name)
+    c.deploy_system(c.FULL)
+    pool, key = c.MANIFEST["pool"], c.KEY["deployer"]
+    c.send(key, c.C["MockUSDC"], "mint(address,uint256)", c.C["TestPool"], pool["seed_usdc_micro_usdc"])
+    c.send(key, c.C["TestLPT"], "transfer(address,uint256)", c.C["TestPool"], pool["seed_lpt_wei"])
+    c.send(key, c.C["TestPool"], "mint(address)", c.ADDR["deployer"])
+    tell(f"chain {c.MANIFEST['chain']['chain_id']} at {c.RPC}, contracts deployed, the buyback's pool seeded")
+    c.start("keeper", [str(c.RUN / "bin" / "lp2-keeper"), "--rpc-url", c.RPC, "--keystore-file", str(KEYFILES["Keeper"]),
+                       "--keystore-password-file", str(c.RUN / "pw"), "--controller-address", c.C["Controller"],
+                       "--claims-address", c.C["Claims"], "--parameters-address", c.C["Parameters"], "--poll", "1s"])
+    # Enough for every call the budget allows, and no more.
+    for payer in ("Subtitles", "Clips"):
+        dearest = max(float(n["price"]) for n in NODES.values() if n["payer"] == payer)
+        fund(payer, calls * (round(dearest * 10**6) + 1), 0)
+
+    hub = Hub()
+    hub.publish()
+    hub.serve()
+    operate("Studio", node_bin, hub.join, start_model(model))
+    c.start("beacon-runner", [str(c.RUN / "bin" / "lp2-responder"), "--listen", f"127.0.0.1:{PORTS['beacon_runner']}"])
+    operate("Beacon", node_bin, hub.join)
+    for payer in ("Subtitles", "Clips"):
+        c.start_signer(payer, node_bin, KEYFILES[payer], c.RUN / "pw", PORTS[f"{payer.lower()}_signer"],
+                       PORTS[f"{payer.lower()}_metrics"], [])
+    c.start("directory", [str(directory), "--rpc-url", c.RPC, "--listen", f"127.0.0.1:{PORTS['directory']}",
+                          "--controller", c.C["Controller"], "--service-registry", c.C["Registry"],
+                          "--directory-interval", "5s", "--refresh-interval", "5s", "--grants", "127.0.0.1"])
+    write(c.RUN / "traffic.json", {
+        "run": str(c.RUN), "activity": str(c.RUN / "activity.jsonl"), "nodes": str(c.RUN / "nodes.json"),
+        "reader": str(c.RUN / "bin" / "lp2-receipt"), "directory": f"http://127.0.0.1:{PORTS['directory']}/discovery",
+        "payers": {p: c.ADDR[p] for p in ("Subtitles", "Clips")},
+        "signers": {p: PORTS[f"{p.lower()}_signer"] for p in ("Subtitles", "Clips")},
+        "relays": {p: PORTS[f"{p.lower()}_relay"] for p in ("Subtitles", "Clips")},
+        "gateway_port": PORTS["gateway"], "gateway_python": str(gateway_python), "model": MODEL["route"],
+        "port": PORTS["traffic"], "every_s": every, "max_calls": calls})
+    os.environ.update({k: env[k] for k in ("PYTHONPATH", "PYTHONNOUSERSITE")})
+    c.start("traffic", [str(python), "-u", str(HERE / "network_traffic.py"), str(c.RUN / "traffic.json")])
+    write(c.RUN / "explorer.json", [
+        "--rpc-url", c.RPC, "--controller-address", c.C["Controller"], "--parameters-address", c.C["Parameters"],
+        "--stake-ledger-address", c.C["StakeLedger"], "--claims-address", c.C["Claims"],
+        "--usdc-address", c.C["MockUSDC"], "--lpt-address", c.C["TestLPT"], "--first-block", "0",
+        "--index-dir", str(c.RUN / "explorer-index"), "--labels", str(c.RUN / "labels.json"),
+        "--requests-per-second", "100", "--listen", f"127.0.0.1:{EXPLORER_PORT}",
+        "--activity", str(c.RUN / "activity.jsonl")])
+    try:
+        start_explorer()
+    except c.Failed as error:  # the network is worth having without it
+        tell(f"the explorer did not start: {error}")
+    tell("the hub is up")
+    beat(["Studio", "Beacon"])
+
+
+def beat(mine: list[str], still=lambda: True) -> None:
+    """Keep the programs up and collect the nodes' rewards, until stopped."""
+    turn = 0
+    while still():
+        time.sleep(5)
+        keep_up()
+        turn += 1
+        if turn % 6 == 0:
+            collect(mine)
+
+
+def start_explorer() -> None:
+    """The explorer from this checkout's sources, reading the hub's chain."""
+    argv = json.loads((STATE / "hub" / "explorer.json").read_text())
+    c.RUN = STATE / "hub"
+    build("lp2-explorer")
+    binary = c.RUN / "bin" / "lp2-explorer"
+    if "-activity" not in subprocess.run([str(binary), "-h"], capture_output=True, text=True).stderr:
+        argv = argv[:argv.index("--activity")]
+    service("explorer", [str(binary), *argv])
+    tell(f"explorer on http://127.0.0.1:{EXPLORER_PORT}/")
+
+
+# --- the edge -----------------------------------------------------------------------
+
+def tunnel(remote: str) -> None:
+    here = [x for p in (*(PORTS[n] for n in ("chain", "control", "traffic")), EXPLORER_PORT)
+            for x in ("-L", f"127.0.0.1:{p}:127.0.0.1:{p}")]
+    there = ["-R", f"127.0.0.1:{PORTS['harbor']}:127.0.0.1:{PORTS['harbor']}"]
+    c.start("tunnel", ["ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15",
+                       "-o", "ServerAliveCountMax=3", *here, *there, remote])
+
+
+def run_edge(remote: str) -> None:
+    set_up("edge")
+    (c.RUN / "logs").mkdir(parents=True, exist_ok=True)
+    c.LOG = open(c.RUN / "demo.log", "a")
+    node_bin = c.fetch_node()
+    build("lp2-stake")
+    if remote:
+        tunnel(remote)
+
+    def network():
+        keep_up()
+        status, got = ask(PORTS["control"], "/network.json")
+        return got if status == 200 else None
+
+    found = wait("the hub answering", network, 1800)
+    kept = c.RUN / "network.json"
+    if not kept.is_file() or json.loads(kept.read_text())["id"] != found["id"]:  # another chain: nothing carries over
+        for old in [*c.RUN.glob("operator-*.json"), c.RUN / "keys", c.RUN / "harbor"]:
+            shutil.rmtree(old) if old.is_dir() else old.unlink(missing_ok=True)
+        (c.RUN / "pw").write_text(os.urandom(32).hex())
+        c.RPC_FILE.write_text(c.RPC)
+        write(kept, found)
+    c.C.update(found["contracts"])
+
+    def join(asked: dict) -> None:
+        status, got = ask(PORTS["control"], "/join", asked, timeout=60)
+        if status != 200:
+            raise c.Failed(f"the hub refused {asked['name']}: {got}")
+
+    c.start("media-runner", [sys.executable, "-u", str(HERE / "media_runner.py"), "--port", str(PORTS["harbor_runner"])])
+    wait("the media worker answering", lambda: ask(PORTS["harbor_runner"], "/health")[0] == 200, 180)
+    operate("Harbor", node_bin, join)
+
+    def same() -> bool:
+        status, got = ask(PORTS["control"], "/network.json")
+        return status != 200 or got["id"] == found["id"]  # a hub that is away may come back
+
+    beat(["Harbor"], same)
+    raise c.Failed("the hub started a new network: joining it afresh")
+
+
+# --- the commands --------------------------------------------------------------------
+
+def systemctl(*argv: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["systemctl", "--user", *argv], capture_output=True, text=True)
+
+
+def service(part: str, argv: list[str], *options: str) -> None:
+    """Run argv as the part's user service, in place of any before it."""
+    unit = UNITS[part]
+    systemctl("stop", unit)
+    systemctl("reset-failed", unit)
+    passed = [f"--setenv={k}={os.environ[k]}" for k in ("PATH", "SSH_AUTH_SOCK", "LP2_NETWORK_PORT_BASE", "LP2_TOOLS")
+              if k in os.environ]
+    c.sh(["systemd-run", "--user", "--quiet", f"--unit={unit}", "--property=KillMode=mixed", "--property=TimeoutStopSec=40",
+          f"--property=WorkingDirectory={ROOT}", "--property=UMask=0077", *passed, *options, *argv])
+
+
+def log_tail(part: str, lines: int = 15) -> str:
+    return subprocess.run(["journalctl", "--user", "-u", UNITS[part], "-n", str(lines), "-o", "cat", "--no-pager"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def remote_of(args=None) -> dict:
+    if args is not None and args.remote:
+        return {"host": args.remote, "dir": args.remote_dir}
+    kept = STATE / "remote.json"
+    return json.loads(kept.read_text()) if kept.is_file() else {}
+
+
+def over_there(remote: dict, *argv: str) -> int:
+    """This command on the hub's machine."""
+    command = f"cd {shlex.quote(remote['dir'])} && LP2_NETWORK_PORT_BASE={BASE} demo/network {shlex.join(argv)}"
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", remote["host"], command], stdin=subprocess.DEVNULL).returncode
+
+
+def start(args) -> int:
+    if args.remote and not args.remote_dir:
+        raise c.NotRun("--remote needs --remote-dir, the checkout's folder on that machine")
+    use_tools()
+    me = [sys.executable, "-u", str(HERE / "network")]
+    if not args.hub_only:
+        STATE.mkdir(parents=True, exist_ok=True)
+        systemctl("stop", UNITS["edge"])
+        (STATE / "remote.json").unlink(missing_ok=True)
+        if args.remote:
+            write(STATE / "remote.json", {"host": args.remote, "dir": args.remote_dir})
+    if args.remote:
+        if over_there(remote_of(args), "start", "--hub-only", "--every", str(args.every), "--calls", str(args.calls)):
+            return 2
+    else:
+        systemctl("stop", UNITS["explorer"])
+        service("hub", [*me, "hub", "--every", str(args.every), "--calls", str(args.calls)])
+    if args.hub_only:
+        return 0
+    service("edge", [*me, "edge", *(["--remote", args.remote] if args.remote else [])],
+            "--property=Restart=always", "--property=RestartSec=5", "--property=StartLimitIntervalSec=0")
+    tell("starting; the first start on a machine builds the node and takes several minutes")
+    end = time.monotonic() + 1800
+    while time.monotonic() < end:
+        status, got = ask(PORTS["control"], "/network.json")
+        if status == 200 and {n["name"] for n in got["nodes"]} == set(NODES) and ask(PORTS["traffic"], "/status")[0] == 200:
+            tell(f"up: {', '.join(n['name'] for n in got['nodes'])}. Explorer: http://127.0.0.1:{EXPLORER_PORT}/")
+            return 0
+        if not args.remote and systemctl("is-active", UNITS["hub"]).stdout.strip() != "active":
+            tell(f"the hub stopped:\n{log_tail('hub')}")
+            return 1
+        time.sleep(3)
+    tell("not up after 30 minutes; demo/network status says what runs")
+    return 1
+
+
+def stop(args) -> int:
+    for part in ("edge", "explorer", "hub"):
+        systemctl("stop", UNITS[part])
+        systemctl("reset-failed", UNITS[part])
+    remote = remote_of()
+    if remote and not args.hub_only:
+        return over_there(remote, "stop", "--hub-only")
+    tell("stopped")
+    return 0
+
+
+def status(args) -> int:
+    remote = {} if args.hub_only else remote_of()
+    for part in UNITS:
+        if remote and part != "edge" or args.hub_only and part == "edge":
+            continue
+        state = systemctl("is-active", UNITS[part]).stdout.strip()
+        tell(f"{UNITS[part]}: {state}")
+        if state != "active" or part != "explorer":
+            tell("\n".join("    " + line for line in log_tail(part, 4).splitlines()))
+    if remote:
+        over_there(remote, "status", "--hub-only")
+    if not args.hub_only:
+        code, got = ask(PORTS["traffic"], "/status")
+        tell(f"calls: {got['calls']:,} of {got['max_calls']:,}, one every {got['every_s']:g} s" if code == 200
+             else "the apps are not answering")
+    return 0
+
+
+def call(args) -> int:
+    asked = {"kind": args.kind, "clip": args.clip, "at_ms": args.at_ms} | ({"text": args.text} if args.text else {})
+    code, got = ask(PORTS["traffic"], "/call", asked, timeout=150)
+    if code == 200 and "image" in got:
+        picture = STATE / "last-frame.jpg"
+        picture.write_bytes(base64.b64decode(got.pop("image")))
+        got["image_file"] = str(picture)
+    tell(json.dumps(got, indent=2))
+    return 0 if code == 200 and got["status"] == 200 else 1
+
+
+def explorer(args) -> int:
+    remote = remote_of()
+    if remote and not args.hub_only:
+        return over_there(remote, "explorer", "--hub-only")
+    use_tools()
+    start_explorer()
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="demo/network", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="start|status|call|explorer|stop")
+    for name, what in (("start", start), ("status", status), ("stop", stop), ("explorer", explorer), ("call", call),
+                       ("hub", None), ("edge", None)):
+        one = commands.add_parser(name)
+        one.set_defaults(what=what)
+        if name in ("start", "edge"):
+            one.add_argument("--remote", default="", help="the SSH host the hub runs on")
+        if name in ("start", "hub"):
+            one.add_argument("--every", type=float, default=15, help="seconds between the apps' calls")
+            one.add_argument("--calls", type=int, default=2000, help="the most calls this network will ever pay for")
+        if name == "start":
+            one.add_argument("--remote-dir", default="", help="the checkout's folder there")
+        if name in ("start", "status", "stop", "explorer"):
+            one.add_argument("--hub-only", action="store_true", help=argparse.SUPPRESS)
+        if name == "call":
+            one.add_argument("kind", choices=("classification", "frame", "metadata", "echo"))
+            one.add_argument("text", nargs="?", default="")
+            one.add_argument("--clip", default="sunrise", choices=("sunrise", "orbit", "test-pattern"))
+            one.add_argument("--at-ms", type=int, default=0)
+    args = parser.parse_args()
+    try:
+        if args.what:
+            return args.what(args)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        try:
+            run_hub(args.every, args.calls) if args.command == "hub" else run_edge(args.remote)
+        finally:
+            c.cleanup()
+        return 0
+    except c.Failed as error:
+        tell(f"failed: {error}")
+        return 1
+    except Exception as error:
+        if type(error).__name__ not in ("NotRun", "NotReady"):  # common's, and simulator/upstream.py's
+            raise
+        tell(f"could not run: {error}")
+        return 2
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(main())

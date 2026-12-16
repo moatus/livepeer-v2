@@ -308,10 +308,11 @@ def start_model(model: Path) -> None:
 
 
 def start_orchestrator(name: str, node: str, node_bin: Path, keyfile: Path, pw: Path, port: int, metrics: int,
-                       runner: tuple[str, str, int] | None = None) -> None:
+                       runner: tuple[str, str, int] | None = None, metadata: str = "") -> None:
     """The unmodified node's orchestrator for `node`, serving at the
     manifest's price the tiny model, or `runner`: (id, app, port) of a
-    runner on this machine that answers GET /health."""
+    runner on this machine that answers GET /health, listed with
+    `metadata` when it is given."""
     price, chain = MANIFEST["price"], MANIFEST["chain"]
     rid, app, rport = runner or ("llm", "chat", PORT["model"])
     d = RUN / name
@@ -325,6 +326,7 @@ Status = "ready"
 Capacity = 4
 HealthURL = "http://127.0.0.1:{rport}/health"
 HealthCode = 200
+Metadata = {json.dumps(metadata)}
 [Runners.PriceInfo]
 Price = {price['job_price_usd']}
 Currency = "USD"

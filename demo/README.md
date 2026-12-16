@@ -55,6 +55,65 @@ What it does not show: a validator's score is the script's choice, not a
 judgment of work, and the set changes only when someone calls Scores (here
 an opt-in), not whenever stake moves.
 
+## A network that keeps running
+
+`demo/network start` starts a local Livepeer network and leaves it running,
+with paid jobs arriving on their own, so that it can be watched and used
+rather than checked. It runs on one machine, or on two:
+
+```
+demo/network start
+demo/network start --remote HOST --remote-dir DIR     the hub there, the edge here
+demo/network status
+demo/network call frame --clip sunrise --at-ms 3000   one paid job now, and its record
+demo/network call classification "Rain is expected tonight."
+demo/network explorer                                 build and restart the explorer
+demo/network stop
+```
+
+What runs:
+
+| Where | What |
+|---|---|
+| Hub | Anvil with the full system's contracts (`deployments/full-local.json`), the keeper, the on-chain directory, the explorer, two apps that pay, and two nodes: Studio, a 0.5B language model on CPU, and Beacon, an echo |
+| Edge | Harbor, a node serving the media worker (`media_runner.py`) |
+
+Each node is the unmodified node's orchestrator with its own throwaway key.
+It registers, bonds test LPT to itself, publishes its address on the
+Registry, redeems its own tickets, and claims its LPT rewards. The
+Subtitles app sends its jobs through the unmodified inference gateway, and the Clips
+app sends its own through Builder Core. Each has its own payer and the
+unmodified node's signer, and finds the nodes through the directory.
+
+The apps send a call every 15 seconds (`--every`) and at most 2,000 in all
+(`--calls`), and the payers are funded for that many and no more. Every start
+is fresh: a new chain, new keys and empty records. A node takes part as soon
+as the directory lists it. A program that exits is started again, except
+the chain, whose state ends with it.
+
+With `--remote`, HOST needs a checkout of the same commit at DIR, and SSH
+access without a prompt. One SSH connection carries everything between the
+machines, loopback to loopback; nothing listens on any other address. Each
+part is a systemd user service, so it keeps running after the shell closes;
+on a machine where nobody stays logged in, `loginctl enable-linger` must be
+on.
+
+The hub keeps its state in `.cache/network/hub/`: `activity.jsonl`, a JSON
+line for each finished call, failed ones too; `labels.json`, the accounts'
+names; `explorer.json`, the explorer's arguments; and `logs/`. The edge's is
+`.cache/network/edge/`. A record's `ticket` is the hash of the ticket the
+payer signed for that call, read by `lp2-receipt` on its way from the
+signer. It says what was paid with, not that it settled: the node redeems it
+about a minute later, and the Broker's `FeeSettled` event for that hash is
+the settlement. The explorer, on `http://127.0.0.1:18787/`, matches the two.
+A ticket goes with its request, so a job whose runner then fails is recorded
+as failed and still settles.
+
+Prices are 0.02, 0.005 and 0.05 mock USDC a job, and rounds are 50
+one-second blocks. Claims open seven rounds after a round, about six minutes in. The
+buyback waits for an hour of the pool's average price, so its first buy is
+about an hour in. No validators are seated, so nobody scores the work.
+
 ## Paid jobs with no stake
 
 `./dev demo payments` runs paid jobs against the payments rulebook. What it
