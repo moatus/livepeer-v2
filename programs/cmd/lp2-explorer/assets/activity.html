@@ -1,0 +1,105 @@
+{{define "content"}}
+<div class="activity">
+  <div class="title activity-title">
+    <h1>Activity</h1>
+    <a class="activity-control" href="/activity?pause={{if .Doc.Paused}}0{{else}}1{{end}}{{if .Doc.Kind}}&amp;kind={{.Doc.Kind}}{{end}}{{if and .Doc.Pinned .Doc.Selected}}&amp;id={{.Doc.Selected.ID}}{{end}}">
+      {{if .Doc.Paused}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>Resume updates{{else}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10M11 3v10"/></svg>Pause updates{{end}}
+    </a>
+  </div>
+  {{with .Doc.Warning}}<p class="card alarm" role="status">{{.}}</p>{{end}}
+  <div class="activity-stats kpis">
+    <div><span class="k">Recent requests</span><span class="v">{{.Doc.Total}}</span></div>
+    <div><span class="k">Orchestrators</span><span class="v">{{.Doc.Operators}}</span></div>
+    <div><span class="k">Settled tickets</span><span class="v">{{if .Doc.Read}}{{.Doc.Settled}}{{else}}—{{end}}</span></div>
+    <div><span class="k">Testnet fees</span><span class="v">{{if .Doc.Read}}{{.USDC .Doc.Fees}}{{else}}—{{end}}</span></div>
+  </div>
+  <div class="activity-columns">
+    <section class="activity-stream" aria-labelledby="requests">
+      <div class="activity-bar">
+        <h2 id="requests">Request feed</h2>
+        <nav class="activity-tabs" aria-label="Filter by workload">
+          <a href="/activity{{if .Doc.Paused}}?pause=1{{end}}"{{if not .Doc.Kind}} aria-current="true"{{end}}>All</a>
+          <a href="/activity?kind=classification{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "classification"}} aria-current="true"{{end}}>AI labels</a>
+          <a href="/activity?kind=frame{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "frame"}} aria-current="true"{{end}}>Frames</a>
+          <a href="/activity?kind=metadata{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "metadata"}} aria-current="true"{{end}}>Metadata</a>
+          <a href="/activity?kind=echo{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "echo"}} aria-current="true"{{end}}>Echo</a>
+        </nav>
+      </div>
+      <div class="card activity-list">{{range .Doc.Rows}}
+        <a class="activity-item" href="/activity?id={{.ID}}{{if $.Doc.Kind}}&amp;kind={{$.Doc.Kind}}{{end}}{{if $.Doc.Paused}}&amp;pause=1{{end}}#request"{{if and $.Doc.Selected (eq .ID $.Doc.Selected.ID)}} aria-current="true"{{end}}>
+          {{if .Image}}<img class="activity-thumb" src="{{.Image}}" width="48" height="32" alt="">{{else}}
+          <span class="activity-symbol" aria-hidden="true"><svg viewBox="0 0 24 24">
+            {{if eq .Kind "classification"}}<path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
+            {{else if eq .Kind "metadata"}}<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/>
+            {{else}}<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/>{{end}}
+          </svg></span>{{end}}
+          <span class="activity-summary">
+            <strong>{{template "workload" .Kind}}</strong>
+            <span>{{template "activity-name" .Node}} · {{.LatencyMS}} ms{{if or (lt .Status 200) (ge .Status 300)}} · <b>Failed</b>{{end}}</span>
+          </span>
+          <span class="activity-right">
+            {{template "payment-state" .}}
+            <span title="{{$.When .At}}">{{$.Ago .At}}</span>
+          </span>
+          <svg class="activity-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>
+        </a>
+      {{else}}
+        <p class="empty">{{if .Doc.Kind}}No requests for this workload yet.{{else}}Waiting for the first request.{{end}}</p>
+      {{end}}</div>
+    </section>
+    <section class="activity-detail" id="request" aria-labelledby="request-title">
+      <div class="activity-bar">
+        <h2 id="request-title">{{if .Doc.Pinned}}Selected request{{else}}Latest request{{end}}</h2>
+        {{if .Doc.Pinned}}<a class="activity-follow" href="/activity{{if .Doc.Kind}}?kind={{.Doc.Kind}}{{end}}">Follow latest <span aria-hidden="true">↗</span></a>{{end}}
+      </div>
+      {{with .Doc.Selected}}
+      <div class="card activity-receipt">
+        <div class="activity-result">
+          <div class="activity-pair"><h3>{{template "workload" .Kind}}</h3><span title="{{$.When .At}}">{{.LatencyMS}} ms</span></div>
+          <p>{{.Input}}</p>
+          {{if .Image}}<img src="{{.Image}}" alt="Frame returned by the orchestrator">{{end}}
+          {{if and (ge .Status 200) (lt .Status 300)}}
+          <p class="activity-output">{{if eq .Kind "classification"}}<span>Predicted topic</span>{{end}}<strong>{{.Output}}</strong></p>
+          {{else}}<p class="warn">Request failed{{if .Status}} · HTTP {{.Status}}{{end}}</p>{{with .Output}}<p>{{.}}</p>{{end}}{{end}}
+        </div>
+        <dl class="activity-facts">
+          <div><dt>App</dt><dd><a href="/apps/{{.Payer.Address.Hex}}">{{template "activity-name" .Payer}}</a></dd></div>
+          <div><dt>Orchestrator</dt><dd><a href="/orchestrators/{{.Node.Address.Hex}}">{{template "activity-name" .Node}}</a></dd></div>
+        </dl>
+        <div class="activity-settlement">
+          <div class="activity-pair"><h3>Payment</h3>{{template "payment-state" .}}</div>
+          {{if .Settled}}
+          <div class="activity-pair activity-amount"><strong>{{$.USDC .Gross}}</strong><a href="/rounds/{{.Round}}">Round {{.Round}}</a></div>
+          <dl class="activity-facts">
+            <div><dt>To the orchestrator</dt><dd>{{$.USDC .NodeAmount}}</dd></div>
+            <div><dt>To the network</dt><dd>{{$.USDC .NetworkAmount}}</dd></div>
+          </dl>
+          {{else if .Reused}}<p>This ticket already belongs to another request.</p>
+          {{else if not .Ticket}}<p>The app recorded no payment ticket.</p>
+          {{else if not $.Doc.Read}}<p>Waiting for the first chain read.</p>
+          {{else}}<p>No matching settlement in the blocks read so far.</p>{{end}}
+        </div>
+        <div class="activity-proof" id="receipt">
+          <a class="activity-expand" href="/activity?id={{.ID}}&amp;pause=1{{if $.Doc.Kind}}&amp;kind={{$.Doc.Kind}}{{end}}#receipt">Request{{if .Settled}} and transaction{{end}} details</a>
+          <a class="activity-collapse" href="#request">Hide details</a>
+          <dl>
+            <dt>Request</dt><dd>{{.ID}}</dd>
+            <dt>Time</dt><dd>{{$.When .At}}</dd>
+            {{if .Status}}<dt>HTTP status</dt><dd>{{.Status}}</dd>{{end}}
+            {{with .Ticket}}<dt>Ticket hash</dt><dd>{{.}}</dd>{{end}}
+            {{if .Settled}}<dt>Transaction</dt><dd>{{.Tx}}</dd><dt>Block</dt><dd>{{.Block}}</dd>{{end}}
+          </dl>
+        </div>
+      </div>
+      {{else}}<p class="card empty">Select a request to see its result and payment.</p>{{end}}
+    </section>
+  </div>
+  {{if eq .Doc.Total .Doc.Window}}<p class="note dim">Totals cover the latest {{.Doc.Window}} requests{{if .Doc.Kind}} for this workload{{end}}.</p>{{end}}
+</div>
+{{end}}
+
+{{define "workload"}}{{if eq . "classification"}}Transcript classification{{else if eq . "frame"}}Frame extraction{{else if eq . "metadata"}}Video metadata{{else if eq . "echo"}}Echo{{else}}{{.}}{{end}}{{end}}
+{{define "activity-name"}}{{if .Label}}<span title="{{.Address.Hex}}">{{str .Label}}</span>{{else}}<span class="mono" title="{{.Address.Hex}}">{{short .Address}}</span>{{end}}{{if .Simulated}} <span class="badge sim">simulated</span>{{end}}{{end}}
+{{define "payment-state"}}<span class="activity-state{{if .Settled}} paid{{else if .Reused}} reused{{else if .Ticket}} pending{{end}}">
+  {{if .Settled}}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="m5 8 2 2 4-4"/></svg>Settled{{else if .Reused}}Duplicate ticket{{else if .Ticket}}Unconfirmed{{else}}No ticket{{end}}
+</span>{{end}}
