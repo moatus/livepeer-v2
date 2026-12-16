@@ -467,7 +467,7 @@ def check_gateway_join(_: scenario.Scenario) -> None:
     """A gateway app's calls, joined to what they paid: each booked call's one
     new ticket at the named node and of its price, and its FeeSettled found by
     that ticket whatever the order of settlement; a call's completion read as
-    its own; the closed port's own key; the wait for a free slot."""
+    its own; the app's own actor and port; the wait for a free slot."""
     import gateway_app as g
     import live
 
@@ -518,6 +518,11 @@ def check_gateway_join(_: scenario.Scenario) -> None:
             return 200, list(done.values())[-1]
         return (200, done[call]) if call in done else (404, None)
     app = g.GatewayApp("assistant", "chat", 0, Path("python"), Path("."), fetch=fetch)
+    with mock.patch.dict(os.environ, {"GATEWAY_ACTOR_ID": "outside", "LPB_BATTERIES_URL": "https://example.invalid"}):
+        env = app.environment("http://127.0.0.1:1234", "http://127.0.0.1:1235/discovery")
+    expect("a gateway uses its own actor and signer with no external payment service",
+           (env.get("GATEWAY_ACTOR_ID"), env.get("LPB_SIGNER_URL"), "LPB_BATTERIES_URL" in env),
+           ("assistant", "http://127.0.0.1:1234", False))
     expect("a paid call reads its own job", app.call(1, "atlas", 1), (200, {"id": "paid"}))
     expect("a call that never reached the gateway reads no job, not the call before's", app.call(2, "atlas", 1),
            (None, None))

@@ -6,9 +6,11 @@ The gateway runs at its pin (upstream.py) as its own process, one for each
 gateway app, in the environment its own uv.lock makes, with the documented
 settings and its own database. It is started through its own
 create_app(engine_factory=...), which is the gateway's way of passing in
-the Builder Core engine; ours is the gateway's own build_engine with two
-parts given:
+the Builder Core engine. The simulator supplies the app's credentials,
+selection policy and usage source.
 
+- a credential resolver for the app's own local signer (LocalCredentials),
+  shared with the embedded app path
 - a selection policy that holds Builder Core to the node the app's route
   named for the call, as live.py's OnlyNode does for an embedded app. The
   name crosses into the gateway's process with the call itself, as the
@@ -23,9 +25,8 @@ parts given:
   hands the gateway those rows (/simulator/usage). Nothing is paired by
   position, and a call whose ticket cannot be told apart stops the run.
 
-The Batteries address and token the gateway requires at start point at a
-port where nothing listens: with the usage source given, nothing reads
-them, and Batteries never runs.
+The simulator supplies both credentials and usage, so this path needs
+no Batteries account or service.
 
 Each offer of the tiny-model runner is a registration of the demos' model
 server (llama.cpp with the tiny model, one for the run) with its node, by
@@ -61,7 +62,6 @@ PROMPTS = ("Say hello to the testnet in one short sentence.", "Now say the same 
 STAND_INS = ("A gateway app is the unmodified inference gateway, one process for each, started through its own"
              " create_app(engine_factory=...) with a selection policy that holds Builder Core to the node the app's"
              " route named, and a usage source that gives it the Broker's FeeSettled of each of its calls",
-             "The inference gateway's Batteries address and token point at a closed port; Batteries never runs",
              "The gateway's usage source joins a call to its FeeSettled by the one winning ticket the call's payment"
              " left in the node's redeemer database, read by the simulator; not by the signer's session",
              "The gateway's own retail price is zero for the tiny model; the simulator records no retail price",
@@ -71,6 +71,18 @@ READY_WAIT = 120  # seconds: the gateway's start, its engine's first discovery p
 SLOT_WAIT = 30    # seconds: the most the named node's runner should take to show a free slot again
 TICKET_WAIT = 10  # seconds: the most a paid call's ticket should take to reach the node's redeemer database
 RECORD_WAIT = 60  # seconds: the most the gateway's cost sync should take to record every settled call
+
+
+class LocalCredentials:
+    """Each app has its own payer and loopback signer. Builder Core uses
+    the token to select paid calls and the allocation to match usage. The
+    signer needs no bearer authentication, so both can be the app's label."""
+
+    async def credential(self, actor):
+        from livepeer_builder.contracts.payments import PaymentKey
+
+        label = f"local-{actor.actor_id}"
+        return PaymentKey(token=label, allocation_id=label)
 
 
 class Unattributable(Exception):
@@ -174,18 +186,17 @@ def serve(port: int) -> None:
                          created_at=now) for r in held["usage"]))
 
     async def engine_factory(settings, policy):
-        """The gateway's build_engine, with our selection policy inside its
-        contract filter and our usage source."""
+        """Keep the gateway's contract filter around the app's node choice."""
         def decorate(parts):
             return replace(parts,
                            selection=ContractSelection(OnlyNamedNode(), policy.contract, policy.approvals),
                            discovery_source=FilteredDiscovery(parts.discovery_source,
                                                               frozenset(r.capability for r in settings.routes),
                                                               settings.approved_orchestrators))
-        engine = await BuilderEngine.create(EngineSettings.from_env(), supply=EngineSupply(usage_source=GivenUsage()),
-                                            decorate=decorate)
+        supply = EngineSupply(credentials=LocalCredentials(), usage_source=GivenUsage())
+        engine = await BuilderEngine.create(EngineSettings.from_env(), supply=supply, decorate=decorate)
         held["engine"] = engine
-        held["actor"] = ActorContext(actor_id=settings.actor_id, application_id=settings.application_id,
+        held["actor"] = ActorContext(actor_id=settings.actor_id, tenant_id=settings.tenant_id,
                                      permissions=frozenset({"discover", "jobs.read"}))
         return engine
 
@@ -326,7 +337,7 @@ class GatewayApp:
         self.paid: list[dict] = []  # each booked call: its session, node, payer, ticket and price, and its request
         self.started = int(time.time())  # the gateway's report window starts here
 
-    def environment(self, signer: str, discovery: str, closed_port: int) -> dict:
+    def environment(self, signer: str, discovery: str) -> dict:
         """The gateway's documented settings for this app."""
         import base64
         env = {k: v for k, v in os.environ.items() if not k.startswith(("LPB_", "GATEWAY_", "PYTHON", "VIRTUAL_ENV"))}
@@ -336,10 +347,9 @@ class GatewayApp:
                                                      "disable_thinking": False}]),
                 "GATEWAY_MAX_ATTEMPTS": "1", "GATEWAY_TIMEOUT_SECONDS": "120",
                 "LPB_DATABASE_URL": f"sqlite+aiosqlite:///{self.run / f'gateway-builder-{self.name}.db'}",
-                "LPB_ALLOCATION_MODE": "per_application", "LPB_SIGNER_URL": signer, "LPB_DISCOVERY_URL": discovery,
+                "LPB_SIGNER_URL": signer, "LPB_DISCOVERY_URL": discovery,
                 "LPB_DISCOVERY_INTERVAL_S": "1",
-                "LPB_BATTERIES_URL": f"http://127.0.0.1:{closed_port}", "LPB_BATTERIES_TOKEN": "not-used",
-                "LPB_SHARED_PAYMENT_KEY": f"local-{self.name}", "LPB_SHARED_ALLOCATION_ID": f"local-{self.name}",
+                "GATEWAY_ACTOR_ID": self.name,
                 "LPB_SECRET_KEY": base64.urlsafe_b64encode(os.urandom(32)).decode(),
                 "LPB_MAX_PAID_ATTEMPTS": "1", "LPB_COST_SYNC_INTERVAL_S": "5"}
 

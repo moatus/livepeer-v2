@@ -62,7 +62,6 @@ RUNNERS = {"hello-world": ("hello-world/runner.py", "/hello"),
            # The demos' model server, reached by a gateway app's calls only (gateway_app.py).
            scenario.GATEWAY_RUNNER: (None, "/v1/chat/completions")}
 # Accounts the run makes for itself; a participant may not take their names.
-CLOSED_PORT = "gateway/no-batteries"  # where nothing listens: the gateways' Batteries address
 RESERVED = {"deployer", "Treasury", "Keeper", "G", "Upgrader", "Pauser", "Claims", "StakeLedger"}
 # seconds between an app's own reads of discovery: past any run, so an app reads
 # it only when the run asks (refresh_engines). Every app polling each second
@@ -103,14 +102,15 @@ MINT_WAIT = 60  # seconds: the keeper mints a round's shares once it has started
 # sends one ticket more than its price: the run must end SETTLED_OVER_BOOKED.
 TEST_FAULT = "LP2_SIMULATOR_TEST_FAULT"
 STAND_INS = ("An earmark of one ticket face for each node, beside the budget",
-             "The hello-world runner example serves every capability, one runner for each offer",
-             "Each offer's runner is started by the simulator's launcher, which wraps the gateway SDK's register_runner"
+             "Each offer except tiny-model uses its own hello-world runner example",
+             "The simulator starts each hello-world runner and wraps the gateway SDK's register_runner"
              " at run time to give it the offer's capability as its app id, its price and its capacity; no upstream"
              " file is changed",
              "A node advertises each price one micro-USDC below its whole ticket faces, so a job sends exactly that"
              " many tickets",
              "cost_micro_usdc, the file's assumed cost of a job",
-             "Builder Core with no usage source: its cost record stays pending",
+             "Each app uses a local credential label for its own loopback signer. Batteries never runs",
+             "An embedded app has no usage source, so its Builder Core cost record stays pending",
              "The on-chain directory reloads the Registry's listing and probes each listed node every second"
              f" (--directory-interval {DIRECTORY_INTERVAL}, --refresh-interval {DIRECTORY_INTERVAL}), not at its"
              " defaults of an hour and five minutes, so a publication or a clear shows within a round",
@@ -243,8 +243,7 @@ def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
     a node may make, its offers' and may_offer's. The
     whole layout must lie below PORT_LIMIT, under the ephemeral range, or the
     run is refused before anything starts. With gateway apps, last, one port
-    for each one's gateway and one where nothing listens, which they are given
-    as Batteries' address."""
+    for each one's gateway."""
     ports, at = {}, base + FIRST_PORT
     for o in s.orchestrators:
         ports[f"orch-{o.name}"], ports[f"orch-{o.name}/metrics"] = at, at + 1  # no name holds a /
@@ -260,9 +259,6 @@ def layout(s: scenario.Scenario, base: int) -> dict[str, int]:
             at += 1
     for a in s.gateway_apps:
         ports[f"gateway-{a.name}"] = at
-        at += 1
-    if s.gateway_apps:
-        ports[CLOSED_PORT] = at  # no name holds a /, so no app's port can take this key
         at += 1
     last = at - 1
     if last >= PORT_LIMIT:
@@ -470,8 +466,8 @@ class LiveWorld:
         c.open_log()
         gateways = bool(s.gateway_apps)
         c.preflight(["chain", *([] if self.given else ["explorer"]), "sim-discovery", *(["model"] if gateways else []),
-                     *[k for k in c.PORT if k.startswith(("orch-", "signer-", "offer-", "gateway-"))],
-                     *([CLOSED_PORT] if gateways else [])], docker=gateways)
+                     *[k for k in c.PORT if k.startswith(("orch-", "signer-", "offer-", "gateway-"))]],
+                    docker=gateways)
         node_bin = self.node_bin = c.fetch_node()
         c.build_ours()
         self.runner_source = upstream.source("runner_examples")
@@ -1018,20 +1014,17 @@ class LiveWorld:
             settings = EngineSettings(
                 database_url=f"sqlite+aiosqlite:///{c.RUN / f'builder-{a.name}.db'}",
                 discovery_url=self.discovery_url, signer_url=f"http://127.0.0.1:{c.PORT[f'signer-{a.name}']}",
-                max_paid_attempts=1, allocation_mode="per_application", shared_payment_key=f"local-{a.name}",
-                shared_allocation_id=None, cost_sync_interval_s=3600, discovery_interval_s=ENGINE_READS_S)
-            engine = await self.stack.enter_async_context(
-                await BuilderEngine.create(settings, supply=EngineSupply(selection=policy, usage_source=None)))
+                max_paid_attempts=1, cost_sync_interval_s=3600, discovery_interval_s=ENGINE_READS_S)
+            supply = EngineSupply(selection=policy, credentials=gateway_app.LocalCredentials(), usage_source=None)
+            engine = await self.stack.enter_async_context(await BuilderEngine.create(settings, supply=supply))
             actor = ActorContext(actor_id=a.name, permissions=frozenset({"discover", "jobs.run", "jobs.read", "costs.read"}))
             self.engines[a.name] = (engine, actor, policy)
 
     def start_gateways(self) -> None:
-        """Each gateway app's gateway, with its own signer, the run's discovery
-        service and the closed port as Batteries' address, until it is ready."""
+        """Start each gateway with its own signer and the run's discovery service, and wait for it."""
         for a in self.s.gateway_apps:
             g = gateway_app.GatewayApp(a.name, a.calls, c.PORT[f"gateway-{a.name}"], self.gateway_python, c.RUN)
-            env = g.environment(f"http://127.0.0.1:{c.PORT[f'signer-{a.name}']}", self.discovery_url,
-                                c.PORT[CLOSED_PORT])
+            env = g.environment(f"http://127.0.0.1:{c.PORT[f'signer-{a.name}']}", self.discovery_url)
             began = time.monotonic()
             try:
                 g.start(c.PROCS, env)

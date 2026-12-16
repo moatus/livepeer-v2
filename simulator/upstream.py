@@ -30,16 +30,17 @@ CACHE = ROOT / ".cache" / "simulator"
 
 # Every upstream commit a live run takes, in one place.
 PINS = {
+    # The embedded apps follow releases/m4. The inference gateway uses its own locked Builder Core.
     "builder_core": ("https://github.com/NE-Build-Track/livepeer-builder-core",
-                     "d67836bacd3b24ee7930a4aa1525220eb3070162"),
+                     "ec6df6077d3786975b14cf52c574225b62b53262"),
     "gateway_sdk": ("https://github.com/livepeer/livepeer-python-gateway",
-                    "2017a80c740af5fcb0fef4ee84659af9b07fb90c"),
+                    "7fce97b9cd0387a05771467d0fbfa86fdd1a1807"),
     "runner_examples": ("https://github.com/livepeer/runner-app-examples",
                         "a526b4332ab6e89e9c60f95e20045130a7f301ba"),
     "onchain_discovery": ("https://github.com/NE-Build-Track/livepeer-onchain-discovery",
-                          "29c6ad9f4e7a876cccc7f5d0b00fe6c8e36445fa"),
+                          "75a71b51cace81d614cca15c9d2b199b4065245c"),
     "inference_gateway": ("https://github.com/NE-Build-Track/inference-gateway",
-                          "c68e09c79e0bd7bfaec9f54a2ef39acf38fb8e64"),
+                          "09f93c2de3b3930606d213529e1602be4a6baeeb"),
 }
 GATEWAY_PARTS = ("inference_gateway",)  # fetched only for a scenario with a gateway app
 REQUIREMENTS = HERE / "requirements.txt"
