@@ -28,7 +28,7 @@
           <a href="/activity?kind=classification{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "classification"}} aria-current="true"{{end}}>AI labels</a>
           <a href="/activity?kind=frame{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "frame"}} aria-current="true"{{end}}>Frames</a>
           <a href="/activity?kind=metadata{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "metadata"}} aria-current="true"{{end}}>Metadata</a>
-          <a href="/activity?kind=echo{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "echo"}} aria-current="true"{{end}}>Echo</a>
+          <a href="/activity?kind=hello{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "hello"}} aria-current="true"{{end}}>Greetings</a>
         </nav>
       </div>
       <div class="card activity-list">{{range .Doc.Rows}}
@@ -37,6 +37,7 @@
           <span class="activity-symbol" aria-hidden="true"><svg viewBox="0 0 24 24">
             {{if eq .Kind "classification"}}<path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
             {{else if eq .Kind "metadata"}}<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/>
+            {{else if eq .Kind "hello"}}<path d="M7 18H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7l-5 3zM8 9h8m-8 4h5"/>
             {{else}}<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/>{{end}}
           </svg></span>{{end}}
           <span class="activity-summary">
@@ -64,7 +65,7 @@
           <div class="activity-pair"><h3>{{template "workload" .Kind}}</h3><span title="{{$.When .At}}">{{.LatencyMS}} ms</span></div>
           {{if .Image}}<img src="{{.Image}}" alt="{{.Input}}">{{else}}<p>{{.Input}}</p>{{end}}
           {{if and (ge .Status 200) (lt .Status 300)}}
-          <p class="activity-output">{{if eq .Kind "classification"}}<span>Predicted topic</span>{{end}}<strong>{{.Output}}</strong></p>
+          <p class="activity-output">{{if eq .Kind "classification"}}<span>Predicted topic</span>{{else if eq .Kind "hello"}}<span>Runner response</span>{{end}}<strong>{{.Output}}</strong></p>
           {{else}}<p class="warn">Request failed{{if .Status}} · HTTP {{.Status}}{{end}}</p>{{with .Output}}<p>{{.}}</p>{{end}}{{end}}
         </div>
         <dl class="activity-facts">
@@ -107,7 +108,7 @@
 </div>
 {{end}}
 
-{{define "workload"}}{{if eq . "classification"}}Transcript classification{{else if eq . "frame"}}Frame extraction{{else if eq . "metadata"}}Video metadata{{else if eq . "echo"}}Echo{{else}}{{.}}{{end}}{{end}}
+{{define "workload"}}{{if eq . "classification"}}Transcript classification{{else if eq . "frame"}}Frame extraction{{else if eq . "metadata"}}Video metadata{{else if eq . "hello"}}Live Runner greeting{{else if eq . "echo"}}Echo{{else}}{{.}}{{end}}{{end}}
 {{define "activity-name"}}{{if .Label}}<span title="{{.Address.Hex}}">{{str .Label}}</span>{{else}}<span class="mono" title="{{.Address.Hex}}">{{short .Address}}</span>{{end}}{{if .Simulated}} <span class="badge sim">simulated</span>{{end}}{{end}}
 {{define "payment-state"}}<span class="activity-state{{if .Settled}} paid{{else if .Reused}} reused{{else if .Ticket}} pending{{end}}">
   {{if .Settled}}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="m5 8 2 2 4-4"/></svg>Settled{{else if .Reused}}Duplicate ticket{{else if .Ticket}}Unconfirmed{{else}}No ticket{{end}}

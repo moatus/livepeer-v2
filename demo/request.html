@@ -41,6 +41,7 @@
   label, legend { font-weight: 500; }
   textarea, select { margin: 10px 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--input); color: var(--ink); font: inherit; width: 100%; padding: 12px; }
   textarea { resize: vertical; min-height: 96px; font-size: 16px; display: block; }
+  form:has(input[value="hello"]) textarea { min-height: 48px; height: 50px; }
   .fields p { font-size: 13px; margin-top: 9px; }
   .fields [role=alert] { color: var(--warn); }
   fieldset, legend { border: 0; padding: 0; margin: 0; min-width: 0; }
@@ -85,16 +86,16 @@
     <a href="/?kind=classification" data-kind="classification">AI label</a>
     <a href="/?kind=frame" data-kind="frame">Frame</a>
     <a href="/?kind=metadata" data-kind="metadata">Metadata</a>
-    <a href="/?kind=echo" data-kind="echo">Echo</a>
+    <a href="/?kind=hello" data-kind="hello">Greeting</a>
   </nav>
   <form method="post" action="/send">
     <input type="hidden" name="kind" value="$kind">
     <div class="fields">
-      <div data-for="classification echo">
+      <div data-for="classification hello">
         <label for="text" data-for="classification">Transcript</label>
-        <label for="text" data-for="echo">Message</label>
+        <label for="text" data-for="hello">Who should the runner greet?</label>
         <textarea rows="4" id="text" name="text" maxlength="300" aria-describedby="guide">$text</textarea>
-        <p id="guide"><span data-for="classification">Qwen2.5 0.5B runs on CPU and picks one topic from sports, music, cooking and weather.</span><span data-for="echo">The orchestrator will send this message back.</span></p>
+        <p id="guide"><span data-for="classification">Qwen2.5 0.5B runs on CPU and picks one topic from sports, music, cooking and weather.</span><span data-for="hello">Livepeer’s Hello World example runs on Beacon. Enter a name to get a greeting back.</span></p>
       </div>
       <fieldset data-for="frame metadata">
         <legend>Sample clip</legend>
