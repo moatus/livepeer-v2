@@ -83,6 +83,9 @@ type fakeChain struct {
 	// round is currentRound (3 when 0); potRound, when not 0, is the one
 	// round whose fee pot is not empty.
 	round, potRound int64
+	// uri is every node's service URI; nil is a Registry from before the
+	// listing.
+	uri *string
 }
 
 type reverted struct{ data string }
@@ -110,7 +113,8 @@ func (e fakeEth) GetBalance(common.Address, json.RawMessage) *hexutil.Big {
 func (e fakeEth) GetBlockByNumber(string, bool) *types.Header {
 	return &types.Header{Number: big.NewInt(100), Difficulty: new(big.Int), BaseFee: big.NewInt(1), Time: 1795000000}
 }
-func (e fakeEth) EstimateGas(json.RawMessage) hexutil.Uint64 { return 100000 }
+func (e fakeEth) EstimateGas(json.RawMessage) hexutil.Uint64   { return 100000 }
+func (e fakeEth) GetCode(common.Address, string) hexutil.Bytes { return hexutil.Bytes{1} }
 func (e fakeEth) SendRawTransaction(hexutil.Bytes) (common.Hash, error) {
 	e.f.mu.Lock()
 	defer e.f.mu.Unlock()
@@ -154,13 +158,18 @@ func (e fakeEth) Call(args map[string]any, _ json.RawMessage) (hexutil.Bytes, er
 		}
 		answer[selector("feePartOf(address,address,uint256)")] = word(20) + word(0)
 	}
+	if e.f.uri != nil {
+		padded := make([]byte, (len(*e.f.uri)+31)/32*32)
+		copy(padded, *e.f.uri)
+		answer[selector("getServiceURI(address)")] = word(32) + word(int64(len(*e.f.uri))) + common.Bytes2Hex(padded)
+	}
 	if out, ok := answer[sel]; ok {
 		return hexutil.MustDecode("0x" + out), nil
 	}
 	if code, ok := e.f.refuse[sel]; ok && !e.f.base {
 		return nil, reverted{selector(code + "()")}
 	}
-	if sel == selector("setFeeShare(address,uint256)") && !e.f.base {
+	if (sel == selector("setFeeShare(address,uint256)") || sel == selector("setServiceURI(address,string)")) && !e.f.base {
 		return hexutil.Bytes{}, nil // accepted
 	}
 	return nil, reverted{"0x"}

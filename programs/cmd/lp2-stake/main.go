@@ -24,6 +24,9 @@
 //	lp2-stake [flags] set-payout NODE PAYOUT
 //	lp2-stake [flags] set-operator NODE NEXT
 //	lp2-stake [flags] accept-operator NODE
+//	lp2-stake [flags] publish-uri NODE URL
+//	lp2-stake [flags] replace-uri NODE URL
+//	lp2-stake check-uri URL
 //	lp2-stake [flags] register
 //	lp2-stake [flags] send-lpt TO AMOUNT_WEI
 //	lp2-stake [flags] approve AMOUNT_WEI
@@ -38,6 +41,18 @@
 // replacing any proposal, and NEXT takes over only by its own
 // accept-operator; proposing the current key clears the proposal. A
 // rotation moves no bond and leaves the payout where it was.
+//
+// publish-uri publishes URL on the Registry, as NODE's operator key, as the
+// address where NODE is reached (R-01). It is public for good: a later
+// change leaves it in the chain's history. So URL is only http:// or
+// https://, a public IP address or a full host name, and an optional port;
+// anything else is refused before the chain is asked, without repeating it.
+// When NODE is published at URL already, it sends nothing and prints "done
+// already". When NODE is published at another address, it sends nothing and
+// exits 3; replace-uri replaces that address. Against a Registry from
+// before the listing, whose getServiceURI() does not answer, both print
+// "not published: ..." and exit 4, and nothing is sent. check-uri only says
+// whether URL may be published: it needs no chain and no key.
 //
 // set-fee-share sets, as NODE's operator key, what NODE keeps of its USDC
 // half from the next round, in millionths; its holders get the rest
@@ -141,7 +156,7 @@ type action struct {
 
 // special actions are not one call to one contract.
 var special = map[string]string{
-	"claim-due": "a", "withdraw-due": "a", "join": "uu", "state": "aa", "new-key": "",
+	"claim-due": "a", "withdraw-due": "a", "join": "uu", "state": "aa", "new-key": "", "check-uri": "p",
 }
 
 // parse turns the command line after the flags into one action.
@@ -152,7 +167,7 @@ func parse(words []string) (action, error) {
 	name, rest := words[0], words[1:]
 	shapes := map[string]struct {
 		target, method string
-		kinds          string // a: address, n: whole number, l: list of rounds, u: URL
+		kinds          string // a: address, n: whole number, l: list of rounds, u: URL, p: URL to publish
 	}{
 		"bond":                     {"ledger", "bond", "an"},
 		"unbond":                   {"ledger", "unbond", "an"},
@@ -171,6 +186,8 @@ func parse(words []string) (action, error) {
 		"set-payout":               {"registry", "setPayout", "aa"},
 		"set-operator":             {"registry", "setOperator", "aa"},
 		"accept-operator":          {"registry", "acceptOperator", "a"},
+		"publish-uri":              {"registry", "setServiceURI", "ap"},
+		"replace-uri":              {"registry", "setServiceURI", "ap"},
 		"register":                 {"registry", "register", ""},
 		"send-lpt":                 {"lpt", "transfer", "an"},
 		"approve":                  {"lpt", "approve", "n"},
@@ -214,6 +231,11 @@ func parse(words []string) (action, error) {
 			if !strings.HasPrefix(w, "http://") && !strings.HasPrefix(w, "https://") {
 				return action{}, fmt.Errorf("%s: %q is not an http or https URL", name, w)
 			}
+		case 'p':
+			if err := publicURL(w); err != nil {
+				return action{}, fmt.Errorf("%s: %w", name, err)
+			}
+			a.args = append(a.args, w)
 		}
 	}
 	if name == "bond" {
@@ -244,7 +266,7 @@ func main() {
 	flag.StringVar(&c.passwordFile, "keystore-password-file", "", "the file holding the keystore's password")
 	flag.StringVar(&c.ledger, "stake-ledger-address", "", "StakeLedger")
 	flag.StringVar(&c.claims, "claims-address", "", "Claims")
-	flag.StringVar(&c.registry, "registry-address", "", "Registry, for a payout, an operator key, a registration or a join; found through --controller-address when not given")
+	flag.StringVar(&c.registry, "registry-address", "", "Registry, for a payout, an operator key, a service URI, a registration or a join; found through --controller-address when not given")
 	flag.StringVar(&c.lpt, "lpt-address", "", "test LPT, for a bond's approval or a move of LPT")
 	flag.StringVar(&c.params, "parameters-address", "", "Parameters, for the reward delay in force for each round (claim-due, withdraw-due)")
 	flag.StringVar(&c.usdc, "usdc-address", "", "mock USDC, for HOLDER's USDC (state)")
@@ -255,6 +277,9 @@ func main() {
 	a, err := parse(flag.Args())
 	if err != nil {
 		fail("", err, "")
+	}
+	if a.name == "check-uri" {
+		return // parse checked it
 	}
 	if a.name == "new-key" {
 		addr, err := newKey(c.keystoreFile, c.passwordFile)
@@ -270,7 +295,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	refused, err := dispatch(ctx, a, c)
-	if errors.Is(err, errNotShared) {
+	if errors.Is(err, errNotShared) || errors.Is(err, errNoListing) {
 		os.Exit(4)
 	}
 	if err != nil {
@@ -410,6 +435,11 @@ func run(ctx context.Context, s *chain.Session, a action, addrs map[string]commo
 		if done {
 			fmt.Printf("done already: %s is registered\n", s.From)
 			return false, nil
+		}
+	case "publish-uri", "replace-uri":
+		send, refused, err := publishes(ctx, s, target, args[0].(common.Address), args[1].(string), a.name == "replace-uri")
+		if err != nil || !send {
+			return refused, err
 		}
 	case "approve":
 		args = []any{addrs["ledger"], a.args[0]}

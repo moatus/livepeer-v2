@@ -199,6 +199,45 @@ The explorer is published on the host's loopback only (`-p
 server, reach it through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080
 <server>`).
 
+## Let apps find your node
+
+Joining the sender gets your node paid by the sender. Apps find nodes
+another way: an on-chain directory reads the address each node has
+published on the Registry. The container publishes yours only if you ask:
+
+```sh
+  -e LP2_PUBLISH_SERVICE_URI=1 \
+```
+
+After the node has joined, the operator key H then sends one transaction,
+`setServiceURI`, with `LP2_PUBLIC_URL`, and the log says `public address:
+sent: …`. A restart finds the address there and sends nothing.
+
+- **It is public, for good.** Anyone can read the address and which node it
+  belongs to. A later change replaces it, but the old one stays in the
+  chain's history. If your home address must stay private, do not set this.
+- **What is accepted.** `http://` or `https://`, a public IP address or a
+  full host name, and an optional port, such as
+  `https://node.example:8935`. A user or password, a path (a final `/`
+  too), a query, a fragment, a private or loopback address, or a bare name
+  such as `localhost` stops the container at its start, before it makes a
+  key.
+- **Gas.** H pays for it: about 130,000 gas the first time.
+- **Another address is never replaced unasked.** If the Registry already
+  holds a different one, the log names it and nothing is sent. To move your
+  node, start the container with the new `LP2_PUBLIC_URL` and
+  `LP2_PUBLISH_SERVICE_URI=replace`, then go back to `1`.
+- **Turning it off does not unpublish.** Without the setting the container
+  sends nothing, and an address already published stays.
+- **Older deployments** have a Registry that keeps no address. The log then
+  says `not published`, nothing is sent, and the node runs and is paid by
+  the sender as before.
+- **Being found is not being paid.** Each app pays from its own payer, and
+  that payer must first hold a deposit and an earmark for your node:
+  whoever runs the app sends both with `lp2-fund --deposit … --earmark …
+  --node <N>`. The sender does this for itself only, and nothing does it
+  for an app. Until then an app's signer refuses the payment.
+
 ## Read the explorer
 
 Open <http://127.0.0.1:8080/>; it reloads itself every 15 seconds, and
@@ -283,6 +322,7 @@ operator.
 | `LP2_EXPLORER_LISTEN` | Where the explorer listens inside the container, `0.0.0.0:8080` unless set |
 | `LP2_LABELS` | Optional: names for accounts, which the explorer shows, as a URL or a path. Read at each start and kept in `/data/labels.kept.json`; if it cannot be read, or is not a labels file, the kept copy stays, the explorer shows the labels it had, and its pages say the labels file could not be read. The log names only a URL's scheme and host. It holds `{"scenario": "…" or null, "accounts": {"0x…": {"name": "…", "simulated": true or false}}}`; a scenario shows on every page, and `simulated` marks an account that stands in for real use |
 | `LP2_FEE_SHARE` | Optional: what the node keeps of its USDC half, in millionths, from 0 to 1000000; its holders get the rest, in proportion to their bonds (R-24). Set once, by the operator key, and it counts from the round after; kept in `/data/fee-share`, so a restart never sends it again. Without it the container never sets a share, and the node keeps its whole half |
+| `LP2_PUBLISH_SERVICE_URI` | Optional: `1` publishes `LP2_PUBLIC_URL` on the chain once the node has joined, so that apps can find it; `replace` does so even over a different address already published; `0`, the same as unset, publishes nothing. See "Let apps find your node" |
 | `LP2_TEST_HOLD` | For tests only: `approved`, `started` or `claimed` stops the run after that step, so a test can kill it there |
 
 ## Try it on a local chain

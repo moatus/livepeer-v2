@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/rpc"
 
 	"lp2core/programs/chain"
 )
@@ -27,8 +26,7 @@ var errNotShared = errors.New("the Broker does not share fees")
 func sharesFees(ctx context.Context, s *chain.Session, broker common.Address, at *big.Int) (bool, error) {
 	out, err := s.CallAt(ctx, at, broker, "stakeLedger")
 	if err != nil {
-		var re rpc.Error
-		if errors.As(err, &re) && strings.Contains(strings.ToLower(re.Error()), "revert") {
+		if isRevert(err) {
 			return false, nil
 		}
 		return false, err

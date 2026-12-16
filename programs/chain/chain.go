@@ -59,6 +59,8 @@ const contractsABI = `[
  {"type":"function","name":"setPayout","stateMutability":"nonpayable","inputs":[{"name":"node","type":"address"},{"name":"payout","type":"address"}],"outputs":[]},
  {"type":"function","name":"setOperator","stateMutability":"nonpayable","inputs":[{"name":"node","type":"address"},{"name":"next","type":"address"}],"outputs":[]},
  {"type":"function","name":"acceptOperator","stateMutability":"nonpayable","inputs":[{"name":"node","type":"address"}],"outputs":[]},
+ {"type":"function","name":"setServiceURI","stateMutability":"nonpayable","inputs":[{"name":"node","type":"address"},{"name":"uri","type":"string"}],"outputs":[]},
+ {"type":"function","name":"getServiceURI","stateMutability":"view","inputs":[{"name":"node","type":"address"}],"outputs":[{"name":"","type":"string"}]},
  {"type":"function","name":"operatorOf","stateMutability":"view","inputs":[{"name":"node","type":"address"}],"outputs":[{"name":"","type":"address"}]},
  {"type":"function","name":"proposedOperatorOf","stateMutability":"view","inputs":[{"name":"node","type":"address"}],"outputs":[{"name":"","type":"address"}]},
  {"type":"function","name":"payoutOf","stateMutability":"view","inputs":[{"name":"node","type":"address"}],"outputs":[{"name":"","type":"address"}]},

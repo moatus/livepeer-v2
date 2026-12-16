@@ -18,8 +18,10 @@
 #
 # Environment: LP2_DEPLOYMENT (a path inside the container or an http(s)
 # URL), LP2_RPC_URL, LP2_PUBLIC_URL; optional LP2_POLL (seconds, 30),
-# LP2_EXPLORER_LISTEN (0.0.0.0:8080) and LP2_LABELS (the explorer's labels
-# file: a path inside the container or an http(s) URL, read at each start)
+# LP2_EXPLORER_LISTEN (0.0.0.0:8080), LP2_LABELS (the explorer's labels
+# file: a path inside the container or an http(s) URL, read at each start),
+# LP2_PUBLISH_SERVICE_URI (1 publishes LP2_PUBLIC_URL on the Registry once
+# the node has joined, replace also over another address; 0 unless set),
 # and LP2_FEE_SHARE (what N keeps of its USDC half, in millionths, 0 to
 # 1000000: set once, from the round after it is sent).
 # LP2_TEST_HOLD=approved, started or
@@ -65,6 +67,15 @@ trap stop TERM INT
 for v in LP2_DEPLOYMENT LP2_RPC_URL LP2_PUBLIC_URL; do
     eval "[ -n \"\${$v:-}\" ]" || die "$v is not set (see the instructions)"
 done
+# Checked first, so that a URL that may not be published stops the
+# container before it makes a key, and before any line below shows it.
+case ${LP2_PUBLISH_SERVICE_URI:-0} in
+0) PUBLISH= ;;
+1) PUBLISH=publish-uri ;;
+replace) PUBLISH=replace-uri ;;
+*) die "LP2_PUBLISH_SERVICE_URI is not 1, replace or 0" ;;
+esac
+[ -z "$PUBLISH" ] || why=$(lp2-stake check-uri "$LP2_PUBLIC_URL" 2>&1) || die "LP2_PUBLIC_URL cannot be published: $why"
 case $LP2_PUBLIC_URL in
 http://* | https://*) ;;
 *) die "LP2_PUBLIC_URL $LP2_PUBLIC_URL is not an http or https URL" ;;
@@ -363,6 +374,24 @@ set_fee_share() {
     said_share=$out
 }
 
+# publish publishes LP2_PUBLIC_URL as N's address on the Registry, with H,
+# when LP2_PUBLISH_SERVICE_URI asks for it, where apps' directories find it.
+# lp2-stake asks the Registry first and sends nothing when the address is
+# there already, so a restart never sends it again, or when another one is
+# (exit 3) or the Registry keeps none (exit 4), which is tried again at the
+# next check.
+said_publish=
+publish() {
+    [ -n "$PUBLISH" ] || return 0
+    if out=$(stake operator "$PUBLISH" "$N" "$LP2_PUBLIC_URL" 2>&1); then
+        PUBLISH=
+        log "public address: $out"
+    else
+        [ "$out" = "$said_publish" ] || log "public address not published, trying again every $POLL s: $out"
+    fi
+    said_publish=$out
+}
+
 # 8. Join, then claim and withdraw what is due, every LP2_POLL seconds.
 joined=
 said_claims=
@@ -379,6 +408,7 @@ while :; do
             log "not joined yet, trying again in $POLL s: $out"
         fi
     fi
+    [ -z "$joined" ] || publish
     set_fee_share
     if out=$(stake operator claim-due "$N" 2>&1); then
         [ "$out" = "$said_claims" ] || log "claims: $out"
