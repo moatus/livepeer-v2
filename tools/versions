@@ -10,8 +10,8 @@ FOUNDRY_VERSION=1.9.0
 FOUNDRY_SHA256=8d17599b42e3139f1a9c171be3798c4ed8e743ae17b84cc3435e57bf2a51ae99
 
 # Go: programs/check, the demo. go.mod names the oldest Go that builds.
-GO_VERSION=1.27.4
-GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+GO_VERSION=1.27.5
+GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 
 # govulncheck: programs/vulncheck. Installed with the pinned Go, which
 # checks the module against the Go checksum database.
