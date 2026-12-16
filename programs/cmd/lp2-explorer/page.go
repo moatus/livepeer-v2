@@ -303,7 +303,7 @@ func mintedChart(rows []MintedRound) template.HTML {
 var pages = func() map[string]*template.Template {
 	m := map[string]*template.Template{}
 	for _, name := range []string{"network", "orchestrators", "node", "apps", "app", "round", "rounds", "missing",
-		"simulations", "scenario", "runs", "run", "nonetwork", "compare", "studies", "study"} {
+		"simulations", "scenario", "runs", "run", "nonetwork", "compare", "studies", "study", "activity"} {
 		m[name] = template.Must(template.New(name).Funcs(funcs).ParseFS(assets, "assets/frame.html", "assets/"+name+".html"))
 	}
 	return m
@@ -328,6 +328,7 @@ type frame struct {
 	Head      Head
 	Net       *NetworkDoc     // the snapshot's, for the round clock; nil before the first
 	Mine      *common.Address // the node / opens on
+	Activity  bool            // the Activity page is served (--activity)
 	Missing   string
 	Now       time.Time
 	names     *labelSet // the labels the page is served with
@@ -731,7 +732,7 @@ func render(w io.Writer, name string, data any) error {
 
 // frame is the frame of a page of v.
 func (e *explorer) frame(v served, title, nav, json string, crumbs ...crumb) frame {
-	f := frame{Title: title, Nav: nav, JSON: json, Crumbs: crumbs, Head: v.Head, Mine: e.cfg.node, Now: e.now(), Missing: unavailable, names: v.names}
+	f := frame{Title: title, Nav: nav, JSON: json, Crumbs: crumbs, Head: v.Head, Mine: e.cfg.node, Activity: e.activity != nil, Now: e.now(), Missing: unavailable, names: v.names}
 	switch {
 	case v.snap != nil:
 		n := v.snap.network

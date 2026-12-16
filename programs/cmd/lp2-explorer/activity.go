@@ -1,0 +1,449 @@
+package main
+
+// The Activity page: the jobs an app finished, each with its payment.
+//
+//	/activity                 the newest jobs, and one of them in full
+//	/activity?id=<id>         that job stays selected as others arrive
+//	/activity?kind=<kind>     the jobs of one workload
+//	/activity?pause=1         the browser does not load the page again
+//	/activity.json            the same, with the same query
+//	/activity/image?id=<id>   a job's input image
+//
+// The jobs are lines of the file --activity names, which the app appends
+// to, one JSON object each (activityLine). What a line says is the app's
+// word, and nothing in it is a payment: a job is settled only when the
+// explorer's own index holds the one FeeSettled event of its ticket, its
+// payer and its orchestrator, and the amounts are that event's. A ticket
+// pays the first job in the file that carries it and no later one.
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image/jpeg"
+	"io"
+	"math/big"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+
+	"lp2core/programs/index"
+)
+
+const (
+	activityRows    = 12        // the jobs the page lists
+	activityWindow  = 100       // the newest jobs its figures are of
+	activityKeep    = 1000      // the newest jobs a link can name
+	activityRefresh = 5         // seconds between loads of the page
+	activityLineMax = 512 << 10 // a longer line is skipped
+	activityReadMax = 32 << 20  // the most one request reads of the file
+	activityText    = 500       // characters kept of an input or output
+	activityImage   = 256 << 10 // bytes of a JPEG
+	activityPixels  = 2048      // its sides
+)
+
+// activityLine is a line of the file.
+type activityLine struct {
+	ID      string `json:"id"`
+	At      string `json:"at"`
+	Kind    string `json:"kind"`
+	Input   string `json:"input"`
+	Output  string `json:"output"`
+	Image   string `json:"image"`
+	Node    string `json:"node"`
+	Payer   string `json:"payer"`
+	Ticket  string `json:"ticket"`
+	Latency int    `json:"latency_ms"`
+	Status  int    `json:"status"`
+}
+
+// ticketKey is what a job and its payment share.
+type ticketKey struct {
+	ticket      common.Hash
+	payer, node common.Address
+}
+
+// job is a line read.
+type job struct {
+	id, kind, input, output string
+	at                      uint64
+	image                   []byte // a whole JPEG, or nil
+	key                     ticketKey
+	latency, status         int
+	reused                  bool // an earlier line carries the same ticket
+}
+
+var kindForm = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// plain is an app's text as the page shows it: what does not print
+// (controls, marks that reorder text) as spaces, cut to activityText.
+func plain(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > activityText {
+		s = string(r[:activityText]) + "…"
+	}
+	return s
+}
+
+// smallJPEG is the image a line carries, or nil when it is not a whole
+// JPEG within the limits: its size is read before any of it is decoded.
+func smallJPEG(b64 string) []byte {
+	if b64 == "" || base64.StdEncoding.DecodedLen(len(b64)) > activityImage+2 {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil
+	}
+	c, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || c.Width < 1 || c.Height < 1 || c.Width > activityPixels || c.Height > activityPixels {
+		return nil
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(raw)); err != nil {
+		return nil
+	}
+	return raw
+}
+
+// readJob reads a line, or says why it is not a job. A bad image is left
+// out; anything else wrong refuses the line.
+func readJob(line []byte) (*job, error) {
+	var l activityLine
+	if err := json.Unmarshal(line, &l); err != nil {
+		return nil, err
+	}
+	at, err := time.Parse(time.RFC3339, l.At)
+	switch {
+	case l.ID == "" || len(l.ID) > 128 || !utf8.ValidString(l.ID) || strings.ContainsFunc(l.ID, func(r rune) bool { return !unicode.IsPrint(r) }):
+		return nil, errors.New("no usable id")
+	case err != nil || at.Unix() <= 0:
+		return nil, errors.New("no usable time")
+	case !kindForm.MatchString(l.Kind):
+		return nil, errors.New("no usable kind")
+	case !common.IsHexAddress(l.Node) || !common.IsHexAddress(l.Payer):
+		return nil, errors.New("no usable node or payer")
+	case l.Latency < 0 || l.Status < 0 || l.Status > 999:
+		return nil, errors.New("no usable latency or status")
+	}
+	j := &job{id: l.ID, kind: l.Kind, input: plain(l.Input), output: plain(l.Output), at: uint64(at.Unix()),
+		image: smallJPEG(l.Image), latency: l.Latency, status: l.Status,
+		key: ticketKey{payer: common.HexToAddress(l.Payer), node: common.HexToAddress(l.Node)}}
+	if l.Ticket != "" {
+		h, err := hexutil.Decode(l.Ticket)
+		if err != nil || len(h) != common.HashLength {
+			return nil, errors.New("no usable ticket")
+		}
+		j.key.ticket = common.BytesToHash(h)
+	}
+	return j, nil
+}
+
+// activityLog reads the file as it grows: each request reads what was
+// appended since the last, up to the last whole line.
+type activityLog struct {
+	path string
+
+	mu       sync.Mutex
+	info     os.FileInfo
+	offset   int64
+	skipping bool   // inside a line longer than activityLineMax
+	jobs     []*job // the newest activityKeep, oldest first; never changed once here
+	// paid is every ticket a line has carried, so that one no longer kept
+	// still holds its payment.
+	paid    map[ticketKey]bool
+	refused int // lines that are no job, or repeat a kept job's id
+}
+
+// read is the jobs kept, oldest first, and what a reader should know of
+// the file, empty when nothing.
+func (a *activityLog) read() (jobs []*job, warning string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	behind, err := a.catchUp()
+	var why []string
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		why = append(why, "No job has been recorded yet.")
+	case err != nil:
+		why = append(why, "The activity log cannot be read now.")
+	case behind:
+		why = append(why, "The activity log is still being read, so newer jobs are missing.")
+	}
+	if a.refused > 0 {
+		why = append(why, fmt.Sprintf("%d unreadable or repeated lines of the activity log are left out.", a.refused))
+	}
+	return append([]*job(nil), a.jobs...), strings.Join(why, " ")
+}
+
+func (a *activityLog) catchUp() (behind bool, err error) {
+	// Asked before it is opened: opening a pipe would wait for its writer.
+	info, err := os.Stat(a.path)
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, errors.New("not a file")
+	}
+	if a.info == nil || !os.SameFile(a.info, info) || info.Size() < a.offset {
+		a.offset, a.skipping, a.jobs, a.paid, a.refused = 0, false, nil, map[ticketKey]bool{}, 0
+	}
+	a.info = info
+	if info.Size() == a.offset {
+		return false, nil
+	}
+	f, err := os.Open(a.path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	end := min(info.Size(), a.offset+activityReadMax)
+	r := bufio.NewReaderSize(io.NewSectionReader(f, a.offset, end-a.offset), activityLineMax)
+	for {
+		line, err := r.ReadSlice('\n')
+		switch {
+		case err == nil && a.skipping:
+			a.skipping = false // the end of a line already refused
+		case err == nil:
+			a.add(line)
+		case errors.Is(err, bufio.ErrBufferFull):
+			if !a.skipping {
+				a.skipping = true
+				a.refused++
+			}
+		case errors.Is(err, io.EOF):
+			// A line not ended yet is read again once it is.
+			return end < info.Size(), nil
+		default:
+			return false, err
+		}
+		a.offset += int64(len(line))
+	}
+}
+
+func (a *activityLog) add(line []byte) {
+	if len(bytes.TrimSpace(line)) == 0 {
+		return
+	}
+	j, err := readJob(line)
+	if err != nil || find(a.jobs, j.id) != nil {
+		a.refused++
+		return
+	}
+	if j.key.ticket != (common.Hash{}) {
+		j.reused = a.paid[j.key]
+		a.paid[j.key] = true
+	}
+	a.jobs = append(a.jobs, j)
+	if len(a.jobs) > activityKeep {
+		a.jobs = append([]*job(nil), a.jobs[1:]...)
+	}
+}
+
+func find(jobs []*job, id string) *job {
+	for _, j := range jobs {
+		if j.id == id {
+			return j
+		}
+	}
+	return nil
+}
+
+// ActivityDoc is /activity.json: the newest jobs of the file, of Kind when
+// it is set, the one selected, and figures over the newest Window of them.
+// While Read is false the chain has not been read, and no job's payment is
+// known either way.
+type ActivityDoc struct {
+	Head
+	Read      bool          `json:"read"`
+	Kind      string        `json:"kind"`
+	Paused    bool          `json:"paused"`
+	Pinned    bool          `json:"pinned"`
+	Warning   string        `json:"warning"`
+	Window    int           `json:"window"`
+	Total     int           `json:"total"`
+	Settled   int           `json:"settled"`
+	Operators int           `json:"operators"` // the orchestrators that answered one with a 2xx
+	Fees      *Int          `json:"fees_usdc_micro"`
+	Rows      []ActivityRow `json:"rows"`
+	Selected  *ActivityRow  `json:"selected"`
+}
+
+// ActivityRow is a job: what the app says of it, then, when Settled, its
+// ticket's FeeSettled event. Reused is a job whose ticket an earlier one
+// carries.
+type ActivityRow struct {
+	ID        string `json:"id"`
+	At        uint64 `json:"at"`
+	Kind      string `json:"kind"`
+	Input     string `json:"input"`
+	Output    string `json:"output"`
+	Image     string `json:"image"`
+	Node      Named  `json:"node"`
+	Payer     Named  `json:"payer"`
+	Ticket    string `json:"ticket"`
+	LatencyMS int    `json:"latency_ms"`
+	Status    int    `json:"status"`
+	Reused    bool   `json:"reused"`
+
+	Settled       bool   `json:"settled"`
+	Gross         *Int   `json:"gross_usdc_micro"`
+	NodeAmount    *Int   `json:"node_usdc_micro"`
+	NetworkAmount *Int   `json:"network_usdc_micro"`
+	Round         uint64 `json:"round"`
+	Tx            string `json:"tx"`
+	Block         uint64 `json:"block"`
+}
+
+// settlements is the payment of each job that has one.
+func (v served) settlements(jobs []*job) map[*job]index.Settlement {
+	out := map[*job]index.Settlement{}
+	if v.snap == nil {
+		return out
+	}
+	want := map[ticketKey]*job{}
+	for _, j := range jobs {
+		if j.key.ticket != (common.Hash{}) && !j.reused {
+			want[j.key] = j
+		}
+	}
+	for _, s := range v.snap.settlements {
+		if j := want[ticketKey{s.Ticket, s.Payer, s.Node}]; j != nil {
+			out[j] = s // the Broker pays a ticket once
+		}
+	}
+	return out
+}
+
+func (v served) activityRow(j *job, paid map[*job]index.Settlement) ActivityRow {
+	r := ActivityRow{ID: j.id, At: j.at, Kind: j.kind, Input: j.input, Output: j.output, Node: v.names.named(j.key.node),
+		Payer: v.names.named(j.key.payer), LatencyMS: j.latency, Status: j.status, Reused: j.reused}
+	if j.image != nil {
+		r.Image = "/activity/image?id=" + url.QueryEscape(j.id)
+	}
+	if j.key.ticket != (common.Hash{}) {
+		r.Ticket = j.key.ticket.Hex()
+	}
+	if s, ok := paid[j]; ok {
+		r.Settled, r.Round, r.Tx, r.Block = true, s.Round, s.Tx.Hex(), s.Block
+		r.Gross, r.NodeAmount, r.NetworkAmount = newInt(s.Flow.Gross), newInt(s.Flow.Node), newInt(s.Flow.Network)
+	}
+	return r
+}
+
+// activityDoc is the document q asks for; found is false when it names a
+// job that is not kept.
+func (e *explorer) activityDoc(v served, q url.Values) (doc ActivityDoc, found bool) {
+	jobs, warning := e.activity.read()
+	doc = ActivityDoc{Head: v.Head, Read: v.snap != nil, Kind: q.Get("kind"), Paused: q.Get("pause") == "1",
+		Pinned: q.Get("id") != "", Warning: warning, Window: activityWindow, Rows: []ActivityRow{}}
+	if !doc.Read {
+		doc.Warning = strings.TrimSpace(warning + " The chain has not been read yet, so no payment is known.")
+	}
+	var recent []*job // newest first
+	for i := len(jobs) - 1; i >= 0 && len(recent) < activityWindow; i-- {
+		if doc.Kind == "" || jobs[i].kind == doc.Kind {
+			recent = append(recent, jobs[i])
+		}
+	}
+	var selected *job
+	if doc.Pinned {
+		if selected = find(jobs, q.Get("id")); selected == nil {
+			return doc, false
+		}
+	} else if len(recent) > 0 {
+		selected = recent[0]
+	}
+	asked := recent
+	if selected != nil {
+		asked = append(asked[:len(asked):len(asked)], selected)
+	}
+	paid := v.settlements(asked)
+	doc.Total = len(recent)
+	fees, operators := new(big.Int), map[common.Address]bool{}
+	for i, j := range recent {
+		if i < activityRows {
+			doc.Rows = append(doc.Rows, v.activityRow(j, paid))
+		}
+		if j.status/100 == 2 {
+			operators[j.key.node] = true
+		}
+		if s, ok := paid[j]; ok {
+			doc.Settled++
+			fees.Add(fees, s.Flow.Gross)
+		}
+	}
+	doc.Operators = len(operators)
+	if doc.Read {
+		doc.Fees = newInt(fees)
+	}
+	if selected != nil {
+		r := v.activityRow(selected, paid)
+		doc.Selected = &r
+	}
+	return doc, true
+}
+
+type activityPage struct {
+	frame
+	Doc ActivityDoc
+}
+
+func (e *explorer) handleActivity(mux *http.ServeMux, writeJSON func(http.ResponseWriter, int, any)) {
+	const missing = "No job with this id is among those kept."
+	mux.HandleFunc("GET /activity", func(w http.ResponseWriter, r *http.Request) {
+		v, q := e.served(), r.URL.Query()
+		doc, found := e.activityDoc(v, q)
+		link := "/activity.json"
+		if r.URL.RawQuery != "" {
+			link += "?" + q.Encode()
+		}
+		f := e.frame(v, "Activity", "activity", link, crumb{Label: "Activity"})
+		f.Reload, f.Still = activityRefresh, doc.Paused
+		if !found {
+			e.missing(w, f, missing)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", policy)
+		writePage(w, http.StatusOK, "activity", activityPage{frame: f, Doc: doc})
+	})
+	mux.HandleFunc("GET /activity.json", func(w http.ResponseWriter, r *http.Request) {
+		doc, found := e.activityDoc(e.served(), r.URL.Query())
+		if !found {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": missing})
+			return
+		}
+		writeJSON(w, http.StatusOK, doc)
+	})
+	mux.HandleFunc("GET /activity/image", func(w http.ResponseWriter, r *http.Request) {
+		jobs, _ := e.activity.read()
+		j := find(jobs, r.URL.Query().Get("id"))
+		if j == nil || j.image == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(j.image)))
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(j.image))
+	})
+}

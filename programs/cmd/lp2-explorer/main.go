@@ -7,7 +7,7 @@
 //	  --parameters-address ADDR --stake-ledger-address ADDR \
 //	  --claims-address ADDR --usdc-address ADDR --first-block N \
 //	  --index-dir DIR [--node ADDR] [--lpt-address ADDR] [--labels FILE] \
-//	  [--log-page-blocks 5000] [--requests-per-second 5] [--listen 127.0.0.1:8080]
+//	  [--activity FILE] [--log-page-blocks 5000] [--requests-per-second 5] [--listen 127.0.0.1:8080]
 //	lp2-explorer --simulator DIR [--studies DIR]... [--listen 127.0.0.1:8080]
 //
 // Given a chain, it starts nothing: it only reads. Given --simulator, the
@@ -64,6 +64,10 @@
 // round clock and the scenario; while the provider fails, a banner names
 // the failure's category and where to read how to get an RPC URL. With
 // --node, / is that node's page; without it, / is the Network page.
+//
+// With --activity FILE there is also /activity, its .json beside it: the
+// jobs an app finished, as the app wrote them to FILE, each with the
+// payment the index holds for its ticket (activity.go). FILE is only read.
 //
 // The figures. Each payer and fee figure is a sum of events or one view at
 // the snapshot's block, as its type in docs.go says; a node's fees in a
@@ -140,6 +144,7 @@ func main() {
 	indexDir := flag.String("index-dir", "", "the folder the index of events is kept in")
 	node := flag.String("node", "", "the node / opens on (optional: without it, / is the Network page)")
 	labelsFile := flag.String("labels", "", "a labels file naming accounts and the scenario (optional)")
+	activity := flag.String("activity", "", "a JSON-lines log of finished jobs, for the Activity page (optional)")
 	checkLabels := flag.String("check-labels", "", "only check that FILE is a labels file the explorer takes, and exit")
 	pageBlocks := flag.Uint64("log-page-blocks", 5000, "the most blocks one eth_getLogs asks for")
 	perSecond := flag.Int("requests-per-second", 5, "the most request elements sent to the provider in one second")
@@ -199,7 +204,7 @@ func main() {
 	}
 	cfg := config{controller: common.HexToAddress(*controller), params: common.HexToAddress(*params),
 		ledger: common.HexToAddress(*ledger), claims: common.HexToAddress(*claims),
-		usdc: common.HexToAddress(*usdc), first: firstBlock, rpcURL: *rpcURL, labels: *labelsFile}
+		usdc: common.HexToAddress(*usdc), first: firstBlock, rpcURL: *rpcURL, labels: *labelsFile, activity: *activity}
 	if *node != "" {
 		n := common.HexToAddress(*node)
 		cfg.node = &n

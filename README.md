@@ -249,7 +249,9 @@ the network, every node, every payer and what each paid each node. Every
 page has its JSON at the same path with `.json` added. It reads through
 the RPC URL you give it and keeps a small index of the deployment's events
 on disk, so a restart resumes where it stopped. The operator container
-runs it for its own node.
+runs it for its own node. With `--activity FILE`, a log of the jobs an app
+finished, it also has an Activity page: each job, and the settlement the
+index holds for that job's ticket.
 
 ## Deploy to a public test chain
 

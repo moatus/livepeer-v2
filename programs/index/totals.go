@@ -81,6 +81,16 @@ type Buy struct {
 	USDCIn, LPTBought, Burned *big.Int
 }
 
+// Settlement is one FeeSettled event: the ticket it paid, who paid which
+// node, the round and the three amounts, and where it is on the chain.
+type Settlement struct {
+	Ticket       common.Hash
+	Payer, Node  common.Address
+	Round, Block uint64
+	Tx           common.Hash
+	Flow         Flow
+}
+
 // Trader is an account's trades at the deployment's pool: its swaps, each
 // the account a Swap sent its output to, and the depth it added, each Mint
 // the account sent, with the round each ran in.
@@ -111,9 +121,12 @@ type Totals struct {
 	// node and network amounts.
 	Fees     map[uint64]map[common.Address]*Flow
 	NodeFees map[common.Address]*Flow // every round's
-	Claims   map[common.Address]map[uint64]Claim
-	Starts   map[uint64]uint64 // the block each round started in
-	Buys     []Buy
+	// Settlements is every FeeSettled in chain order. It is only appended
+	// to, so a reader may keep the slice it took.
+	Settlements []Settlement
+	Claims      map[common.Address]map[uint64]Claim
+	Starts      map[uint64]uint64 // the block each round started in
+	Buys        []Buy
 	// Claims' share mints by the round they are for, what was bought and
 	// handed over by the round of the hand-over, each node's bought part
 	// by the round claimed, and each closing burn by the round it closes.
@@ -256,6 +269,9 @@ func (t *Totals) fold(e *Event) {
 		}
 		flowOf(t.Fees[round], node).add(e)
 		flowOf(t.NodeFees, node).add(e)
+		t.Settlements = append(t.Settlements, Settlement{Ticket: e.Fields["ticketHash"].(common.Hash), Payer: e.Addr("payer"),
+			Node: node, Round: round, Block: e.Block, Tx: e.Tx,
+			Flow: Flow{Gross: e.Int("gross"), Node: e.Int("nodeAmount"), Network: e.Int("networkAmount")}})
 	case "Claimed":
 		node := e.Addr("node")
 		if t.Claims[node] == nil {

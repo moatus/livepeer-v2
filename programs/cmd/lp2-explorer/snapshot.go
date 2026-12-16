@@ -51,6 +51,8 @@ type snapshot struct {
 	checks   map[uint64]checkMemo
 	burnedIn map[uint64]*big.Int
 	appsGrid *AppsGrid
+	// settlements is every FeeSettled through block, in chain order.
+	settlements []index.Settlement
 }
 
 // errLeft is a snapshot whose block left the chain while it was read: it
@@ -100,7 +102,8 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	if hdr.Hash != hash {
 		return nil, errLeft
 	}
-	s := &snapshot{block: through, time: uint64(hdr.Time), nodes: map[common.Address]*NodeDoc{}, payers: map[common.Address]*AppDoc{}}
+	s := &snapshot{block: through, time: uint64(hdr.Time), nodes: map[common.Address]*NodeDoc{}, payers: map[common.Address]*AppDoc{},
+		settlements: t.Settlements}
 
 	// What needs no round.
 	round := &view{what: "the current round", to: c.Clock, method: "currentRound"}

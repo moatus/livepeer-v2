@@ -38,6 +38,7 @@ type config struct {
 	first                                    uint64
 	rpcURL                                   string // only to tell its failure by scheme and host (chain.Describe)
 	labels                                   string
+	activity                                 string // the log of finished jobs the Activity page shows; empty: no such page
 }
 
 // The steps of a cycle, by which a failure is told until the step next
@@ -73,7 +74,8 @@ type explorer struct {
 	kept      map[string][]any  // views whose answer cannot change
 	times     map[uint64]uint64 // block times read
 	labels    labels
-	rollbacks int // the index's rollbacks this loop has seen
+	activity  *activityLog // nil without --activity
+	rollbacks int          // the index's rollbacks this loop has seen
 	// lines are the lines of rounds.jsonl the snapshot reads, kept while
 	// their rounds are recent; checks each ended round's check.
 	lines  map[uint64]*index.RoundLine
@@ -97,6 +99,9 @@ func newExplorer(cfg config, src *index.Source, ix *index.Index) *explorer {
 	e.progress = Progress{FirstBlock: ix.First(), ResumedFrom: ix.ResumedFrom(), PageBlocks: ix.PageBlocks}
 	if through, _, ok := ix.Through(); ok {
 		e.progress.Through = &through
+	}
+	if cfg.activity != "" {
+		e.activity = &activityLog{path: cfg.activity}
 	}
 	src.Seen = e.seen
 	e.readLabels()
@@ -686,6 +691,9 @@ func handler(e *explorer) http.Handler {
 		}
 		e.networkPage(w)
 	})
+	if e.activity != nil {
+		e.handleActivity(mux, writeJSON)
+	}
 	mux.HandleFunc("GET /network", func(w http.ResponseWriter, r *http.Request) { e.networkPage(w) })
 	mux.HandleFunc("GET /orchestrators", func(w http.ResponseWriter, r *http.Request) { e.orchestratorsPage(w) })
 	mux.HandleFunc("GET /apps", func(w http.ResponseWriter, r *http.Request) { e.appsPage(w) })

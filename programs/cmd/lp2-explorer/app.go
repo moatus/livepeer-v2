@@ -62,7 +62,7 @@ import (
 // chainFlags are the flags of an explorer given a chain, which the app
 // start refuses: it reads no chain.
 var chainFlags = []string{"rpc-url", "controller-address", "parameters-address", "stake-ledger-address", "claims-address",
-	"usdc-address", "lpt-address", "first-block", "index-dir", "node", "labels", "check-labels", "log-page-blocks",
+	"usdc-address", "lpt-address", "first-block", "index-dir", "node", "labels", "activity", "check-labels", "log-page-blocks",
 	"requests-per-second"}
 
 // policy is the content security policy of every page of the app: no
