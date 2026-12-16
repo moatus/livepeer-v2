@@ -1,10 +1,16 @@
 {{define "content"}}
 <div class="activity">
   <div class="title activity-title">
-    <h1>Activity</h1>
-    <a class="activity-control" href="/activity?pause={{if .Doc.Paused}}0{{else}}1{{end}}{{if .Doc.Kind}}&amp;kind={{.Doc.Kind}}{{end}}{{if and .Doc.Pinned .Doc.Selected}}&amp;id={{.Doc.Selected.ID}}{{end}}">
-      {{if .Doc.Paused}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>Resume updates{{else}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10M11 3v10"/></svg>Pause updates{{end}}
-    </a>
+    <div class="activity-heading">
+      <h1>Activity</h1>
+      {{if eq .Doc.Total .Doc.Window}}<p class="sub">Totals cover the latest {{.Doc.Window}} requests{{if .Doc.Kind}} for this workload{{end}}.</p>{{end}}
+    </div>
+    <div class="activity-actions">
+      <a class="activity-control" href="/activity?pause={{if .Doc.Paused}}0{{else}}1{{end}}{{if .Doc.Kind}}&amp;kind={{.Doc.Kind}}{{end}}{{if and .Doc.Pinned .Doc.Selected}}&amp;id={{.Doc.Selected.ID}}{{end}}">
+        {{if .Doc.Paused}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>Resume{{else}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10M11 3v10"/></svg>Pause{{end}}<span>updates</span>
+      </a>
+      {{with .SenderPort}}<a class="activity-control activity-send" href="http://127.0.0.1:{{.}}/">Send request <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 12.5 9-9m-8 0h8v8"/></svg></a>{{end}}
+    </div>
   </div>
   {{with .Doc.Warning}}<p class="card alarm" role="status">{{.}}</p>{{end}}
   <div class="activity-stats kpis">
@@ -34,8 +40,8 @@
             {{else}}<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/>{{end}}
           </svg></span>{{end}}
           <span class="activity-summary">
-            <strong>{{template "workload" .Kind}}</strong>
-            <span>{{template "activity-name" .Node}} · {{.LatencyMS}} ms{{if or (lt .Status 200) (ge .Status 300)}} · <b>Failed</b>{{end}}</span>
+            <strong>{{if or (lt .Status 200) (ge .Status 300)}}<b>Failed</b> · {{end}}{{template "workload" .Kind}}</strong>
+            <span>{{template "activity-name" .Node}} · {{.LatencyMS}} ms{{if eq .Source "form"}} · Manual{{end}}</span>
           </span>
           <span class="activity-right">
             {{template "payment-state" .}}
@@ -56,19 +62,20 @@
       <div class="card activity-receipt">
         <div class="activity-result">
           <div class="activity-pair"><h3>{{template "workload" .Kind}}</h3><span title="{{$.When .At}}">{{.LatencyMS}} ms</span></div>
-          <p>{{.Input}}</p>
-          {{if .Image}}<img src="{{.Image}}" alt="Frame returned by the orchestrator">{{end}}
+          {{if .Image}}<img src="{{.Image}}" alt="{{.Input}}">{{else}}<p>{{.Input}}</p>{{end}}
           {{if and (ge .Status 200) (lt .Status 300)}}
           <p class="activity-output">{{if eq .Kind "classification"}}<span>Predicted topic</span>{{end}}<strong>{{.Output}}</strong></p>
           {{else}}<p class="warn">Request failed{{if .Status}} · HTTP {{.Status}}{{end}}</p>{{with .Output}}<p>{{.}}</p>{{end}}{{end}}
         </div>
         <dl class="activity-facts">
           <div><dt>App</dt><dd><a href="/apps/{{.Payer.Address.Hex}}">{{template "activity-name" .Payer}}</a></dd></div>
+          {{if .Via}}<div><dt>Via</dt><dd>{{.Via}}{{if .Worker}} · {{if eq .Worker "qwen2.5-0.5b-instruct"}}Qwen2.5 0.5B{{else}}{{.Worker}}{{end}}{{end}}</dd></div>{{end}}
           <div><dt>Orchestrator</dt><dd><a href="/orchestrators/{{.Node.Address.Hex}}">{{template "activity-name" .Node}}</a></dd></div>
         </dl>
         <div class="activity-settlement">
           <div class="activity-pair"><h3>Payment</h3>{{template "payment-state" .}}</div>
           {{if .Settled}}
+          {{if or (lt .Status 200) (ge .Status 300)}}<p>The orchestrator redeemed this ticket even though the request failed.</p>{{end}}
           <div class="activity-pair activity-amount"><strong>{{$.USDC .Gross}}</strong><a href="/rounds/{{.Round}}">Round {{.Round}}</a></div>
           <dl class="activity-facts">
             <div><dt>To the orchestrator</dt><dd>{{$.USDC .NodeAmount}}</dd></div>
@@ -77,14 +84,17 @@
           {{else if .Reused}}<p>This ticket already belongs to another request.</p>
           {{else if not .Ticket}}<p>The app recorded no payment ticket.</p>
           {{else if not $.Doc.Read}}<p>Waiting for the first chain read.</p>
-          {{else}}<p>No matching settlement in the blocks read so far.</p>{{end}}
+          {{else}}<p>No matching settlement yet.{{if $.Doc.Paused}} Resume updates to check again.{{else if $.SenderPort}} This usually takes about a minute.{{end}}</p>{{end}}
         </div>
         <div class="activity-proof" id="receipt">
           <a class="activity-expand" href="/activity?id={{.ID}}&amp;pause=1{{if $.Doc.Kind}}&amp;kind={{$.Doc.Kind}}{{end}}#receipt">Request{{if .Settled}} and transaction{{end}} details</a>
           <a class="activity-collapse" href="#request">Hide details</a>
           <dl>
             <dt>Request</dt><dd>{{.ID}}</dd>
+            {{if .Image}}<dt>Input</dt><dd>{{.Input}}</dd>{{end}}
             <dt>Time</dt><dd>{{$.When .At}}</dd>
+            {{with .Source}}<dt>Sent from</dt><dd>{{if eq . "form"}}Request form{{else if eq . "script"}}Traffic script{{else if eq . "api"}}API{{else}}{{.}}{{end}}</dd>{{end}}
+            {{with .Worker}}<dt>Worker</dt><dd>{{.}}</dd>{{end}}
             {{if .Status}}<dt>HTTP status</dt><dd>{{.Status}}</dd>{{end}}
             {{with .Ticket}}<dt>Ticket hash</dt><dd>{{.}}</dd>{{end}}
             {{if .Settled}}<dt>Transaction</dt><dd>{{.Tx}}</dd><dt>Block</dt><dd>{{.Block}}</dd>{{end}}
@@ -94,7 +104,6 @@
       {{else}}<p class="card empty">Select a request to see its result and payment.</p>{{end}}
     </section>
   </div>
-  {{if eq .Doc.Total .Doc.Window}}<p class="note dim">Totals cover the latest {{.Doc.Window}} requests{{if .Doc.Kind}} for this workload{{end}}.</p>{{end}}
 </div>
 {{end}}
 
