@@ -16,11 +16,15 @@ here claims a settlement: the record says only what the app saw.
 
 Each finished call, failed ones too, is one JSON line of activity.jsonl.
 On a loopback port, GET / is a form that sends one job (request_ui.py), GET
-/status says how many calls there have been, and POST /call runs one now and
-answers with its record:
+/status says how many calls there have been and which kinds of job a node
+offers now, and POST /call runs one now and answers with its record:
 
     {"kind": "classification", "text": "..."}        {"kind": "echo", "text": "..."}
     {"kind": "frame" | "metadata", "clip": "sunrise", "at_ms": 1500}
+
+A record also says where its job came from, set here and never by the caller:
+`source` is form, script (the rota) or api (POST /call), `via` is the path it
+took, and `worker`, only on a call that succeeded, is what did the work.
 """
 from __future__ import annotations
 
@@ -61,6 +65,7 @@ CLIPS = ("sunrise", "orbit", "test-pattern")
 CLIP_MS = 8000
 ROTA = ("classification", "frame", "echo", "metadata")
 APP_OF = {"classification": "chat", "frame": "media", "metadata": "media", "echo": "echo"}
+WORKER_OF = {"frame": "FFmpeg", "metadata": "FFprobe", "echo": "echo"}  # a classification's is the configured model
 CALL_TIMEOUT = 60
 TEXT_MAX = 300
 
@@ -134,6 +139,14 @@ class Traffic:
         offering = [n for n in nodes if n["app"] == app and (n["url"], app) in listed]
         return random.choice(offering) if offering else None
 
+    def offered(self) -> list[str]:
+        """The kinds of job a call could buy now. The gateway finds the nodes
+        for itself, so a classification needs its view too."""
+        kinds = [kind for kind, app in APP_OF.items() if self.node_for(app)]
+        if "classification" in kinds and not any(x["app"] == "chat" for x in self.gateway.seen() or ()):
+            kinds.remove("classification")
+        return kinds
+
     @staticmethod
     def job(asked: dict) -> tuple[str, str, dict]:
         """(kind, the input as a person reads it, the job's body)."""
@@ -177,8 +190,9 @@ class Traffic:
             return reply.status_code, json.loads(got["echo"])["text"], None
         return reply.status_code, got["result"], got.get("image")
 
-    async def call(self, asked: dict) -> dict | None:
-        """One paid call and its record; None when no node offers it now."""
+    async def call(self, asked: dict, source: str) -> dict | None:
+        """One paid call and its record; None when no node offers it now.
+        source is form, script or api: which of them is calling."""
         kind, shown, body = self.job(asked)
         async with self.lock:
             if self.calls >= self.config["max_calls"]:
@@ -192,8 +206,10 @@ class Traffic:
             began = time.monotonic()
             try:
                 if kind == "classification":
+                    via, worker = "Inference Gateway", self.config["model"]
                     status, output = await self.classify(node, body["text"])
                 else:
+                    via, worker = "Builder Core", WORKER_OF[kind]
                     status, output, image = await self.ask(node, kind, body)
             except (asyncio.TimeoutError, TimeoutError):
                 status, output = 504, f"error: no answer within {CALL_TIMEOUT} s"
@@ -207,7 +223,9 @@ class Traffic:
             record = {"id": uuid.uuid4().hex, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                       "kind": kind, "input": shown, "output": output, "node": node["node"],
                       "payer": self.config["payers"][app], "ticket": new[0]["hash"] if new else "",
-                      "latency_ms": latency, "status": status}
+                      "latency_ms": latency, "status": status, "source": source, "via": via}
+            if 200 <= status < 300:
+                record["worker"] = worker
             if image:
                 record["image"] = image
             with open(self.activity, "a") as out:
@@ -227,7 +245,7 @@ class Traffic:
             asked["text"] = SUBTITLES[turn // len(ROTA) % len(SUBTITLES)] if kind == "classification" else random.choice(GREETINGS)
             turn += 1
             try:
-                done = await self.call(asked)
+                done = await self.call(asked, "script")
             except BadCall:
                 break
             await asyncio.sleep(self.config["every_s"] if done else 1)
@@ -235,12 +253,12 @@ class Traffic:
 
     async def status(self, _request) -> web.Response:
         return web.json_response({"calls": self.calls, "max_calls": self.config["max_calls"],
-                                  "every_s": self.config["every_s"]})
+                                  "every_s": self.config["every_s"], "offered": await asyncio.to_thread(self.offered)})
 
     async def requested(self, request) -> web.Response:
         try:
             asked = await request.json()
-            record = await self.call(asked if isinstance(asked, dict) else {})
+            record = await self.call(asked if isinstance(asked, dict) else {}, "api")
         except ValueError:
             return web.json_response({"error": "the body must be JSON"}, status=400)
         except BadCall as error:

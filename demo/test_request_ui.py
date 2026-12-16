@@ -1,11 +1,15 @@
-"""Checks of the request page, over HTTP, on the real traffic service's limits.
+"""Checks of the request page, over HTTP, on the real traffic service's limits,
+and of what demo/network start waits for.
 
     python3 demo/test_request_ui.py
 
 Needs aiohttp. The service's own Traffic takes every call; only the node it
 would pay is replaced, so nothing is bought and no wallet or network is used.
 """
+import contextlib
+import importlib.machinery
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -26,6 +30,10 @@ spec = importlib.util.spec_from_file_location("traffic_service", HERE / "network
 service = sys.modules["traffic_service"] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(service)
 
+loader = importlib.machinery.SourceFileLoader("demo_network", str(HERE / "network"))
+network = importlib.util.module_from_spec(importlib.util.spec_from_loader("demo_network", loader))
+loader.exec_module(network)
+
 TEMPLATE = "<$kind|$error|$text|$calls/$budget>"
 LINE = "The band plays on."
 
@@ -42,9 +50,9 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
 
         self.activity = Path(self.dir.name, "activity.jsonl")
         self.traffic = service.Traffic({
-            "activity": str(self.activity), "max_calls": 3, "every_s": 1,
+            "activity": str(self.activity), "max_calls": 3, "every_s": 1, "model": "a-model",
             "tickets": {"Subtitles": [], "Clips": []}, "payers": {"Subtitles": "0xa", "Clips": "0xb"},
-        }, None, None, None, None)
+        }, None, None, None, mock.Mock(**{"seen.return_value": [{"app": "chat"}]}))
         self.traffic.node_for = lambda app: {"name": "Test", "node": "0xc", "app": app, "url": ""}
         self.traffic.classify = mock.AsyncMock(return_value=(200, "music"))
         self.traffic.ask = mock.AsyncMock(return_value=(200, "done", None))
@@ -174,6 +182,95 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
         answer = await self.client.post("/call", json={"kind": "echo", "text": LINE})
         self.assertEqual((answer.status, (await answer.json())["output"]), (200, "done"))
         self.assertEqual((await (await self.client.get("/status")).json())["calls"], 1)
+
+    async def test_a_record_says_where_its_job_came_from(self):
+        claimed = {"source": "form", "via": "x", "worker": "x"}  # a caller's word for it counts for nothing
+        await self.client.post("/call", json={"kind": "classification", "text": LINE, **claimed})
+        await self.send({"kind": "metadata", "clip": "orbit", **claimed, "source": "api"})
+        self.traffic.config |= {"max_calls": 6, "every_s": 0}
+        with mock.patch("builtins.print"):
+            await self.traffic.keep_going()
+        self.assertEqual([(r["kind"], r["source"], r["via"], r["worker"]) for r in self.records()], [
+            ("classification", "api", "Inference Gateway", "a-model"),
+            ("metadata", "form", "Builder Core", "FFprobe"),
+            ("classification", "script", "Inference Gateway", "a-model"),
+            ("frame", "script", "Builder Core", "FFmpeg"),
+            ("echo", "script", "Builder Core", "echo"),
+            ("metadata", "script", "Builder Core", "FFprobe")])
+
+    async def test_a_failed_job_names_no_worker(self):
+        self.traffic.ask.return_value = (503, "error: busy", None)
+        await self.send({"kind": "echo", "text": LINE})
+        self.traffic.classify.side_effect = OSError("no route")
+        await self.send({"kind": "classification", "text": LINE})
+        self.assertEqual([(r["status"], r["via"], "worker" in r) for r in self.records()],
+                         [(503, "Builder Core", False), (502, "Inference Gateway", False)])
+
+    async def test_status_names_the_jobs_a_node_offers_now(self):
+        async def offered():
+            return (await (await self.client.get("/status")).json())["offered"]
+        self.assertEqual(await offered(), ["classification", "frame", "metadata", "echo"])
+        self.traffic.gateway.seen.return_value = None  # the gateway has not found the node yet
+        self.assertEqual(await offered(), ["frame", "metadata", "echo"])
+        with mock.patch.object(self.traffic, "node_for", lambda app: {"app": app} if app == "echo" else None):
+            self.assertEqual(await offered(), ["echo"])
+
+
+class StartTests(unittest.TestCase):
+    """demo/network, with no service started and nothing asked of a port."""
+
+    def start(self, statuses, explorer=200):
+        clock, seen = [0.0], iter(statuses)
+        nodes = {"nodes": [{"name": n} for n in network.NODES]}
+
+        def ask(port, path, body=None, timeout=5):
+            if port == network.EXPLORER_PORT:
+                return explorer, {}
+            return (200, nodes) if path == "/network.json" else (200, next(seen, statuses[-1]))
+
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as state, mock.patch.multiple(
+                network, STATE=Path(state), ask=ask, use_tools=mock.DEFAULT, service=mock.DEFAULT,
+                systemctl=mock.Mock(return_value=mock.Mock(stdout="active"))), \
+                mock.patch.object(network.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(network.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)), \
+                contextlib.redirect_stdout(said):
+            code = network.start(mock.Mock(remote="", hub_only=False, every=15, calls=9))
+        return code, said.getvalue(), clock[0]
+
+    def test_start_waits_until_every_job_has_a_node(self):
+        every = list(network.KINDS)
+        code, said, waited = self.start([{"offered": []}, {"offered": every[:3]}, {"offered": every}])
+        self.assertEqual((code, waited), (0, 6))
+        self.assertIn(f"http://127.0.0.1:{network.PORTS['traffic']}/\n", said)
+        self.assertIn("http://127.0.0.1:18787/\n", said)
+
+    def test_start_gives_up_and_says_what_is_missing(self):
+        code, said, waited = self.start([{"offered": ["classification", "echo"]}])
+        self.assertEqual((code, waited), (1, 1800))
+        self.assertIn("a node for frame, metadata;", said)
+
+    def test_start_reads_a_service_that_names_no_jobs(self):
+        self.assertEqual(self.start([{"calls": 0}])[0], 0)
+
+    def test_an_explorer_that_never_answers_is_not_given_as_working(self):
+        code, said, waited = self.start([{"offered": list(network.KINDS)}], explorer=None)
+        self.assertEqual((code, waited), (0, 180))
+        self.assertNotIn(":18787", said)
+
+    def test_the_kinds_are_the_services(self):
+        self.assertEqual(set(network.KINDS), set(service.APP_OF))
+
+    def test_the_explorer_of_a_running_hub_gets_the_senders_port(self):
+        with tempfile.TemporaryDirectory() as state, mock.patch.multiple(
+                network, STATE=Path(state), build=mock.DEFAULT, service=mock.DEFAULT, tell=mock.DEFAULT) as fake, \
+                mock.patch.object(network.subprocess, "run", return_value=mock.Mock(stderr="  -activity string")), \
+                mock.patch.object(network.c, "RUN", None):
+            Path(state, "hub").mkdir()
+            Path(state, "hub", "explorer.json").write_text('["--activity", "a.jsonl"]')  # as an older start wrote it
+            network.start_explorer()
+        self.assertEqual(fake["service"].call_args.args[1][1:],
+                         ["--activity", "a.jsonl", "--sender-port", str(network.PORTS["traffic"])])
 
 
 if __name__ == "__main__":

@@ -39,6 +39,7 @@ type config struct {
 	rpcURL                                   string // only to tell its failure by scheme and host (chain.Describe)
 	labels                                   string
 	activity                                 string // the log of finished jobs the Activity page shows; empty: no such page
+	senderPort                               int    // the port of the page that sends a job, for a link to it; 0: none
 }
 
 // The steps of a cycle, by which a failure is told until the step next

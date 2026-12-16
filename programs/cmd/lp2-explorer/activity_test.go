@@ -231,6 +231,59 @@ func TestTheActivityPages(t *testing.T) {
 	}
 }
 
+// Where a job came from is shown as the app wrote it when it is one of the
+// values the app writes, and left out, the job kept, when it is not. It
+// settles nothing.
+func TestWhereAJobCameFrom(t *testing.T) {
+	from := func(source, via, worker any) map[string]any {
+		return map[string]any{"source": source, "via": via, "worker": worker, "ticket": ""}
+	}
+	h, e, _ := withActivity(t, jobLine("old", nil),
+		jobLine("form", from("form", "Inference Gateway", "qwen2.5-0.5b-instruct")),
+		jobLine("script", from("script", "Builder Core", "FFmpeg")),
+		jobLine("api", from("api", "Builder Core", strings.Repeat("w", 64))),
+		jobLine("bad-text", from("Form", "http://127.0.0.1:1/?key=secret", "http://x.test/?key=secret")),
+		jobLine("bad-marks", from("api\n", "<b>", "a\u202eb")),
+		jobLine("bad-type", from(7, []string{"Builder Core"}, map[string]any{"a": 1})),
+		jobLine("too-long", from(nil, "", strings.Repeat("w", 65))))
+	want := map[string][3]string{
+		"form":   {"form", "Inference Gateway", "qwen2.5-0.5b-instruct"},
+		"script": {"script", "Builder Core", "FFmpeg"},
+		"api":    {"api", "Builder Core", strings.Repeat("w", 64)},
+	}
+	doc := activityOf(t, e, "")
+	if doc.Total != 8 || doc.Settled != 1 || doc.Warning != "" {
+		t.Errorf("%d jobs, %d settled, %q", doc.Total, doc.Settled, doc.Warning)
+	}
+	for _, r := range doc.Rows {
+		if got := [3]string{r.Source, r.Via, r.Worker}; got != want[r.ID] || r.Settled != (r.ID == "old") {
+			t.Errorf("%s: %q, settled %v", r.ID, got, r.Settled)
+		}
+	}
+	for _, id := range []string{"old", "form", "bad-type"} {
+		m := getJSON(t, h, "/activity.json?id="+id)["selected"].(map[string]any)
+		for i, k := range []string{"source", "via", "worker"} {
+			if got, ok := m[k]; ok != (id == "form") || ok && got != want[id][i] {
+				t.Errorf("%s's JSON: %s is %v", id, k, got)
+			}
+		}
+	}
+}
+
+// --sender-port is a TCP port, or the start is refused.
+func TestTheSenderPort(t *testing.T) {
+	for s, want := range map[string]int{"": 0, "1": 1, "28716": 28716, "65535": 65535} {
+		if got, err := tcpPort(s); got != want || err != nil {
+			t.Errorf("%q: %d, %v", s, got, err)
+		}
+	}
+	for _, s := range []string{"0", "65536", "-1", "+80", "80/x", "http://127.0.0.1:80", " 80"} {
+		if got, err := tcpPort(s); err == nil {
+			t.Errorf("%q: taken as %d", s, got)
+		}
+	}
+}
+
 // Without --activity there is no such page and no link to one.
 func TestNoActivityPageUnlessAsked(t *testing.T) {
 	e := newTestExplorer(t, newFake(), testConfig)

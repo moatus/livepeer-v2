@@ -95,7 +95,9 @@ Two pages open on the machine where `start` was run:
 The apps send a call every 15 seconds (`--every`) and at most 2,000 in all
 (`--calls`), and the payers are funded for that many and no more. Every start
 is fresh: a new chain, new keys and empty records. A node takes part as soon
-as the directory lists it. A program that exits is started again, except
+as the directory lists it, and `start` says the network is up once the apps
+have found a node for every kind of job. `GET /status` on the sending page's
+port lists those kinds as `offered`. A program that exits is started again, except
 the chain, whose state ends with it.
 
 With `--remote`, HOST needs a checkout of the same commit at DIR, and SSH
@@ -115,6 +117,12 @@ about a minute later, and the Broker's `FeeSettled` event for that hash is
 the settlement. The explorer, on `http://127.0.0.1:18787/`, matches the two.
 A ticket goes with its request, so a job whose runner then fails is recorded
 as failed and still settles.
+
+A record also says where its job came from. `source` is `form` (the page),
+`script` (the apps' own pace) or `api` (`demo/network call`, or any other
+`POST /call`). `via` is `Inference Gateway` or `Builder Core`. `worker`, on a
+call that succeeded, is the model's ID, `FFmpeg`, `FFprobe` or `echo`. These
+are the app's own report, like the rest of the record, and settle nothing.
 
 Prices are 0.02, 0.005 and 0.05 mock USDC a job, and rounds are 50
 one-second blocks. Claims open seven rounds after a round, about six minutes in. The

@@ -514,6 +514,7 @@ func TestTheAppStartRefuses(t *testing.T) {
 		{[]string{"--simulator", dir, "--rpc-url", "http://127.0.0.1:8545"}, "--rpc-url is for an explorer given a chain"},
 		{[]string{"--simulator", dir, "--node", addr}, "--node is for an explorer given a chain"},
 		{[]string{"--simulator", dir, "--controller-address", addr}, "--controller-address is for an explorer given a chain"},
+		{[]string{"--simulator", dir, "--sender-port", "28716"}, "--sender-port is for an explorer given a chain"},
 		{[]string{"--simulator", dir, "--index-dir", t.TempDir()}, "--index-dir is for an explorer given a chain"},
 		{[]string{"--simulator", dir, "--listen", "0.0.0.0:0"}, "--listen 0.0.0.0:0 is not a loopback address"},
 		{[]string{"--simulator", dir, "--listen", ":0"}, "--listen :0 is not a loopback address"},

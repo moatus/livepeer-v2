@@ -68,6 +68,11 @@ type activityLine struct {
 	Ticket  string `json:"ticket"`
 	Latency int    `json:"latency_ms"`
 	Status  int    `json:"status"`
+	// Any JSON value is taken, so that a bad one leaves out itself and not
+	// the job (origin).
+	Source any `json:"source"`
+	Via    any `json:"via"`
+	Worker any `json:"worker"`
 }
 
 // ticketKey is what a job and its payment share.
@@ -79,6 +84,7 @@ type ticketKey struct {
 // job is a line read.
 type job struct {
 	id, kind, input, output string
+	source, via, worker     string // empty when the line has none that is usable
 	at                      uint64
 	image                   []byte // a whole JPEG, or nil
 	key                     ticketKey
@@ -86,7 +92,20 @@ type job struct {
 	reused                  bool // an earlier line carries the same ticket
 }
 
-var kindForm = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+var (
+	kindForm   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	sourceForm = regexp.MustCompile(`^(form|script|api)$`)
+	viaForm    = regexp.MustCompile(`^(Inference Gateway|Builder Core)$`)
+	workerForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) // a name, which no URL is
+)
+
+// origin is v when it is text of that form, and empty otherwise.
+func origin(v any, form *regexp.Regexp) string {
+	if s, ok := v.(string); ok && form.MatchString(s) {
+		return s
+	}
+	return ""
+}
 
 // plain is an app's text as the page shows it: what does not print
 // (controls, marks that reorder text) as spaces, cut to activityText.
@@ -125,7 +144,8 @@ func smallJPEG(b64 string) []byte {
 }
 
 // readJob reads a line, or says why it is not a job. A bad image is left
-// out; anything else wrong refuses the line.
+// out, and so is a bad source, via or worker; anything else wrong refuses
+// the line.
 func readJob(line []byte) (*job, error) {
 	var l activityLine
 	if err := json.Unmarshal(line, &l); err != nil {
@@ -146,6 +166,7 @@ func readJob(line []byte) (*job, error) {
 	}
 	j := &job{id: l.ID, kind: l.Kind, input: plain(l.Input), output: plain(l.Output), at: uint64(at.Unix()),
 		image: smallJPEG(l.Image), latency: l.Latency, status: l.Status,
+		source: origin(l.Source, sourceForm), via: origin(l.Via, viaForm), worker: origin(l.Worker, workerForm),
 		key: ticketKey{payer: common.HexToAddress(l.Payer), node: common.HexToAddress(l.Node)}}
 	if l.Ticket != "" {
 		h, err := hexutil.Decode(l.Ticket)
@@ -289,7 +310,9 @@ type ActivityDoc struct {
 
 // ActivityRow is a job: what the app says of it, then, when Settled, its
 // ticket's FeeSettled event. Reused is a job whose ticket an earlier one
-// carries.
+// carries. Source (form, script or api), Via and Worker are where the app
+// says the job came from, the path it took and what did the work, each left
+// out when the line has none that is usable.
 type ActivityRow struct {
 	ID        string `json:"id"`
 	At        uint64 `json:"at"`
@@ -303,6 +326,9 @@ type ActivityRow struct {
 	LatencyMS int    `json:"latency_ms"`
 	Status    int    `json:"status"`
 	Reused    bool   `json:"reused"`
+	Source    string `json:"source,omitempty"`
+	Via       string `json:"via,omitempty"`
+	Worker    string `json:"worker,omitempty"`
 
 	Settled       bool   `json:"settled"`
 	Gross         *Int   `json:"gross_usdc_micro"`
@@ -335,7 +361,8 @@ func (v served) settlements(jobs []*job) map[*job]index.Settlement {
 
 func (v served) activityRow(j *job, paid map[*job]index.Settlement) ActivityRow {
 	r := ActivityRow{ID: j.id, At: j.at, Kind: j.kind, Input: j.input, Output: j.output, Node: v.names.named(j.key.node),
-		Payer: v.names.named(j.key.payer), LatencyMS: j.latency, Status: j.status, Reused: j.reused}
+		Payer: v.names.named(j.key.payer), LatencyMS: j.latency, Status: j.status, Reused: j.reused,
+		Source: j.source, Via: j.via, Worker: j.worker}
 	if j.image != nil {
 		r.Image = "/activity/image?id=" + url.QueryEscape(j.id)
 	}
@@ -404,7 +431,8 @@ func (e *explorer) activityDoc(v served, q url.Values) (doc ActivityDoc, found b
 
 type activityPage struct {
 	frame
-	Doc ActivityDoc
+	Doc        ActivityDoc
+	SenderPort int // the loopback port of the page that sends a job (--sender-port); 0 when unset
 }
 
 func (e *explorer) handleActivity(mux *http.ServeMux, writeJSON func(http.ResponseWriter, int, any)) {
@@ -423,7 +451,7 @@ func (e *explorer) handleActivity(mux *http.ServeMux, writeJSON func(http.Respon
 			return
 		}
 		w.Header().Set("Content-Security-Policy", policy)
-		writePage(w, http.StatusOK, "activity", activityPage{frame: f, Doc: doc})
+		writePage(w, http.StatusOK, "activity", activityPage{frame: f, Doc: doc, SenderPort: e.cfg.senderPort})
 	})
 	mux.HandleFunc("GET /activity.json", func(w http.ResponseWriter, r *http.Request) {
 		doc, found := e.activityDoc(e.served(), r.URL.Query())

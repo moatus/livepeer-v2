@@ -62,6 +62,7 @@ PORTS = {name: BASE + n for n, name in enumerate((
     "clips_relay", "control", "traffic", "harbor", "harbor_metrics", "harbor_runner"))}
 UNITS = {"hub": "lp2-network-hub", "edge": "lp2-network-edge", "explorer": "lp2-network-explorer"}
 LPT = 10**18
+KINDS = ("classification", "frame", "metadata", "echo")  # the jobs the apps buy (network_traffic.py)
 
 # The nodes. Each price is one ticket's face less 1 micro-USDC, as the manifest's price is.
 NODES = {
@@ -395,6 +396,7 @@ def start_explorer() -> None:
     binary = c.RUN / "bin" / "lp2-explorer"
     if "-activity" not in subprocess.run([str(binary), "-h"], capture_output=True, text=True).stderr:
         argv = argv[:argv.index("--activity")]
+    argv += ["--sender-port", str(PORTS["traffic"])]  # here, so that a hub already running gets it too
     service("explorer", [str(binary), *argv])
     tell(f"explorer on http://127.0.0.1:{EXPLORER_PORT}/")
 
@@ -508,17 +510,34 @@ def start(args) -> int:
             "--property=Restart=always", "--property=RestartSec=5", "--property=StartLimitIntervalSec=0")
     tell("starting; the first start on a machine builds the node and takes several minutes")
     end = time.monotonic() + 1800
+    missing = "the nodes to join"
     while time.monotonic() < end:
         status, got = ask(PORTS["control"], "/network.json")
-        if status == 200 and {n["name"] for n in got["nodes"]} == set(NODES) and ask(PORTS["traffic"], "/status")[0] == 200:
-            tell(f"up: {', '.join(n['name'] for n in got['nodes'])}. Explorer: http://127.0.0.1:{EXPLORER_PORT}/")
-            return 0
+        if status == 200 and {n["name"] for n in got["nodes"]} == set(NODES):
+            # A node that has joined can be paid only once the apps' discovery lists it.
+            code, apps = ask(PORTS["traffic"], "/status", timeout=10)
+            lacking = [k for k in KINDS if k not in apps.get("offered", KINDS)] if code == 200 else KINDS
+            missing = f"the apps to find a node for {', '.join(lacking)}"
+            if not lacking:
+                return up([n["name"] for n in got["nodes"]])
         if not args.remote and systemctl("is-active", UNITS["hub"]).stdout.strip() != "active":
             tell(f"the hub stopped:\n{log_tail('hub')}")
             return 1
         time.sleep(3)
-    tell("not up after 30 minutes; demo/network status says what runs")
+    tell(f"not up after 30 minutes, still waiting for {missing}; demo/network status says what runs")
     return 1
+
+
+def up(names: list[str]) -> int:
+    """Say where the two pages are. The explorer is built last, so it may
+    answer a little after the rest, and the network is worth having without it."""
+    tell(f"up: {', '.join(names)}\nSend a job: http://127.0.0.1:{PORTS['traffic']}/")
+    try:
+        wait("the explorer answering", lambda: ask(EXPLORER_PORT, "/network.json")[0] is not None, 180)
+        tell(f"Explorer:   http://127.0.0.1:{EXPLORER_PORT}/")
+    except c.Failed as error:
+        tell(f"{error}; demo/network status says what runs")
+    return 0
 
 
 def stop(args) -> int:
@@ -587,7 +606,7 @@ def main() -> int:
         if name in ("start", "status", "stop", "explorer"):
             one.add_argument("--hub-only", action="store_true", help=argparse.SUPPRESS)
         if name == "call":
-            one.add_argument("kind", choices=("classification", "frame", "metadata", "echo"))
+            one.add_argument("kind", choices=KINDS)
             one.add_argument("text", nargs="?", default="")
             one.add_argument("--clip", default="sunrise", choices=("sunrise", "orbit", "test-pattern"))
             one.add_argument("--at-ms", type=int, default=0)

@@ -7,7 +7,8 @@
 //	  --parameters-address ADDR --stake-ledger-address ADDR \
 //	  --claims-address ADDR --usdc-address ADDR --first-block N \
 //	  --index-dir DIR [--node ADDR] [--lpt-address ADDR] [--labels FILE] \
-//	  [--activity FILE] [--log-page-blocks 5000] [--requests-per-second 5] [--listen 127.0.0.1:8080]
+//	  [--activity FILE] [--sender-port PORT] [--log-page-blocks 5000] [--requests-per-second 5] \
+//	  [--listen 127.0.0.1:8080]
 //	lp2-explorer --simulator DIR [--studies DIR]... [--listen 127.0.0.1:8080]
 //
 // Given a chain, it starts nothing: it only reads. Given --simulator, the
@@ -68,6 +69,8 @@
 // With --activity FILE there is also /activity, its .json beside it: the
 // jobs an app finished, as the app wrote them to FILE, each with the
 // payment the index holds for its ticket (activity.go). FILE is only read.
+// --sender-port PORT is the loopback port of a page that sends a job, which
+// /activity can link to; the explorer itself never asks it for anything.
 //
 // The figures. Each payer and fee figure is a sum of events or one view at
 // the snapshot's block, as its type in docs.go says; a node's fees in a
@@ -145,6 +148,7 @@ func main() {
 	node := flag.String("node", "", "the node / opens on (optional: without it, / is the Network page)")
 	labelsFile := flag.String("labels", "", "a labels file naming accounts and the scenario (optional)")
 	activity := flag.String("activity", "", "a JSON-lines log of finished jobs, for the Activity page (optional)")
+	sender := flag.String("sender-port", "", "the loopback port of the page that sends a job, for the Activity page to link to (optional)")
 	checkLabels := flag.String("check-labels", "", "only check that FILE is a labels file the explorer takes, and exit")
 	pageBlocks := flag.Uint64("log-page-blocks", 5000, "the most blocks one eth_getLogs asks for")
 	perSecond := flag.Int("requests-per-second", 5, "the most request elements sent to the provider in one second")
@@ -198,13 +202,18 @@ func main() {
 	if *perSecond < 1 || *pageBlocks < 1 {
 		fail(errors.New("--requests-per-second and --log-page-blocks are at least 1"))
 	}
+	senderPort, err := tcpPort(*sender)
+	if err != nil {
+		fail(fmt.Errorf("--sender-port %w", err))
+	}
 	firstBlock, err := strconv.ParseUint(*first, 10, 64)
 	if err != nil {
 		fail(fmt.Errorf("--first-block %q is not a block number", *first))
 	}
 	cfg := config{controller: common.HexToAddress(*controller), params: common.HexToAddress(*params),
 		ledger: common.HexToAddress(*ledger), claims: common.HexToAddress(*claims),
-		usdc: common.HexToAddress(*usdc), first: firstBlock, rpcURL: *rpcURL, labels: *labelsFile, activity: *activity}
+		usdc: common.HexToAddress(*usdc), first: firstBlock, rpcURL: *rpcURL, labels: *labelsFile, activity: *activity,
+		senderPort: senderPort}
 	if *node != "" {
 		n := common.HexToAddress(*node)
 		cfg.node = &n
@@ -235,6 +244,18 @@ func main() {
 	}
 	go e.run(context.Background())
 	fail(serve(*listen, handler(e)))
+}
+
+// tcpPort reads a flag's port: 0 when it is not given.
+func tcpPort(s string) (int, error) {
+	if s == "" {
+		return 0, nil
+	}
+	p, err := strconv.ParseUint(s, 10, 16)
+	if err != nil || p == 0 {
+		return 0, fmt.Errorf("%q is not a TCP port", s)
+	}
+	return int(p), nil
 }
 
 // folders is a flag given once for each folder.
