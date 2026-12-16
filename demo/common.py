@@ -308,11 +308,13 @@ def start_model(model: Path) -> None:
 
 
 def start_orchestrator(name: str, node: str, node_bin: Path, keyfile: Path, pw: Path, port: int, metrics: int,
-                       runner: tuple[str, str, int] | None = None, metadata: str = "") -> None:
+                       runner: tuple[str, str, int] | None = None, metadata: str = "",
+                       secret: Path | None = None) -> None:
     """The unmodified node's orchestrator for `node`, serving at the
     manifest's price the tiny model, or `runner`: (id, app, port) of a
     runner on this machine that answers GET /health, listed with
-    `metadata` when it is given."""
+    `metadata` when it is given. With `secret`, a file, it lists none of
+    these: its runner registers by heartbeat with the secret in that file."""
     price, chain = MANIFEST["price"], MANIFEST["chain"]
     rid, app, rport = runner or ("llm", "chat", PORT["model"])
     d = RUN / name
@@ -335,7 +337,8 @@ Unit = "{price['unit']}"
     start(name, [str(node_bin / "livepeer-orchestrator"), "--config=", "--network", "lp2-demo",
                  "--data-dir", str(d), "--listen", f"127.0.0.1:{port}",
                  "--metrics-listen", f"127.0.0.1:{metrics}",
-                 "--runner-config", str(d / "runners.toml"), "--runner-grants", "127.0.0.1",
+                 *(["--bootstrap-secret-file", str(secret)] if secret else ["--runner-config", str(d / "runners.toml")]),
+                 "--runner-grants", "127.0.0.1",
                  "--health-grants", f"127.0.0.1:{rport}",
                  "--keystore-file", str(keyfile), "--keystore-password-file", str(pw),
                  "--rpc-url-file", str(RPC_FILE), "--chain-id", str(chain["chain_id"]),

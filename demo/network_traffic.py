@@ -5,7 +5,7 @@ nodes, at a bounded pace, and record every finished call.
 
 Two apps, each with its own payer and signer. Subtitles sends a line of
 speech to be classified, through the unmodified inference gateway. Clips asks
-for media and echo jobs, through Builder Core. Both find the nodes in the
+for media jobs and greetings, through Builder Core. Both find the nodes in the
 on-chain directory. One call runs at a time.
 
 Between each app and its signer sits a relay on loopback that passes every
@@ -19,7 +19,7 @@ On a loopback port, GET / is a form that sends one job (request_ui.py), GET
 /status says how many calls there have been and which kinds of job a node
 offers now, and POST /call runs one now and answers with its record:
 
-    {"kind": "classification", "text": "..."}        {"kind": "echo", "text": "..."}
+    {"kind": "classification", "text": "..."}        {"kind": "hello", "text": "Maya"}
     {"kind": "frame" | "metadata", "clip": "sunrise", "at_ms": 1500}
 
 A record also says where its job came from, set here and never by the caller:
@@ -60,12 +60,12 @@ SUBTITLES = (
     "Simmer the soup for twenty minutes, then stir in the cream.",
     "Expect snow in the north and clear skies on the coast.",
 )
-GREETINGS = ("Good morning from the demo network", "Is anyone there?", "One small paid request")
+NAMES = ("Livepeer", "Maya", "Alex")
 CLIPS = ("sunrise", "orbit", "test-pattern")
 CLIP_MS = 8000
-ROTA = ("classification", "frame", "echo", "metadata")
-APP_OF = {"classification": "chat", "frame": "media", "metadata": "media", "echo": "echo"}
-WORKER_OF = {"frame": "FFmpeg", "metadata": "FFprobe", "echo": "echo"}  # a classification's is the configured model
+ROTA = ("classification", "frame", "hello", "metadata")
+APP_OF = {"classification": "chat", "frame": "media", "metadata": "media", "hello": "hello-world"}
+WORKER_OF = {"frame": "FFmpeg", "metadata": "FFprobe", "hello": "hello-world"}  # a classification's is the configured model
 CALL_TIMEOUT = 60
 TEXT_MAX = 300
 
@@ -153,11 +153,11 @@ class Traffic:
         kind = asked.get("kind")
         if kind not in APP_OF:
             raise BadCall("kind is one of " + ", ".join(APP_OF))
-        if kind in ("classification", "echo"):
+        if kind in ("classification", "hello"):
             text = asked.get("text")
             if not isinstance(text, str) or not text.strip() or len(text) > TEXT_MAX:
                 raise BadCall(f"text is 1 to {TEXT_MAX} characters")
-            return kind, text, {"text": text}
+            return kind, text, {"name" if kind == "hello" else "text": text}
         clip, at_ms = asked.get("clip", CLIPS[0]), asked.get("at_ms", 0)
         if clip not in CLIPS or type(at_ms) is not int or not 0 <= at_ms < CLIP_MS:
             raise BadCall(f"clip is one of {', '.join(CLIPS)}, and at_ms is 0 to {CLIP_MS - 1}")
@@ -182,12 +182,12 @@ class Traffic:
         self.policy.url = node["url"]
         try:
             reply = await asyncio.wait_for(self.engine.jobs.run(
-                self.actor, JobRequest(app=node["app"], path="/job", payload=body)), CALL_TIMEOUT)
+                self.actor, JobRequest(app=node["app"], path="/hello" if kind == "hello" else "/job", payload=body)), CALL_TIMEOUT)
         except JobFailed as error:
             return getattr(error.job.failure, "status_code", None) or 502, f"error: {str(error)[:200]}", None
         got = json.loads(reply.content)
-        if kind == "echo":
-            return reply.status_code, json.loads(got["echo"])["text"], None
+        if kind == "hello":
+            return reply.status_code, got["message"], None
         return reply.status_code, got["result"], got.get("image")
 
     async def call(self, asked: dict, source: str) -> dict | None:
@@ -242,7 +242,7 @@ class Traffic:
         while self.calls < self.config["max_calls"]:
             kind = ROTA[turn % len(ROTA)]
             asked = {"kind": kind, "clip": random.choice(CLIPS), "at_ms": random.randrange(0, CLIP_MS, 250)}
-            asked["text"] = SUBTITLES[turn // len(ROTA) % len(SUBTITLES)] if kind == "classification" else random.choice(GREETINGS)
+            asked["text"] = SUBTITLES[turn // len(ROTA) % len(SUBTITLES)] if kind == "classification" else random.choice(NAMES)
             turn += 1
             try:
                 done = await self.call(asked, "script")

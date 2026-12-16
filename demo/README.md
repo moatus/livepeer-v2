@@ -67,15 +67,28 @@ demo/network start --remote HOST --remote-dir DIR     the hub there, the edge he
 demo/network status
 demo/network call frame --clip sunrise --at-ms 3000   one paid job now, and its record
 demo/network call classification "Rain is expected tonight."
+demo/network call hello "Maya"
 demo/network explorer                                 build and restart the explorer
 demo/network stop
 ```
+
+It needs more than the demos above, and `./dev doctor` does not check it:
+
+| Where | Needs |
+|---|---|
+| Both | Linux with systemd user services, `git`, `curl`, and Python 3.12 or later as `python3`. The pinned Foundry and Go are installed when missing (`tools/setup`) |
+| Hub | Docker, [uv](https://docs.astral.sh/uv/) (on the path or in `~/.local/bin`), and Python's `venv` and `pip` (`python3-venv` on Debian and Ubuntu). The other Python packages are installed at their pins on the first start |
+| Edge | `ffmpeg` with libx264, `ffprobe`, and `numpy` for the `python3` that runs `demo/network` (`python3-numpy` on Debian and Ubuntu); `ssh` with `--remote` |
+
+On one machine it needs all of them. The first start also needs the internet,
+for the pinned sources, packages and images, and a language model of about
+490 MB.
 
 What runs:
 
 | Where | What |
 |---|---|
-| Hub | Anvil with the full system's contracts (`deployments/full-local.json`), the keeper, the on-chain directory, the explorer, two apps that pay, and two nodes: Studio, a 0.5B language model on CPU, and Beacon, an echo |
+| Hub | Anvil with the full system's contracts (`deployments/full-local.json`), the keeper, the on-chain directory, the explorer, two apps that pay, and two nodes: Studio, a 0.5B language model on CPU, and Beacon, the hello-world app of the Livepeer runner examples |
 | Edge | Harbor, a node serving the media worker (`media_runner.py`) |
 
 Each node is the unmodified node's orchestrator with its own throwaway key.
@@ -85,11 +98,18 @@ Subtitles app sends its jobs through the unmodified inference gateway, and the C
 app sends its own through Builder Core. Each has its own payer and the
 unmodified node's signer, and finds the nodes through the directory.
 
+Beacon's runner is the upstream example, unchanged and at a pinned commit,
+started by the simulator's launcher (`simulator/hello.py`). It registers with
+its node by heartbeat through the gateway SDK, with a secret made for that
+start, and a paid `POST /hello` with a name is answered `Hello, <name>!`.
+When the node restarts, the running runner's next heartbeats register it
+again. When the runner itself exits it is started again, and registers anew.
+
 Two pages open on the machine where `start` was run:
 
 | Page | What it is for |
 |---|---|
-| `http://127.0.0.1:28716/` | Send one job: a line to classify, a frame or the details of a sample clip, or an echo. The form goes through the same apps and the same budget as every other call, and then opens the job's record |
+| `http://127.0.0.1:28716/` | Send one job: a line to classify, a frame or the details of a sample clip, or a greeting for a name. The form goes through the same apps and the same budget as every other call, and then opens the job's record |
 | `http://127.0.0.1:18787/` | The explorer, which only reads. Its Activity page shows each job beside its settlement |
 
 The apps send a call every 15 seconds (`--every`) and at most 2,000 in all
@@ -121,7 +141,7 @@ as failed and still settles.
 A record also says where its job came from. `source` is `form` (the page),
 `script` (the apps' own pace) or `api` (`demo/network call`, or any other
 `POST /call`). `via` is `Inference Gateway` or `Builder Core`. `worker`, on a
-call that succeeded, is the model's ID, `FFmpeg`, `FFprobe` or `echo`. These
+call that succeeded, is the model's ID, `FFmpeg`, `FFprobe` or `hello-world`. These
 are the app's own report, like the rest of the record, and settle nothing.
 
 Prices are 0.02, 0.005 and 0.05 mock USDC a job, and rounds are 50

@@ -8,7 +8,7 @@ or two, with paid jobs you can watch and send.
   demo/network call classification "Rain is expected tonight."
   demo/network call frame --clip sunrise --at-ms 3000
   demo/network call metadata --clip orbit
-  demo/network call echo "Hello"
+  demo/network call hello "Maya"
                           one paid job now, and its record
   demo/network explorer   build the explorer again from its sources and restart it
   demo/network stop       stop everything on both machines; the records stay
@@ -16,12 +16,12 @@ or two, with paid jobs you can watch and send.
 
 The hub runs the chain with the full system's contracts, the keeper, the
 on-chain directory, two nodes (Studio, a small language model on CPU, and
-Beacon, an echo), the two apps that pay (network_traffic.py) and the
-explorer. The edge runs the third node, Harbor, with the media worker
-(media_runner.py). With --remote the hub runs on HOST, in DIR, a checkout of
-this same commit there, and the edge here: an SSH connection forwards the
-hub's loopback ports here and Harbor's port there. Nothing listens beyond
-loopback on either machine. Without it both run here.
+Beacon, the runner examples' hello-world app), the two apps that pay
+(network_traffic.py) and the explorer. The edge runs the third node, Harbor,
+with the media worker (media_runner.py). With --remote the hub runs on HOST,
+in DIR, a checkout of this same commit there, and the edge here: an SSH
+connection forwards the hub's loopback ports here and Harbor's port there.
+Nothing listens beyond loopback on either machine. Without it both run here.
 
 Each part is a systemd user service (lp2-network-hub, lp2-network-edge,
 lp2-network-explorer), so it outlives the shell that started it. State, logs
@@ -62,12 +62,12 @@ PORTS = {name: BASE + n for n, name in enumerate((
     "clips_relay", "control", "traffic", "harbor", "harbor_metrics", "harbor_runner"))}
 UNITS = {"hub": "lp2-network-hub", "edge": "lp2-network-edge", "explorer": "lp2-network-explorer"}
 LPT = 10**18
-KINDS = ("classification", "frame", "metadata", "echo")  # the jobs the apps buy (network_traffic.py)
+KINDS = ("classification", "frame", "metadata", "hello")  # the jobs the apps buy (network_traffic.py)
 
 # The nodes. Each price is one ticket's face less 1 micro-USDC, as the manifest's price is.
 NODES = {
     "Studio": {"app": "chat", "price": "0.019999", "stake": 1500, "ports": "studio", "payer": "Subtitles"},
-    "Beacon": {"app": "echo", "price": "0.004999", "stake": 800, "ports": "beacon", "payer": "Clips"},
+    "Beacon": {"app": "hello-world", "price": "0.004999", "stake": 800, "ports": "beacon", "payer": "Clips"},
     "Harbor": {"app": "media", "price": "0.049999", "stake": 1000, "ports": "harbor", "payer": "Clips"},
 }
 MODEL = {"name": "Qwen2.5-0.5B-Instruct, Q4_K_M GGUF", "route": "qwen2.5-0.5b-instruct",
@@ -178,7 +178,7 @@ def account(name: str) -> None:
     KEYFILES[name] = c.keystore(name, c.RUN / "pw")
 
 
-def operate(name: str, node_bin: Path, join, metadata: str = "") -> None:
+def operate(name: str, node_bin: Path, join, metadata: str = "", secret: Path | None = None) -> None:
     """Bring one node up as its operator would: register, join, bond, serve
     and publish the address. Run again on the same network, it keeps the
     node's key and bond."""
@@ -196,7 +196,7 @@ def operate(name: str, node_bin: Path, join, metadata: str = "") -> None:
         write(kept, {"key": c.KEY[name], "address": c.ADDR[name], "keystore": str(KEYFILES[name])})
     c.MANIFEST["price"]["job_price_usd"] = node["price"]
     c.start_orchestrator(name.lower(), name, node_bin, KEYFILES[name], c.RUN / "pw", port, PORTS[f"{node['ports']}_metrics"],
-                         runner=(node["app"], node["app"], PORTS[f"{node['ports']}_runner"]), metadata=metadata)
+                         runner=(node["app"], node["app"], PORTS[f"{node['ports']}_runner"]), metadata=metadata, secret=secret)
     c.send(c.KEY[name], c.C["Registry"], "setServiceURI(address,string)", c.ADDR[name], url)
     tell(f"{name} ({c.ADDR[name]}) serves {node['app']} at {url}, bonded {node['stake']:,} test LPT")
 
@@ -317,9 +317,11 @@ def run_hub(every: float, calls: int) -> None:
     tell("building the contracts, the node and the programs")
     c.sh(["forge", "build", "--root", str(ROOT / "contracts")])
     node_bin, model = c.fetch_node(), c.fetch_model()
-    build("lp2-fund", "lp2-keeper", "lp2-stake", "lp2-responder", "lp2-receipt")
+    build("lp2-fund", "lp2-keeper", "lp2-stake", "lp2-receipt")
     python, env = upstream.environment()
+    examples = upstream.source("runner_examples")
     directory, gateway_python = upstream.directory(), upstream.gateway_environment()
+    os.environ.update({k: env[k] for k in ("PYTHONPATH", "PYTHONNOUSERSITE")})
 
     c.start_chain()
     for name in ("deployer", "Treasury"):
@@ -344,8 +346,13 @@ def run_hub(every: float, calls: int) -> None:
     hub.publish()
     hub.serve()
     operate("Studio", node_bin, hub.join, start_model(model))
-    c.start("beacon-runner", [str(c.RUN / "bin" / "lp2-responder"), "--listen", f"127.0.0.1:{PORTS['beacon_runner']}"])
-    operate("Beacon", node_bin, hub.join)
+    secret = c.RUN / "bootstrap-secret"  # what Beacon's runner registers with it by
+    secret.write_text(os.urandom(32).hex())
+    operate("Beacon", node_bin, hub.join, secret=secret)
+    # Its heartbeats register it again when the node restarts; keep_up starts it again when it exits.
+    c.start("beacon-runner", [str(python), "-u", str(upstream.HERE / "hello.py"), str(examples / "hello-world" / "runner.py"),
+                              str(PORTS["beacon_runner"]), "0", f"http://127.0.0.1:{PORTS['beacon']}", str(secret),
+                              NODES["Beacon"]["app"], NODES["Beacon"]["price"], "4"])
     for payer in ("Subtitles", "Clips"):
         c.start_signer(payer, node_bin, KEYFILES[payer], c.RUN / "pw", PORTS[f"{payer.lower()}_signer"],
                        PORTS[f"{payer.lower()}_metrics"], [])
@@ -360,7 +367,6 @@ def run_hub(every: float, calls: int) -> None:
         "relays": {p: PORTS[f"{p.lower()}_relay"] for p in ("Subtitles", "Clips")},
         "gateway_port": PORTS["gateway"], "gateway_python": str(gateway_python), "model": MODEL["route"],
         "port": PORTS["traffic"], "every_s": every, "max_calls": calls})
-    os.environ.update({k: env[k] for k in ("PYTHONPATH", "PYTHONNOUSERSITE")})
     c.start("traffic", [str(python), "-u", str(HERE / "network_traffic.py"), str(c.RUN / "traffic.json")])
     write(c.RUN / "explorer.json", [
         "--rpc-url", c.RPC, "--controller-address", c.C["Controller"], "--parameters-address", c.C["Parameters"],

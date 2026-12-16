@@ -58,7 +58,7 @@ def install(app: web.Application, traffic) -> None:
         if kind not in service.APP_OF:
             kind = KIND
         if text is None:
-            text = service.GREETINGS[0] if kind == "echo" else service.SUBTITLES[0]
+            text = service.NAMES[0] if kind == "hello" else service.SUBTITLES[0]
         values = {"kind": kind, "error": error, "text": text,
                   "calls": traffic.calls, "budget": traffic.config["max_calls"]}
         body = Template(PAGE.read_text(encoding="utf-8")).substitute({k: html.escape(str(v)) for k, v in values.items()})
@@ -78,7 +78,7 @@ def install(app: web.Application, traffic) -> None:
             return page(KIND, error="The form could not be read. Try again.", status=400)
         kind, text = form.get("kind", ""), None
         asked: dict = {"kind": kind}
-        if kind in ("classification", "echo"):
+        if kind in ("classification", "hello"):
             # A form sends a line break as two characters; the box counts one.
             text = asked["text"] = form.get("text", "").replace("\r\n", "\n")
         elif kind in ("frame", "metadata"):

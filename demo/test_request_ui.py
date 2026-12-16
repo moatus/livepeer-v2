@@ -70,7 +70,7 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_each_kind_opens_with_an_example(self):
         for path, kind, text in (("/", "classification", service.SUBTITLES[0]),
-                                 ("/?kind=echo", "echo", service.GREETINGS[0]),
+                                 ("/?kind=hello", "hello", service.NAMES[0]),
                                  ("/?kind=frame", "frame", service.SUBTITLES[0]),
                                  ("/?kind=metadata", "metadata", service.SUBTITLES[0]),
                                  ("/?kind=%3Cscript%3E", "classification", service.SUBTITLES[0])):
@@ -83,10 +83,10 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
         if not page.exists():
             self.skipTest("request.html is not written yet")
         with mock.patch.object(request_ui, "PAGE", page):
-            answer = await self.client.get("/?kind=echo")
+            answer = await self.client.get("/?kind=hello")
             text = await answer.text()
         self.assertEqual(answer.status, 200)
-        self.assertIn(service.GREETINGS[0], text)
+        self.assertIn(service.NAMES[0], text)
         for name in ("$kind", "$error", "$text", "$calls", "$budget"):
             self.assertNotIn(name, text)
 
@@ -113,32 +113,32 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_returned_id_cannot_change_the_address(self):
         self.traffic.call = mock.AsyncMock(return_value={"id": "//x.test/?a=1&b#\r\nc"})
-        answer, _ = await self.send({"kind": "echo", "text": LINE})
+        answer, _ = await self.send({"kind": "hello", "text": LINE})
         self.assertEqual(answer.headers["Location"],
                          "http://127.0.0.1:18787/activity?id=%2F%2Fx.test%2F%3Fa%3D1%26b%23%0D%0Ac")
 
     async def test_bad_input_sends_nothing(self):
-        for fields in ({}, {"kind": "other"}, {"kind": "echo"}, {"kind": "echo", "text": " "},
+        for fields in ({}, {"kind": "other"}, {"kind": "hello"}, {"kind": "hello", "text": " "},
                        {"kind": "classification", "text": "x" * 301}, {"kind": "frame", "clip": "../etc/passwd"},
                        *({"kind": "frame", "clip": "orbit", "at_ms": at} for at in ("8000", "-1", "1.5", "", "٣")),
                        {"kind": "metadata"}):
             answer, text = await self.send(fields)
             self.assertEqual(answer.status, 400, fields)
             self.assertIn("|Check the form: ", text)
-        for data, kind, status in ((b"kind=echo&text=" + b"x" * 20000, "application/x-www-form-urlencoded", 413),
-                                   (b"kind=echo&text=hi", "application/x-www-form-urlencoded; charset=nope", 400),
-                                   (b"kind=echo&text=\xff", "application/x-www-form-urlencoded", 400),
-                                   (b'{"kind":"echo","text":"hi"}', "application/json", 400)):
+        for data, kind, status in ((b"kind=hello&text=" + b"x" * 20000, "application/x-www-form-urlencoded", 413),
+                                   (b"kind=hello&text=hi", "application/x-www-form-urlencoded; charset=nope", 400),
+                                   (b"kind=hello&text=\xff", "application/x-www-form-urlencoded", 400),
+                                   (b'{"kind":"hello","text":"hi"}', "application/json", 400)):
             answer, _ = await self.send(data, **{"Content-Type": kind})
             self.assertEqual(answer.status, status, kind)
-        upload = FormData({"kind": "echo"})
+        upload = FormData({"kind": "hello"})
         upload.add_field("text", b"hi", filename="x")
         self.assertEqual((await self.send(upload))[0].status, 400)
         self.assertEqual((self.traffic.calls, self.records()), (0, []))
 
     async def test_a_refused_text_comes_back_escaped(self):
         typed = '</textarea><script>"$calls' + "x" * 300
-        _, text = await self.send({"kind": "echo", "text": typed})
+        _, text = await self.send({"kind": "hello", "text": typed})
         self.assertIn("|&lt;/textarea&gt;&lt;script&gt;&quot;$callsxxx", text)
 
     async def test_no_node_and_no_budget_are_said_plainly(self):
@@ -154,19 +154,19 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.records(), [])
 
     async def test_a_restart_keeps_the_calls_already_counted(self):
-        await self.send({"kind": "echo", "text": LINE})
+        await self.send({"kind": "hello", "text": LINE})
         again = service.Traffic(self.traffic.config, None, None, None, None)
         self.assertEqual((again.calls, again.config["max_calls"]), (1, 3))
 
     async def test_an_unexpected_failure_shows_no_internals(self):
         self.traffic.call = mock.AsyncMock(side_effect=OSError("/secret/path"))
         with mock.patch("builtins.print"):
-            answer, text = await self.send({"kind": "echo", "text": LINE})
+            answer, text = await self.send({"kind": "hello", "text": LINE})
         self.assertEqual((answer.status, self.traffic.call.await_count), (500, 1))
         self.assertNotIn("secret", text)
 
     async def test_other_sites_and_hosts_are_refused_on_every_route(self):
-        job = {"kind": "echo", "text": LINE}
+        job = {"kind": "hello", "text": LINE}
         for headers in ({"Origin": "http://evil.test"}, {"Origin": "null"}, {"Origin": "http://127.0.0.1:18787"},
                         {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
                         {"Host": "evil.test", "Origin": "http://evil.test"}, {"Host": "127.0.0.1.evil.test"}):
@@ -179,8 +179,9 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.traffic.calls, 0)
 
     async def test_programs_still_use_call_and_status(self):
-        answer = await self.client.post("/call", json={"kind": "echo", "text": LINE})
+        answer = await self.client.post("/call", json={"kind": "hello", "text": LINE})
         self.assertEqual((answer.status, (await answer.json())["output"]), (200, "done"))
+        self.assertEqual(self.traffic.ask.await_args.args[1:], ("hello", {"name": LINE}))
         self.assertEqual((await (await self.client.get("/status")).json())["calls"], 1)
 
     async def test_a_record_says_where_its_job_came_from(self):
@@ -195,12 +196,12 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
             ("metadata", "form", "Builder Core", "FFprobe"),
             ("classification", "script", "Inference Gateway", "a-model"),
             ("frame", "script", "Builder Core", "FFmpeg"),
-            ("echo", "script", "Builder Core", "echo"),
+            ("hello", "script", "Builder Core", "hello-world"),
             ("metadata", "script", "Builder Core", "FFprobe")])
 
     async def test_a_failed_job_names_no_worker(self):
         self.traffic.ask.return_value = (503, "error: busy", None)
-        await self.send({"kind": "echo", "text": LINE})
+        await self.send({"kind": "hello", "text": LINE})
         self.traffic.classify.side_effect = OSError("no route")
         await self.send({"kind": "classification", "text": LINE})
         self.assertEqual([(r["status"], r["via"], "worker" in r) for r in self.records()],
@@ -209,11 +210,11 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
     async def test_status_names_the_jobs_a_node_offers_now(self):
         async def offered():
             return (await (await self.client.get("/status")).json())["offered"]
-        self.assertEqual(await offered(), ["classification", "frame", "metadata", "echo"])
+        self.assertEqual(await offered(), ["classification", "frame", "metadata", "hello"])
         self.traffic.gateway.seen.return_value = None  # the gateway has not found the node yet
-        self.assertEqual(await offered(), ["frame", "metadata", "echo"])
-        with mock.patch.object(self.traffic, "node_for", lambda app: {"app": app} if app == "echo" else None):
-            self.assertEqual(await offered(), ["echo"])
+        self.assertEqual(await offered(), ["frame", "metadata", "hello"])
+        with mock.patch.object(self.traffic, "node_for", lambda app: {"app": app} if app == "hello-world" else None):
+            self.assertEqual(await offered(), ["hello"])
 
 
 class StartTests(unittest.TestCase):
@@ -246,7 +247,7 @@ class StartTests(unittest.TestCase):
         self.assertIn("http://127.0.0.1:18787/\n", said)
 
     def test_start_gives_up_and_says_what_is_missing(self):
-        code, said, waited = self.start([{"offered": ["classification", "echo"]}])
+        code, said, waited = self.start([{"offered": ["classification", "hello"]}])
         self.assertEqual((code, waited), (1, 1800))
         self.assertIn("a node for frame, metadata;", said)
 
