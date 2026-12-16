@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Send a request · Livepeer V2</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --page: oklch(.13 0 0); --card: oklch(.21 0 0); --input: oklch(.17 0 0);
+    --ink: oklch(.985 0 0); --muted: oklch(.73 0 0); --line: #ffffff1e;
+    --green: #40bf86; --warn: #ffc46d; --button: #40bf86;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --page: oklch(.967 .002 286); --card: white; --input: oklch(.986 .001 286);
+      --ink: oklch(.235 .006 286); --muted: oklch(.48 .012 286); --line: #19191c26;
+      --green: #147449; --warn: #994612;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 "Inter Variable", Inter, system-ui, sans-serif; }
+  header, footer, .brand, .choice, nav { display: flex; align-items: center; gap: 8px; }
+  header, footer { justify-content: space-between; }
+  header { border-bottom: 1px solid var(--line); padding: 17px 4vw; }
+  .brand { font-weight: 700; font-size: 16px; }
+  .tag { text-transform: uppercase; border-radius: 20px; padding: 1px 8px; border: 1px solid var(--green); color: var(--green); font-size: 10px; letter-spacing: .09em; font-weight: 600; }
+  a { color: inherit; text-decoration: none; }
+  a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  main { max-width: 660px; margin: clamp(32px,9vh,108px) auto; padding: 0 20px; }
+  h1 { font-size: 26px; line-height: 1.3; margin: 0 0 8px; letter-spacing: -.02em; font-weight: 600; }
+  p { color: var(--muted); margin: 0; }
+  nav { gap: 3px; margin: 24px 0 16px; padding: 4px; border: 1px solid var(--line); background: var(--input); border-radius: 8px; }
+  nav a { color: var(--muted); flex: auto; text-align: center; font-weight: 500; font-size: 13px; padding: 7px 4px; border-radius: 5px; }
+  nav a:hover { color: var(--ink); text-decoration: none; }
+  nav a[data-kind="$kind"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px #0002, 0 0 0 1px var(--line); }
+  form { background: var(--card); border-radius: 10px; border: 1px solid var(--line); overflow: hidden; }
+  .fields { padding: 24px; }
+  form [data-for]:not([data-for~="$kind"]), [role=alert]:empty { display: none; }
+  label, legend { font-weight: 500; }
+  textarea, select { margin: 10px 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--input); color: var(--ink); font: inherit; width: 100%; padding: 12px; }
+  textarea { resize: vertical; min-height: 96px; font-size: 16px; display: block; }
+  .fields p { font-size: 13px; margin-top: 9px; }
+  .fields [role=alert] { color: var(--warn); }
+  fieldset, legend { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .clips { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin: 12px 0; }
+  .clips label { cursor: pointer; padding: 4px; border-radius: 8px; border: 1px solid var(--line); }
+  .clips label:has(:checked) { border-color: var(--green); box-shadow: 0 0 0 1px var(--green); }
+  .clips svg { display: block; width: 100%; border-radius: 4px; }
+  .choice { padding: 8px 6px 4px; font-size: 13px; }
+  input { accent-color: var(--green); margin: 0; }
+  footer { border-top: 1px solid var(--line); padding: 16px 24px; }
+  footer p { font-size: 12px; font-variant-numeric: tabular-nums; }
+  button { font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; padding: 9px 16px; border: 0; border-radius: 6px; color: #062414; background: var(--button); }
+  button:hover { filter: brightness(1.07); }
+  :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+  @media (max-width: 530px) {
+    main { padding: 0 14px; } header { font-size: 12px; } .fields, footer { padding: 16px; }
+    nav a { font-size: 12px; } .clips { gap: 6px; } .choice { font-size: 12px; gap: 4px; padding: 5px 0 1px; }
+    input[type=radio] { width: 12px; height: 12px; } button { font-size: 13px; padding-inline: 12px; }
+  }
+  @media (max-width: 359px) {
+    .choice { flex-direction: column; }
+    footer { flex-direction: column-reverse; }
+    button { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="28" height="28" viewBox="0 0 1024 1024" aria-label="Livepeer" role="img">
+      <defs><linearGradient id="mark"><stop stop-color="#00ff94"/><stop offset="1" stop-color="#00a25d"/></linearGradient></defs>
+      <circle cx="512" cy="512" r="512" fill="url(#mark)"/>
+      <path d="M292 262h100v100H292zM292 462h100v100H292zM292 662h100v100H292zM492 362h100v100H492zM492 562h100v100H492zM692 462h100v100H692z"/>
+    </svg> V2 <span class="tag">Local testnet</span>
+  </div>
+  <a href="http://127.0.0.1:18787/activity">Open explorer ↗</a>
+</header>
+<main>
+  <h1>Send a request</h1>
+  <p>The explorer will show your result, the orchestrator that served it and the payment in test USDC.</p>
+  <nav aria-label="Workload">
+    <a href="/?kind=classification" data-kind="classification">AI label</a>
+    <a href="/?kind=frame" data-kind="frame">Frame</a>
+    <a href="/?kind=metadata" data-kind="metadata">Metadata</a>
+    <a href="/?kind=echo" data-kind="echo">Echo</a>
+  </nav>
+  <form method="post" action="/send">
+    <input type="hidden" name="kind" value="$kind">
+    <div class="fields">
+      <div data-for="classification echo">
+        <label for="text" data-for="classification">Transcript</label>
+        <label for="text" data-for="echo">Message</label>
+        <textarea rows="4" id="text" name="text" maxlength="300" aria-describedby="guide">$text</textarea>
+        <p id="guide"><span data-for="classification">Qwen2.5 0.5B runs on CPU and picks one topic from sports, music, cooking and weather.</span><span data-for="echo">The orchestrator will send this message back.</span></p>
+      </div>
+      <fieldset data-for="frame metadata">
+        <legend>Sample clip</legend>
+        <div class="clips">
+          <label>
+            <svg viewBox="0 0 160 90" aria-hidden="true">
+              <defs><linearGradient id="dawn" x2="0" y2="1"><stop stop-color="#373173"/><stop offset=".65" stop-color="#ff976e"/><stop offset="1" stop-color="#8b4a77"/></linearGradient></defs>
+              <path fill="url(#dawn)" d="M0 0h160v90H0z"/><circle fill="#ffffd6" cx="95" cy="42" r="9"/>
+              <path fill="#663354" d="M0 43 29 37 54 39 77 50 101 52 136 46 160 40V63H0z"/>
+              <path fill="#342143" d="M0 44 45 53 86 57 115 55 160 49V62H0z"/><path stroke="#ffc994" stroke-width="2" d="M84 66h19m-25 5h27m-23 6h35m-42 7h29"/>
+            </svg>
+            <span class="choice"><input type="radio" name="clip" value="sunrise" checked> Sunrise</span>
+          </label>
+          <label>
+            <svg viewBox="0 0 160 90" aria-hidden="true">
+              <defs><radialGradient id="sky" cx=".2" cy=".15" r=".85"><stop stop-color="#95fec9"/><stop offset=".55" stop-color="#386dc6"/><stop offset="1" stop-color="#171430"/></radialGradient></defs>
+              <path fill="#100e2d" d="M0 0h160v90H0z"/><path stroke="#cec5ff" stroke-width="2" stroke-dasharray="1 14 1 27" d="M10 18h144M21 66h115M37 80h119M21 33h108"/>
+              <g transform="rotate(-19 80 45)"><ellipse cx="80" cy="45" rx="56" ry="12" stroke="#d69a67" stroke-width="5" fill="none"/><circle cx="80" cy="45" r="28" fill="url(#sky)"/><path d="M24 45a56 12 0 0 0 112 0" fill="none" stroke="#ffc58f" stroke-width="5"/></g>
+            </svg>
+            <span class="choice"><input type="radio" name="clip" value="orbit"> Orbit</span>
+          </label>
+          <label>
+            <svg viewBox="0 0 160 90" aria-hidden="true">
+              <path fill="#191924" d="M0 0h160v90H0z"/><path fill="#f8f8f2" d="M10 10h20v60H10z"/><path fill="#ffda28" d="M30 10h20v60H30z"/>
+              <path fill="#20c3ef" d="M50 10h20v60H50z"/><path fill="#39ca5f" d="M70 10h20v60H70z"/><path fill="#e12e9a" d="M90 10h20v60H90z"/>
+              <path fill="#ef4548" d="M110 10h20v60h-20z"/><path fill="#244ce5" d="M130 10h20v60h-20z"/>
+              <circle cx="80" cy="41" r="21" fill="#17161b" stroke="#fff" stroke-width="2"/><circle cx="80" cy="41" r="13" fill="none" stroke="#fff" stroke-width="11" stroke-dasharray="1.7 1.7"/>
+            </svg>
+            <span class="choice"><input type="radio" name="clip" value="test-pattern"> Test bars</span>
+          </label>
+        </div>
+        <div data-for="frame">
+          <label for="at">Extract a frame at</label>
+          <select name="at_ms" id="at">
+            <option value="0">Start of clip</option><option value="1000">1 second</option><option value="2000">2 seconds</option><option value="3000">3 seconds</option>
+            <option value="4000" selected>4 seconds</option><option value="5000">5 seconds</option><option value="6000">6 seconds</option><option value="7000">7 seconds</option><option value="7999">Last frame</option>
+          </select>
+        </div>
+        <p data-for="metadata">Read the clip’s duration, resolution, frame rate and codec with FFprobe.</p>
+      </fieldset>
+      <p role="alert">$error</p>
+    </div>
+    <footer><p>$calls of $budget requests used</p><button type="submit">Send request →</button></footer>
+  </form>
+</main>
+</body>
+</html>
