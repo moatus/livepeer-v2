@@ -442,9 +442,11 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
   .activity-symbol, .activity-thumb { width: 36px; height: 28px; }
 }
 @media (min-width: 64rem) and (max-width: 74rem) {
-  body:has(.activity) .sidebar { width: 190px; }
-  body:has(.activity) .main { margin-left: 190px; }
-  body:has(.activity) :is(.page, .topbar) { padding-inline: 22px; }
+  body:has(.nav a[href="/activity"]) .sidebar { width: 190px; }
+  body:has(.nav a[href="/activity"]) .main { margin-left: 190px; }
+  body:has(.nav a[href="/activity"]) :is(.page, .topbar) { padding-inline: 22px; }
+  body:has(.nav a[href="/activity"]) .kpis > div { padding-inline: 14px; }
+  body:has(.nav a[href="/activity"]) .kpis .v { font-size: 19px; }
 }
 @media (min-width: 64rem) and (max-height: 855px) {
   body:has(.activity) .page { padding-block: 18px 32px; }
@@ -467,12 +469,12 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
   .activity-result img { max-height: clamp(105px, 18vh, 144px); }
 }
 @media (max-width: 63.999rem) {
-  body:has(.activity) .nav { flex-direction: row; padding-bottom: 10px; overflow-x: auto; }
-  body:has(.activity) .nav a { white-space: nowrap; }
-  body:has(.activity) .sidebar :is(.spacer, .foot) { display: none; }
-  body:has(.activity) .sidebar { padding-bottom: 0; }
-  body:has(.activity) .page { padding: 20px 16px 40px; }
-  body:has(.activity) .topbar { padding-inline: 16px; min-height: 44px; }
+  body:has(.nav a[href="/activity"]) .nav { flex-direction: row; padding-bottom: 10px; overflow-x: auto; }
+  body:has(.nav a[href="/activity"]) .nav a { white-space: nowrap; }
+  body:has(.nav a[href="/activity"]) .sidebar :is(.spacer, .foot) { display: none; }
+  body:has(.nav a[href="/activity"]) .sidebar { padding-bottom: 0; }
+  body:has(.nav a[href="/activity"]) .page { padding: 20px 16px 40px; }
+  body:has(.nav a[href="/activity"]) .topbar { padding-inline: 16px; min-height: 44px; }
 }
 
 /* Orchestrators have two views of the same rows. A fragment keeps the
@@ -566,7 +568,27 @@ table.dense th, table.dense td { padding: 10px 11px; }
 .seg.unclaimed, .sw.unclaimed { background: color-mix(in oklch, var(--foreground) 14%, var(--surface)); }
 /* The list pages: the paid-later grid, the bars, the payer-by-node grid. */
 .scroll { overflow-x: auto; }
-.paidlater td.cell { padding: 6px 8px; border: 2px solid var(--surface); border-radius: 6px; min-width: 84px; vertical-align: top; }
+/* Open a wide timeline at the newest round. Only the scroller starts at
+   the right edge. The columns and their text still run left to right. */
+.scroll:has(.paidlater) { direction: rtl; }
+.paidlater { direction: ltr; }
+.paidlater:has(td:first-child:not(.cell)) tr > :first-child {
+  position: sticky; left: 0; padding-inline: 10px; background: var(--surface);
+}
+.paidlater .mono.dim { display: block; font-size: 11px; line-height: 15px; }
+.paidlater th.n { text-align: center; padding-inline: 4px; }
+.paidlater td.cell { padding: 6px; border: 2px solid var(--surface); border-radius: 6px; min-width: 72px; vertical-align: top; }
+.paidlater .cell .ch, .paidlater .cell .cs { text-align: center; }
+.paidlater .cell .cs { white-space: nowrap; }
+@media (max-width: 88rem) {
+  .appsgrid .mono.dim, .dense .mono.dim { display: block; font-size: 12px; }
+  .card table.dense :is(th, td), .round-history :is(th, td) { padding-inline: 9px; font-size: 12px; }
+  .card table.dense th, .round-history td:nth-child(4) { white-space: normal; }
+}
+@media (max-width: 74rem) {
+  .appsgrid :is(th, td), .payers :is(th, td) { padding-inline: 8px; }
+  .card table.dense :is(th, td), .round-history :is(th, td) { padding-inline: 5px; white-space: normal; }
+}
 .paidlater td.cell, .appsgrid td.pair { line-height: 15px; }
 .ch, .cs { display: block; }
 .ch { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
