@@ -477,10 +477,9 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
   body:has(.nav a[href="/activity"]) .topbar { padding-inline: 16px; min-height: 44px; }
 }
 
-/* Orchestrators have two views of the same rows. A fragment keeps the
-   choice through a refresh and lets a presenter link to either view. */
-#claim-details { scroll-margin-top: 350px; }
-#claim-details:not(:target) .claims-view, #claim-details:target .earnings-view { display: none; }
+/* A query keeps the view through a refresh. With a fragment a browser may
+   just scroll the existing page instead of fetching the next snapshot. */
+#claim-details:not(.show-claims) .claims-view, #claim-details.show-claims .earnings-view { display: none; }
 #claim-details .bar { width: 100%; min-width: 68px; }
 #claim-details .claimsplit .bar { width: 120px; }
 #claim-details td:first-child a { display: block; font-weight: 500; }

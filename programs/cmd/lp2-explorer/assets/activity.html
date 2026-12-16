@@ -32,7 +32,7 @@
         </nav>
       </div>
       <div class="card activity-list">{{range .Doc.Rows}}
-        <a class="activity-item" href="/activity?id={{.ID}}{{if $.Doc.Kind}}&amp;kind={{$.Doc.Kind}}{{end}}{{if $.Doc.Paused}}&amp;pause=1{{end}}#request"{{if and $.Doc.Selected (eq .ID $.Doc.Selected.ID)}} aria-current="true"{{end}}>
+        <a class="activity-item" href="/activity?id={{.ID}}{{if $.Doc.Kind}}&amp;kind={{$.Doc.Kind}}{{end}}{{if $.Doc.Paused}}&amp;pause=1#request{{end}}"{{if and $.Doc.Selected (eq .ID $.Doc.Selected.ID)}} aria-current="true"{{end}}>
           {{if .Image}}<img class="activity-thumb" src="{{.Image}}" width="48" height="32" alt="">{{else}}
           <span class="activity-symbol" aria-hidden="true"><svg viewBox="0 0 24 24">
             {{if eq .Kind "classification"}}<path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>

@@ -209,6 +209,12 @@ func TestTheActivityPages(t *testing.T) {
 		}
 	}
 	page := get(t, h, "/activity?id=photo")
+	// A refresh of a URL with a fragment can scroll the old page without
+	// fetching a newly settled payment. Only paused links may jump to a row.
+	if !strings.Contains(page, `class="activity-item" href="/activity?id=photo"`) ||
+		!strings.Contains(get(t, h, "/activity?kind=frame&pause=1"), `href="/activity?id=photo&amp;kind=frame&amp;pause=1#request"`) {
+		t.Error("the feed must keep the live request URL free of fragments and preserve a paused selection")
+	}
 	for _, want := range []string{"a cat", "1 USDC", "0.5 USDC", "/activity/image?id=photo", common.BigToHash(u(150)).Hex(),
 		"/rounds/2", "/orchestrators/" + nodeAt.Hex(), "/apps/" + payerAt.Hex()} {
 		if !strings.Contains(page, want) {

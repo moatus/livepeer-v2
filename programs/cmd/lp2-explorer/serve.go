@@ -696,7 +696,9 @@ func handler(e *explorer) http.Handler {
 		e.handleActivity(mux, writeJSON)
 	}
 	mux.HandleFunc("GET /network", func(w http.ResponseWriter, r *http.Request) { e.networkPage(w) })
-	mux.HandleFunc("GET /orchestrators", func(w http.ResponseWriter, r *http.Request) { e.orchestratorsPage(w) })
+	mux.HandleFunc("GET /orchestrators", func(w http.ResponseWriter, r *http.Request) {
+		e.orchestratorsPage(w, r.URL.Query().Get("view") == "claims")
+	})
 	mux.HandleFunc("GET /apps", func(w http.ResponseWriter, r *http.Request) { e.appsPage(w) })
 	mux.HandleFunc("GET /network.json", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, e.served().networkDoc())

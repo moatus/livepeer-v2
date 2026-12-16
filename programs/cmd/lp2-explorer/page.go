@@ -678,7 +678,7 @@ func feeFlow(d FeeFlows) []flowRow {
 type orchestratorsPage struct {
 	frame
 	Rows                            []NodeRow
-	Read                            bool
+	Read, ShowClaims                bool
 	FeesThisRound, FeesAll, LPTPaid *Int
 }
 
@@ -773,9 +773,10 @@ func (e *explorer) networkPage(w http.ResponseWriter) {
 	writePage(w, http.StatusOK, "network", p)
 }
 
-func (e *explorer) orchestratorsPage(w http.ResponseWriter) {
+func (e *explorer) orchestratorsPage(w http.ResponseWriter, showClaims bool) {
 	v := e.served()
 	p := orchestratorsPage{frame: e.frame(v, "Orchestrators", "orchestrators", "/orchestrators.json", crumb{Label: "Orchestrators"})}
+	p.ShowClaims = showClaims
 	if rows := v.orchestratorsDoc().Orchestrators; rows != nil {
 		p.Rows, p.Read = *rows, true
 		var this, all, paid total

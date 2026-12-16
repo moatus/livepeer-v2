@@ -149,6 +149,11 @@ func TestTheLatestClaimShowsItsBoughtPartBesideItsEmission(t *testing.T) {
 		}
 	}
 	list := get(t, h, "/orchestrators")
+	claims := get(t, h, "/orchestrators?view=claims")
+	if !strings.Contains(list, `href="/orchestrators?view=claims"`) || strings.Contains(list, `class="show-claims"`) ||
+		!strings.Contains(claims, `id="claim-details" class="show-claims"`) || !strings.Contains(claims, `class="activity-control claims-view" href="/orchestrators"`) {
+		t.Error("each view of the nodes must keep its selection on refresh and link back to the other")
+	}
 	for _, want := range []string{
 		"r5: node 1.5 · holders 12.5 · with bought 4",
 		"emission (Claimed) 10 LPT, cut 1 LPT, holders&#39; pot 9 LPT; and bought and not burned (BoughtClaimed) 4 LPT, cut 0.5 LPT, holders&#39; pot 3.5 LPT; in all 14 LPT, cut 1.5 LPT, holders&#39; pot 12.5 LPT",

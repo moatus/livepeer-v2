@@ -1,4 +1,4 @@
-{{define "content"}}<div class="title" id="earnings"><h1>Orchestrators</h1><p class="sub">Select a registered node to see who paid it and how it earned rewards.</p></div>
+{{define "content"}}<div class="title"><h1>Orchestrators</h1><p class="sub">Select a registered node to see who paid it and how it earned rewards.</p></div>
 <section>
 <div class="kpis">
 <div><span class="k">Registered nodes</span><span class="v">{{if $.Read}}{{len $.Rows}}{{else}}{{$.Missing}}{{end}}</span></div>
@@ -7,11 +7,11 @@
 <div><span class="k">Rewards paid</span><span class="v">{{$.LPT $.LPTPaid}}</span></div>
 </div>
 </section>
-<section id="claim-details">
+<section id="claim-details"{{if .ShowClaims}} class="show-claims"{{end}}>
 <div class="activity-bar">
   <h2 class="earnings-view">Stake and earnings</h2><h2 class="claims-view">Claim details</h2>
-  <a class="activity-control earnings-view" href="#claim-details">Show claim details</a>
-  <a class="activity-control claims-view" href="#earnings">Show earnings</a>
+  <a class="activity-control earnings-view" href="/orchestrators?view=claims">Show claim details</a>
+  <a class="activity-control claims-view" href="/orchestrators">Show earnings</a>
 </div>
 <div class="card"><table>
 <tr><th>Node</th><th>Stake this round</th>
