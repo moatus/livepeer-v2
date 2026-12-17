@@ -139,6 +139,8 @@ service is running but not all answering yet: `reconnect` waits for it.
 With no saved state, no answer from the hub or a different chain, it says so
 and changes nothing. A hub that has itself stopped cannot be
 reconnected to, since its chain ended with it: that takes a new `start`.
+The edge it starts is held to that chain and that Harbor each time it runs:
+if either has changed, it stops and leaves the saved keys as they were.
 
 The hub keeps its state in `.cache/network/hub/`: `activity.jsonl`, a JSON
 line for each finished call, failed ones too; `labels.json`, the accounts'
