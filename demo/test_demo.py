@@ -1277,6 +1277,231 @@ class PublicFull(unittest.TestCase):
         self.assertEqual(polls, self.full_run.STALL_SECONDS // 5 + 1)
 
 
+class PublicExplorerCheck(unittest.TestCase):
+    """serve's one check of the explorer's figures on a local chain, with
+    stand-ins for the chain and the explorer, both made from one list of
+    Broker events: a right explorer passes whoever else has paid, and one
+    wrong figure, or a row too many or too few, fails."""
+    BLOCK, ROUND, FACE = 900, 5, 1001
+    N, P, V, M, A, B = ("0x" + c * 40 for c in "abcdef")   # M: another node; A and B: other payers
+    FLOWS = ("fees_usdc_micro", "node_usdc_micro", "network_usdc_micro")
+    RUN = [("Funded", P, 5000, 20), ("FeeSettled", 2, N, P, FACE)]
+    SENDER = [("FeeSettled", 4, N, P, 700)]   # less than the face: every round of P's differs
+    # A pays M and the team's node, P pays M too, and B has funded and not yet paid.
+    APPS = [("Funded", A, 9000, 100), ("FeeSettled", 4, M, A, 300), ("FeeSettled", 5, N, A, 501), ("FeeSettled", 5, M, A, 300),
+            ("Released", A, 70), ("FeeSettled", 5, M, P, FACE), ("Funded", B, 4000, 0)]
+
+    def setUp(self):
+        for d in (common.MANIFEST, common.VECTORS, common.CASES, common.PARAMS, common.ADDR, common.NAMES, common.C):
+            p = mock.patch.dict(d)
+            p.start()
+            self.addCleanup(p.stop)
+        import public
+        import public_full
+        import rewards
+        self.full_run, self.public, self.rewards = public_full, public, rewards
+        common.use(public_full.TEMPLATE)
+        common.ADDR.update({"N": self.N, "P": self.P, "V": self.V, "Keeper": "0x" + "1" * 40, "Faucet": "0x" + "2" * 40})
+        common.NAMES.clear()
+        common.NAMES.update({a: n for n, a in common.ADDR.items()})
+        common.C.update({k: k for k in ("Broker", "StakeLedger", "Scores", "Registry")})
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        (self.dir / "labels.json").write_text(json.dumps(public_full.labels_doc()))
+        steps = [{"action": "bond", "round": 1, "node": "N", "amount_wei": "10"},
+                 {"action": "bond", "round": 1, "node": "V", "amount_wei": "20"},
+                 {"action": "fund", "round": 1, "payer": "P", "deposit_micro_usdc": "5000", "earmark_micro_usdc": "20"},
+                 {"action": "redeem", "round": 2, "payer": "P", "node": "N", "face_micro_usdc": str(self.FACE)},
+                 {"action": "observe", "round": 3}]
+        self.case(steps, {"2": {"N": str(self.FACE)}})
+
+    def case(self, steps, fees):
+        (self.dir / "ledger-case.json").write_text(json.dumps(
+            {"cases": [{"id": "public-run", "inputs": {"steps": steps}, "expected": {"fees_micro_usdc": fees}}]}))
+
+    @staticmethod
+    def cut(gross):
+        return [gross, gross // 2, gross - gross // 2]
+
+    def fees(self, events, **match):
+        """The FeeSettled events that match, as (round, node, payer, flows)."""
+        at = {"round": 0, "node": 1, "payer": 2}
+        rows = [(*e[1:4], self.cut(e[4])) for e in events if e[0] == "FeeSettled"]
+        return [x for x in rows if all(x[at[k]] == v for k, v in match.items())]
+
+    def documents(self, events):
+        labels = {a: (x["name"], x["simulated"]) for a, x in self.full_run.labels_doc()["accounts"].items()}
+
+        def named(a):
+            label, simulated = labels.get(a, (None, False))
+            return {"address": "0x" + a[2:].upper(), "label": label, "simulated": simulated}
+
+        def flow(rows):
+            return dict(zip(self.FLOWS, (str(sum(x[3][i] for x in rows)) for i in range(3))))
+
+        def by(rows, i, head):
+            return [{**head(k), **flow([x for x in rows if x[i] == k])} for k in sorted({x[i] for x in rows})]
+        of_round = lambda k: {"round": k}  # noqa: E731
+        head = {"block": self.BLOCK, "unavailable": []}
+        nodes = {n: {**named(n), "stake_wei": w} for n, w in ((self.N, "10"), (self.V, "20"), (self.M, "30"))}
+        docs = {"/network.json": {**head, "round": self.ROUND, "index": {"caught_up": True}, "validators": [named(self.V)],
+                                  "scenario": self.full_run.labels_doc()["scenario"]},
+                "/orchestrators.json": {**head, "orchestrators": list(nodes.values())},
+                "/rounds.json": {**head, "fees_by_round": by(self.fees(events), 0, of_round)}}
+        for n, row in nodes.items():
+            docs[f"/orchestrators/{n}.json"] = {**head, **named(n), "node": {"stake_wei": row["stake_wei"], "score_now": "7"},
+                                                "fees_by_round": by(self.fees(events, node=n), 0, of_round)}
+        apps = []
+        for a in dict.fromkeys(e[3] if e[0] == "FeeSettled" else e[1] for e in events):
+            mine = self.fees(events, payer=a)
+            apps.append({**named(a), "deposit_usdc_micro": str(self.deposit(a)), "deposit_pending_usdc_micro": "3",
+                         "funded_usdc_micro": str(sum(e[2] + e[3] for e in events if e[:2] == ("Funded", a))),
+                         "released_usdc_micro": str(sum(e[2] for e in events if e[:2] == ("Released", a))), **flow(mine)})
+            docs[f"/apps/{a}.json"] = {**head, **apps[-1], "fees_by_round": by(mine, 0, of_round), "by_node": by(mine, 1, named)}
+        docs["/apps.json"] = {**head, "apps": apps}
+        return copy.deepcopy(docs)
+
+    @staticmethod
+    def deposit(a):
+        return int(a[2:4], 16)
+
+    def failures(self, events, wrong=lambda docs: None):
+        """The checks that fail when the chain holds `events` and the
+        explorer shows them as `wrong` leaves them."""
+        docs = self.documents(events)
+        wrong(docs)
+        word = lambda v: f"{int(v, 16) if isinstance(v, str) else v:064x}"  # noqa: E731
+        raw = {"Funded": lambda e: ([e[1], self.M], [e[2], e[3]]), "Released": lambda e: ([e[1], self.M], [e[2]]),
+               "FeeSettled": lambda e: ([e[1], e[2], e[3]], [99, *self.cut(e[4]), e[2]])}
+
+        def at_block(block):   # every read of the chain is at the explorer's block
+            self.assertEqual(block, self.BLOCK)
+
+        def logs(contract, signature, upto="latest"):
+            at_block(upto)
+            found = [raw[e[0]](e) for e in events if e[0] == signature.split("(")[0]]
+            return [{"topics": ["0x"] + ["0x" + word(t) for t in topics], "data": "0x" + "".join(map(word, data))}
+                    for topics, data in found]
+
+        def view(_, signature, args):
+            gross = lambda **match: sum(x[3][0] for x in self.fees(events, **match))  # noqa: E731
+            return {"stakeAt": lambda a, r: {self.N: 10, self.V: 20}[a], "scoreOf": lambda a: 7, "isRegistered": lambda a: 1,
+                    "feesOf": lambda r, n: gross(round=r, node=n.lower()),
+                    "totalFees": lambda r: gross(round=r)}[signature.split("(")[0]](*args)
+
+        def calls(items, block="latest"):
+            at_block(block)
+            return [view(*x) for x in items]
+
+        def words(_, signature, payer, node, block="latest"):
+            at_block(block)
+            self.assertEqual((signature, node), ("earmarkOf(address,address)", common.ZERO))
+            return [self.deposit(payer), 3, 0]
+        page = mock.MagicMock()
+        page.__enter__.return_value = page
+        page.read.return_value = b'<span class="badge sim">simulated</span>'
+        failed = []
+        with mock.patch.object(common, "logs", logs), mock.patch.object(common, "calls", calls), \
+                mock.patch.object(self.full_run, "words", words), mock.patch.object(self.public, "STATE_DIR", self.dir), \
+                mock.patch.object(self.rewards, "explorer_json", lambda path: docs[path]), \
+                mock.patch.object(self.rewards, "explorer_docs", lambda block: docs), \
+                mock.patch.object(self.rewards, "members_at", lambda r, block: at_block(block) or ["V"]), \
+                mock.patch.object(self.full_run.urllib.request, "urlopen", lambda *a, **k: page), \
+                mock.patch.object(common, "FAILURES", failed), mock.patch.object(self.rewards, "FAILURES", failed), \
+                mock.patch("builtins.print"):
+            self.assertTrue(self.full_run.check_explorer(self.BLOCK))
+        return failed
+
+    ONE, MANY = RUN + SENDER, RUN + SENDER + APPS
+
+    def test_a_right_explorer_passes_whoever_has_paid(self):
+        for name, events in (("the run alone", self.RUN), ("P alone", self.ONE), ("other payers and nodes", self.MANY),
+                             ("a payer that has only funded", self.ONE + self.APPS[-1:]),
+                             ("payments in the case's last round, after the run's",
+                              self.RUN + [("FeeSettled", 3, self.N, self.P, 1001), ("Funded", self.A, 9000, 0),
+                                          ("FeeSettled", 3, self.N, self.A, 501)])):
+            with self.subTest(name):
+                self.assertEqual(self.failures(events), [])
+
+    def test_one_wrong_figure_of_any_payer_fails(self):
+        def add(rows, key):
+            rows[key] = str(int(rows[key]) + 1)
+        for events, payers in ((self.ONE, [self.P]), (self.MANY, [self.P, self.A, self.B])):
+            for a in payers:
+                doc = f"/apps/{a}.json"
+                for key in ("deposit_usdc_micro", "deposit_pending_usdc_micro", "funded_usdc_micro", "released_usdc_micro",
+                            *self.FLOWS):
+                    with self.subTest(payers=len(payers), payer=a[2], key=key):
+                        self.assertTrue(self.failures(events, lambda d: add(d[doc], key)))
+                        self.assertTrue(self.failures(events, lambda d: add(
+                            next(x for x in d["/apps.json"]["apps"] if x["address"].lower() == a), key)))
+                for rows in ("fees_by_round", "by_node") if a != self.B else ():
+                    for key in self.FLOWS:
+                        with self.subTest(payers=len(payers), payer=a[2], rows=rows, key=key):
+                            self.assertTrue(self.failures(events, lambda d: add(d[doc][rows][-1], key)))
+
+    def test_a_missing_or_extra_row_fails(self):
+        for events, payers in ((self.ONE, [self.P]), (self.MANY, [self.P, self.A, self.B])):
+            for a in payers:
+                def drop(docs):
+                    docs["/apps.json"]["apps"] = [x for x in docs["/apps.json"]["apps"] if x["address"].lower() != a]
+                    del docs[f"/apps/{a}.json"]
+                with self.subTest("no payer", payers=len(payers), payer=a[2]):
+                    self.assertTrue(self.failures(events, drop))
+                for rows in ("fees_by_round", "by_node") if a != self.B else ():
+                    with self.subTest(rows, payers=len(payers), payer=a[2]):
+                        self.assertTrue(self.failures(events, lambda d: d[f"/apps/{a}.json"][rows].pop()))
+                        self.assertTrue(self.failures(events, lambda d: d[f"/apps/{a}.json"][rows].append(
+                            d[f"/apps/{a}.json"][rows][0])))
+            with self.subTest("a payer twice, and one the chain does not have", payers=len(payers)):
+                self.assertTrue(self.failures(events, lambda d: d["/apps.json"]["apps"].append(d["/apps.json"]["apps"][0])))
+                self.assertTrue(self.failures(events, lambda d: d["/apps.json"]["apps"].append(
+                    {**d["/apps.json"]["apps"][0], "address": "0x" + "9" * 40, "label": None, "simulated": False})))
+
+    def test_a_wrong_breakdown_with_right_totals_fails(self):
+        def swap(rows, key):
+            """Two rows' labels changed over: every sum stays as it was."""
+            rows[0][key], rows[1][key] = rows[1][key], rows[0][key]
+        mine = f"/apps/{self.P}.json"
+        self.assertTrue(self.failures(self.ONE, lambda d: swap(d[mine]["fees_by_round"], "round")))
+        self.assertTrue(self.failures(self.ONE, lambda d: d[mine]["by_node"][0].update(address=self.M)))
+        for a in (self.P, self.A):
+            with self.subTest(payer=a[2]):
+                self.assertTrue(self.failures(self.MANY, lambda d: swap(d[f"/apps/{a}.json"]["by_node"], "address")))
+                self.assertTrue(self.failures(self.MANY, lambda d: swap(d[f"/apps/{a}.json"]["fees_by_round"], "round")))
+
+        def exchange(docs):   # P's and A's figures changed over: what all payers paid stays as it was
+            p, a = docs[f"/apps/{self.P}.json"], docs[f"/apps/{self.A}.json"]
+            for key in ("fees_by_round", "by_node"):
+                p[key], a[key] = a[key], p[key]
+        self.assertTrue(self.failures(self.MANY, exchange))
+
+    def test_wrong_rounds_nodes_and_labels_fail(self):
+        def set_(path, *keys, to):
+            def wrong(docs):
+                at = docs[path]
+                for k in keys[:-1]:
+                    at = at[k]
+                at[keys[-1]] = to
+            return wrong
+        for events in (self.ONE, self.MANY):
+            for wrong in (set_("/rounds.json", "fees_by_round", -1, "fees_usdc_micro", to="1"),
+                          lambda d: d["/rounds.json"]["fees_by_round"].pop(),
+                          set_(f"/orchestrators/{self.N}.json", "fees_by_round", 0, "fees_usdc_micro", to="1"),
+                          lambda d: d[f"/orchestrators/{self.N}.json"]["fees_by_round"].pop(),
+                          set_("/apps.json", "apps", 0, "label", to="another name"),
+                          set_("/apps.json", "apps", 0, "simulated", to=False)):
+                self.assertTrue(self.failures(events, wrong))
+        self.assertTrue(self.failures(self.MANY, set_("/apps.json", "apps", 1, "simulated", to=True)))
+
+    def test_the_runs_ledger_case_is_still_held_to_the_chain(self):
+        # The explorer agrees with the chain, and the chain not with the case.
+        wrong = [("Funded", self.P, 5000, 20), ("FeeSettled", 2, self.N, self.P, 1000)]
+        self.assertTrue(self.failures(wrong + self.SENDER))
+        self.assertTrue(self.failures(wrong + self.SENDER + self.APPS))
+        self.assertTrue(self.failures([("Funded", self.P, 4999, 20)] + self.MANY[1:]))
+
+
 class PagedLogs(unittest.TestCase):
     """Hosted endpoints cap eth_getLogs' range, so the logs are read
     LOG_PAGE blocks at a time, giving the same logs."""

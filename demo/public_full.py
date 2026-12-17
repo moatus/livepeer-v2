@@ -30,8 +30,8 @@ with no node, its index in index/ in the state directory, naming accounts
 from labels.json. It never reads the deployer's or G's keystore. It runs
 until it is stopped, and exits when one of its programs does, naming it. On
 a local chain, once the explorer has caught up, serve checks N's, V's and
-P's figures in it against the chain's views at the explorer's block and
-against the run's ledger case, once.
+every payer's figures in it against the chain's views and events at the
+explorer's block, and N's, V's and P's against the run's ledger case, once.
 
 The path sends no anvil_* or evm_* call. demo/PUBLIC.md says what to set
 for each command and what its exit codes mean.
@@ -895,19 +895,91 @@ def start_explorer(state_dir: Path, from_block: int) -> None:
         + ("" if labels.is_file() else f"; no {LABELS} in the state directory, so it names no account"))
 
 
+FLOWS = ("fees_usdc_micro", "node_usdc_micro", "network_usdc_micro")
+
+
+def fee_events(block: int) -> list[dict]:
+    """The Broker's FeeSettled events through `block`, in chain order: the
+    round, the node's and payer's addresses in lower case, and the gross,
+    node and network amounts."""
+    return [{"round": int(x["topics"][1], 16), "node": "0x" + x["topics"][2][-40:].lower(),
+             "payer": "0x" + x["topics"][3][-40:].lower(),
+             "flows": [int(x["data"][2 + 64 * i:66 + 64 * i], 16) for i in (1, 2, 3)]}
+            for x in common.logs(C["Broker"], FEE_SETTLED, block)]
+
+
+def flows_by(rows: list[tuple]) -> dict:
+    """The rows' gross, node and network amounts, added up by the rows' key."""
+    out: dict = {}
+    for k, flows in rows:
+        out[k] = [a + b for a, b in zip(out.get(k, [0, 0, 0]), flows)]
+    return out
+
+
+def check_payers(docs: dict[str, dict], settled: list[dict], labels: dict) -> None:
+    """Every payer's figures in the explorer against the Broker's events and
+    views at the explorer's block, and all payers' together against its
+    totals by round and by node. A payer is an account that funded, had a
+    release or paid a ticket, so one that has not paid yet is among them."""
+    b, r = docs["/network.json"]["block"], docs["/network.json"]["round"]
+    who = lambda a: NAMES.get(a.lower(), a.lower())  # noqa: E731
+    flows = lambda x: [int(x[k]) for k in FLOWS]  # noqa: E731
+    funded: dict[str, int] = {}
+    released: dict[str, int] = {}
+    for into, signature, amounts in ((funded, "Funded(address,uint256,address,uint256)", 2),
+                                     (released, "Released(address,address,uint256)", 1)):
+        for x in common.logs(C["Broker"], signature, b):
+            payer = "0x" + x["topics"][1][-40:].lower()
+            into[payer] = into.get(payer, 0) + sum(int(x["data"][2 + 64 * i:66 + 64 * i], 16) for i in range(amounts))
+    payers = sorted({*funded, *released, *(x["payer"] for x in settled)})
+    named = {a.lower(): (x["name"], x["simulated"]) for a, x in labels["accounts"].items()}
+    rows = docs["/apps.json"]["apps"]
+    check(f"explorer: the payers are the accounts in the Broker's events through block {b}, named and marked simulated as "
+          "the run's labels.json has them",
+          sorted(((who(x["address"]), x["label"], x["simulated"]) for x in rows), key=str),
+          sorted(((who(a), *named.get(a, (None, False))) for a in payers), key=str))
+    by_payer = {x["address"].lower(): x for x in rows}
+    shown = [(a, docs[f"/apps/{a}.json"]) for a in payers if a in by_payer]
+    for a, doc in shown:
+        n, paid = who(a), [x for x in settled if x["payer"] == a]
+        check(f"explorer: {n}'s deposit and its pending release are earmarkOf's at block {b}, and its funded and released "
+              "totals and its fees, node and network totals its events', on its page and in the list of payers",
+              [[int(x[k]) for k in ("deposit_usdc_micro", "deposit_pending_usdc_micro", "funded_usdc_micro",
+                                    "released_usdc_micro", *FLOWS)] for x in (doc, by_payer[a])],
+              [[*words(C["Broker"], "earmarkOf(address,address)", a, common.ZERO, block=b)[:2], funded.get(a, 0),
+                released.get(a, 0), *flows_by([(0, x["flows"]) for x in paid]).get(0, [0, 0, 0])]] * 2)
+        check(f"explorer: {n}'s fees, node and network amounts by round are its FeeSettled events' through block {b}",
+              sorted((x["round"], flows(x)) for x in doc["fees_by_round"]),
+              sorted(flows_by([(x["round"], x["flows"]) for x in paid]).items()))
+        check(f"explorer: {n}'s fees, node and network amounts by node are its FeeSettled events' through block {b}",
+              sorted((who(x["address"]), flows(x)) for x in doc["by_node"]),
+              sorted(flows_by([(who(x["node"]), x["flows"]) for x in paid]).items()))
+    rounds, nodes = range(1, r + 1), sorted({x["node"] for x in settled})
+    views = iter(common.calls([(C["Broker"], "totalFees(uint256)", (x,)) for x in rounds] +
+                              [(C["Broker"], "feesOf(uint256,address)", (x, n)) for n in nodes for x in rounds], b))
+    totals = {x: v for x in rounds if (v := next(views))}
+    check(f"explorer: the payers' fees in every round, added up, and all fees in every round are totalFees's at block {b}",
+          ({k: f[0] for k, f in sorted(flows_by([(x["round"], flows(x)) for _, d in shown for x in d["fees_by_round"]]).items())},
+           {x["round"]: int(x["fees_usdc_micro"]) for x in docs["/rounds.json"]["fees_by_round"]}), (totals, totals))
+    check(f"explorer: the payers' fees by node, added up, are the nodes' feesOf over every round at block {b}",
+          {k: f[0] for k, f in flows_by([(who(x["address"]), flows(x)) for _, d in shown for x in d["by_node"]]).items()},
+          {who(n): sum(next(views) for _ in rounds) for n in nodes})
+
+
 def check_explorer(since: int) -> bool:
-    """Once the explorer has caught up to block `since`: N's, V's and P's
-    figures in it, all read at its block, against the chain's views at that
-    block, and those the run fixed (the rounds of its ledger case, and its
-    bonds) against the case. False while the explorer is catching up."""
+    """Once the explorer has caught up to block `since`: N's, V's and every
+    payer's figures in it, all read at its block, against the chain's views
+    and events at that block, and those the run fixed (the rounds of its
+    ledger case, and its bonds) against the case. False while the explorer
+    is catching up."""
     net = rewards.explorer_json("/network.json")
     if not net or not net["index"]["caught_up"] or (net["block"] or 0) < since:
         return False
     docs = rewards.explorer_docs(since)
     net, b = docs["/network.json"], docs["/network.json"]["block"]
     r = net["round"]
-    say(f"\n  The explorer at block {b}, round {r}: N's, V's and P's figures against the chain's views at that block and "
-        "the run's ledger case")
+    say(f"\n  The explorer at block {b}, round {r}: N's, V's and every payer's figures against the chain's views and "
+        "events at that block, and the run's ledger case")
     missing = {p: d["unavailable"] for p, d in docs.items() if d["unavailable"]}
     check("explorer: no figure unavailable on any document", missing, {})
     if missing:
@@ -916,11 +988,22 @@ def check_explorer(since: int) -> bool:
     steps, expected = case["inputs"]["steps"], case["expected"]
     last = max(int(s["round"]) for s in steps)
     labels = json.loads((public.STATE_DIR / LABELS).read_text())
+    settled = fee_events(b)
+    split = []   # the case's redeem steps, split as the calculator splits them
+    for s in steps:
+        if s["action"] == "redeem":
+            cut = rewards.calculate("settlement", {"gross_micro_usdc": s["face_micro_usdc"], "payee_registered": True})
+            split.append({"round": int(s["round"]), "node": ADDR[s["node"]].lower(), "payer": ADDR[s["payer"]].lower(),
+                          "flows": [int(cut[k]) for k in ("recognized_micro_usdc", "node_micro_usdc", "network_micro_usdc")]})
+    check("the chain's first FeeSettled events are the redeem steps of the run's ledger case, split as the calculator "
+          "splits them", settled[:len(split)], split)
+    # The services and the apps may pay in the case's last round too, after
+    # the run's own tickets: those the chain adds to the case's figures.
+    later = [x for x in settled[len(split):] if x["round"] <= last]
     check("explorer: the scenario the run's labels.json names", net["scenario"], labels["scenario"])
     nodes = rewards.by_address(docs["/orchestrators.json"]["orchestrators"], unknown=True)
     check(f"explorer: the validator set of round {r} is membersAt's at block {b}",
           sorted(NAMES.get(v["address"].lower(), v["address"]) for v in net["validators"]), rewards.members_at(r, block=b))
-    chain_fees: dict[str, dict[int, int]] = {}
     for n in ("N", "V"):
         doc = docs[f"/orchestrators/{ADDR[n].lower()}.json"]
         fees = {x["round"]: int(x["fees_usdc_micro"]) for x in doc["fees_by_round"]}
@@ -929,58 +1012,37 @@ def check_explorer(since: int) -> bool:
                                    (C["Registry"], "isRegistered(address)", (ADDR[n],))] +
                                   [(C["Broker"], "feesOf(uint256,address)", (x, ADDR[n])) for x in range(1, r + 1)], b))
         stake, score, registered = next(views), next(views), next(views)
-        chain_fees[n] = {x: v for x, v in zip(range(1, r + 1), views) if v}
+        chain_fees = {x: v for x, v in zip(range(1, r + 1), views) if v}
         check(f"explorer: {n} registered, its stake this round and score now, and its fees in every round, as the chain "
               f"has them at block {b}",
               (n in nodes, int(nodes[n]["stake_wei"]) if n in nodes else None, int(doc["node"]["score_now"]), fees),
-              (bool(registered), stake, score, chain_fees[n]))
+              (bool(registered), stake, score, chain_fees))
         check(f"explorer: {n} named by the run's labels.json, not simulated", (doc["label"], doc["simulated"]),
               (labels["accounts"][ADDR[n]]["name"], False))
-        rewards.beside(f"{n}: fees by round, rounds 1 to {last}", {x: v for x, v in fees.items() if x <= last},
-                       {int(x): int(f[n]) for x, f in expected["fees_micro_usdc"].items() if n in f})
+        since_run = [(x["round"], x["flows"]) for x in later if x["node"] == ADDR[n].lower()]
+        rewards.beside(f"{n}: fees by round, rounds 1 to {last}, with any the chain settled after the run",
+                       {x: v for x, v in fees.items() if x <= last},
+                       {x: f[0] for x, f in flows_by([(int(x), [int(f[n]), 0, 0]) for x, f in expected["fees_micro_usdc"].items()
+                                                      if n in f] + since_run).items()})
         rewards.beside(f"{n}: stake this round, the run's bonds to it",
                        int(doc["node"]["stake_wei"]),
                        sum(int(s["amount_wei"]) for s in steps if s["action"] == "bond" and s["node"] == n), lpt)
-    apps = rewards.by_address(docs["/apps.json"]["apps"], unknown=True)
-    check("explorer: the payers, P alone, named by the run's labels.json and marked simulated",
-          {k: (x["label"], x["simulated"]) for k, x in apps.items()}, {"P": (labels["accounts"][ADDR["P"]]["name"], True)})
-    doc = docs[f"/apps/{ADDR['P'].lower()}.json"]
-    totals = iter(common.calls([(C["Broker"], "totalFees(uint256)", (x,)) for x in range(1, r + 1)], b))
-    check(f"explorer: P's deposit and its pending release are earmarkOf's, and P's fees in every round, P the one payer, "
-          f"totalFees's, at block {b}",
-          ([int(doc["deposit_usdc_micro"]), int(doc["deposit_pending_usdc_micro"])],
-           {x["round"]: int(x["fees_usdc_micro"]) for x in doc["fees_by_round"]}),
-          (words(C["Broker"], "earmarkOf(address,address)", ADDR["P"], common.ZERO, block=b)[:2],
-           {x: v for x, v in zip(range(1, r + 1), totals) if v}))
-    of_p = lambda signature: [x for x in common.logs(C["Broker"], signature, b)  # noqa: E731
-                              if int(x["topics"][1], 16) == int(ADDR["P"], 16)]
-    funded = [(int(x["data"][2:66], 16), int(x["data"][66:130], 16)) for x in of_p("Funded(address,uint256,address,uint256)")]
-    released = [int(x["data"][2:66], 16) for x in of_p("Released(address,address,uint256)")]
-    check(f"explorer: P's funded total (each Funded's deposit and earmark) and released total (each Released's amount), "
-          f"as the chain's logs have them through block {b}",
-          (int(doc["funded_usdc_micro"]), int(doc["released_usdc_micro"])), (sum(d + e for d, e in funded), sum(released)))
+    check_payers(docs, settled, labels)
+    p = ADDR["P"].lower()
+    funds = [(int(x["data"][2:66], 16), int(x["data"][66:130], 16))
+             for x in common.logs(C["Broker"], "Funded(address,uint256,address,uint256)", b)
+             if int(x["topics"][1], 16) == int(p, 16)]
     run_funds = [(int(s["deposit_micro_usdc"]), int(s.get("earmark_micro_usdc", 0))) for s in steps
                  if s["action"] == "fund" and s["payer"] == "P"]
     check("the chain's first Funded events of P, deposit and earmark, are the fund steps of the run's ledger case",
-          funded[:len(run_funds)], run_funds)
-    flows = ("fees_usdc_micro", "node_usdc_micro", "network_usdc_micro")
-    check(f"explorer: P's fees by node are the nodes' feesOf over every round at block {b}, P the one payer",
-          {NAMES.get(x["address"].lower(), x["address"]): int(x["fees_usdc_micro"]) for x in doc["by_node"]},
-          {n: sum(f.values()) for n, f in chain_fees.items() if f})
-    check("explorer: P's fees, node and network totals are the sums of its rows by round and by node",
-          ([sum(int(x[k]) for x in doc["fees_by_round"]) for k in flows], [sum(int(x[k]) for x in doc["by_node"]) for k in flows]),
-          ([int(doc[k]) for k in flows],) * 2)
-    split: dict[int, list[int]] = {}
-    for s in steps:
-        if s["action"] == "redeem" and s["payer"] == "P":
-            cut = rewards.calculate("settlement", {"gross_micro_usdc": s["face_micro_usdc"], "payee_registered": True})
-            f = split.setdefault(int(s["round"]), [0, 0, 0])
-            for i, k in enumerate(("recognized_micro_usdc", "node_micro_usdc", "network_micro_usdc")):
-                f[i] += int(cut[k])
+          funds[:len(run_funds)], run_funds)
+    doc = docs.get(f"/apps/{p}.json")
+    if doc is None:
+        return True   # P is missing from the payers, which check_payers has failed
     rewards.beside(f"P: by round, rounds 1 to {last}, gross, node and network amounts (the case's redeem steps, split as "
-                   "the calculator splits them)",
-                   {x["round"]: [int(x[k]) for k in ("fees_usdc_micro", "node_usdc_micro", "network_usdc_micro")]
-                    for x in doc["fees_by_round"] if x["round"] <= last}, split)
+                   "the calculator splits them, with any the chain settled after the run)",
+                   {x["round"]: [int(x[k]) for k in FLOWS] for x in doc["fees_by_round"] if x["round"] <= last},
+                   flows_by([(x["round"], x["flows"]) for x in split + later if x["payer"] == p]))
     page = urllib.request.urlopen(f"http://127.0.0.1:{PORT['explorer']}/apps/{ADDR['P']}", timeout=30).read().decode()
     check("explorer: P's page marks it simulated", '<span class="badge sim">simulated</span>' in page, True)
     return True

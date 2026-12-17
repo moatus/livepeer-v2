@@ -289,10 +289,11 @@ chain. It needs no Docker and no model. It starts these services:
   `http://127.0.0.1:` and port 14 above `LP2_DEMO_PORT_BASE`. It keeps its
   index of the deployment's events in `index/` in the state directory and
   resumes it at each start, and names accounts from `labels.json`. On a
-  local chain, once it has caught up, `serve` checks N's, V's and P's
-  figures in it once: against the chain's views at the explorer's block,
-  and, for the rounds of the run's ledger case and the run's bonds,
-  against the case. It prints each check, and if one failed, says so
+  local chain, once it has caught up, `serve` checks N's, V's and every
+  payer's figures in it once: against the chain's views and events at the
+  explorer's block, and, for the rounds of the run's ledger case and the
+  run's bonds, N's, V's and P's against the case. Other payers may have
+  joined, and may pay any node. It prints each check, and if one failed, says so
   again and exits 1 when it is stopped.
 
 If `LP2_SENDER_URL` is set and differs from the URL `deployment.json`
