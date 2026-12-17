@@ -170,6 +170,24 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
         again = service.Traffic(self.traffic.config, None, None, None, None)
         self.assertEqual((again.calls, again.config["max_calls"]), (1, 3))
 
+    async def test_a_restart_counts_only_its_own_payers(self):
+        await self.send({"kind": "hello", "text": LINE})  # paid by Clips, 0xb
+        ours, theirs = json.dumps({"payer": "0xA"}), json.dumps({"payer": "0xd", "source": "api"})
+        with open(self.activity, "a") as out:
+            out.write("\n".join([ours, theirs, theirs, theirs]) + "\n")
+        again = service.Traffic(self.traffic.config, None, None, None, None)
+        self.assertEqual(again.calls, 2)
+        again.node_for, again.ask = self.traffic.node_for, self.traffic.ask
+        await again.call({"kind": "hello", "text": LINE}, "form")
+        self.assertEqual((again.calls, len(self.records())), (3, 6))
+        with self.assertRaisesRegex(service.BadCall, "budget of calls is spent"):
+            await again.call({"kind": "hello", "text": LINE}, "form")
+
+    async def test_a_line_that_cannot_be_read_still_counts(self):
+        with open(self.activity, "a") as out:
+            out.write('{"payer": "0xd"}\n\n{"payer": "0xd", "sta\n[1]\n{"payer": null}\n{"kind": "hello"}\n')
+        self.assertEqual(service.Traffic(self.traffic.config, None, None, None, None).calls, 5)
+
     async def test_an_unexpected_failure_shows_no_internals(self):
         self.traffic.call = mock.AsyncMock(side_effect=OSError("/secret/path"))
         with mock.patch("builtins.print"):

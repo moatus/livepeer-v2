@@ -129,8 +129,23 @@ class Traffic:
     def __init__(self, config: dict, engine, actor, policy, gateway):
         self.config, self.engine, self.actor, self.policy, self.gateway = config, engine, actor, policy, gateway
         self.activity = Path(config["activity"])
-        self.calls = len(self.activity.read_text().splitlines()) if self.activity.is_file() else 0
+        self.calls = self.counted() if self.activity.is_file() else 0
         self.lock = asyncio.Lock()
+
+    def counted(self) -> int:
+        """The calls already spent from this network's budget: every line of
+        activity.jsonl but those another payer made, such as a gateway that
+        appends its own. A line that cannot be read counts, so no damage to
+        the file frees a call the payers were not funded for."""
+        ours = {payer.lower() for payer in self.config["payers"].values()}
+        spent = 0
+        for line in self.activity.read_text().splitlines():
+            try:
+                payer = json.loads(line)["payer"]
+                spent += not isinstance(payer, str) or payer.lower() in ours
+            except (ValueError, TypeError, KeyError):
+                spent += 1
+        return spent
 
     def node_for(self, app: str) -> dict | None:
         """The joined node that offers the app and that the directory lists
@@ -229,8 +244,8 @@ class Traffic:
                 record["worker"] = worker
             if image:
                 record["image"] = image
-            with open(self.activity, "a") as out:
-                out.write(json.dumps(record) + "\n")
+            with open(self.activity, "ab", buffering=0) as out:  # one write, so a line never interleaves with another writer's
+                out.write((json.dumps(record) + "\n").encode())
             self.calls += 1
             print(f"{record['at']} {kind} at {node['name']}: {status} in {latency} ms, ticket {record['ticket'][:12] or 'none'}",
                   flush=True)

@@ -114,7 +114,9 @@ Two pages open on the machine where `start` was run:
 | `http://127.0.0.1:18787/` | The explorer, which only reads. Its Activity page shows each job beside its settlement |
 
 The apps send a call every 15 seconds (`--every`) and at most 2,000 in all
-(`--calls`), and the payers are funded for that many and no more. Every start
+(`--calls`), and the payers are funded for that many and no more. Calls in
+`activity.jsonl` paid by any other payer do not count against that budget.
+Every start
 is fresh: a new chain, new keys and empty records. A node takes part as soon
 as the directory lists it, and `start` says the network is up once the apps
 have found a node for every kind of job. `GET /status` on the sending page's
