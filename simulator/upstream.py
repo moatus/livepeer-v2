@@ -32,7 +32,7 @@ CACHE = ROOT / ".cache" / "simulator"
 PINS = {
     # The embedded apps follow releases/m4. The inference gateway uses its own locked Builder Core.
     "builder_core": ("https://github.com/NE-Build-Track/livepeer-builder-core",
-                     "ec6df6077d3786975b14cf52c574225b62b53262"),
+                     "0d43c51fc4bade43ed758c4fdd981e5a468dd2b2"),
     "gateway_sdk": ("https://github.com/livepeer/livepeer-python-gateway",
                     "7fce97b9cd0387a05771467d0fbfa86fdd1a1807"),
     "runner_examples": ("https://github.com/livepeer/runner-app-examples",
