@@ -68,6 +68,7 @@ demo/network status
 demo/network call frame --clip sunrise --at-ms 3000   one paid job now, and its record
 demo/network call classification "Rain is expected tonight."
 demo/network call hello "Maya"
+demo/network reconnect                                the edge again, after its machine rebooted
 demo/network explorer                                 build and restart the explorer
 demo/network stop
 ```
@@ -126,6 +127,18 @@ machines, loopback to loopback; nothing listens on any other address. Each
 part is a systemd user service, so it keeps running after the shell closes;
 on a machine where nobody stays logged in, `loginctl enable-linger` must be
 on.
+
+Nothing starts at boot. When the edge's machine has rebooted and the hub has
+kept running, run `demo/network reconnect` on the edge's machine. It takes
+the host from the last `start --remote`, reads the hub over SSH, and starts
+the edge's service only when the hub runs the same chain and lists the same
+Harbor address as the state saved here. It then waits until all four kinds
+of job are offered. It never starts, stops or clears the hub or the
+explorer. An edge that is healthy is left as it is, and so is one whose
+service is running but not all answering yet: `reconnect` waits for it.
+With no saved state, no answer from the hub or a different chain, it says so
+and changes nothing. A hub that has itself stopped cannot be
+reconnected to, since its chain ended with it: that takes a new `start`.
 
 The hub keeps its state in `.cache/network/hub/`: `activity.jsonl`, a JSON
 line for each finished call, failed ones too; `labels.json`, the accounts'

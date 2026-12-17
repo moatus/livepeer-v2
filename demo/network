@@ -10,6 +10,8 @@ or two, with paid jobs you can watch and send.
   demo/network call metadata --clip orbit
   demo/network call hello "Maya"
                           one paid job now, and its record
+  demo/network reconnect  after the edge's machine rebooted: start the edge again
+                          on the same network; the hub is only read
   demo/network explorer   build the explorer again from its sources and restart it
   demo/network stop       stop everything on both machines; the records stay
                           until the next start
@@ -493,11 +495,15 @@ def over_there(remote: dict, *argv: str) -> int:
     return subprocess.run(["ssh", "-o", "BatchMode=yes", remote["host"], command], stdin=subprocess.DEVNULL).returncode
 
 
+def start_edge(host: str = "") -> None:
+    service("edge", [sys.executable, "-u", str(HERE / "network"), "edge", *(["--remote", host] if host else [])],
+            "--property=Restart=always", "--property=RestartSec=5", "--property=StartLimitIntervalSec=0")
+
+
 def start(args) -> int:
     if args.remote and not args.remote_dir:
         raise c.NotRun("--remote needs --remote-dir, the checkout's folder on that machine")
     use_tools()
-    me = [sys.executable, "-u", str(HERE / "network")]
     if not args.hub_only:
         STATE.mkdir(parents=True, exist_ok=True)
         systemctl("stop", UNITS["edge"])
@@ -509,11 +515,10 @@ def start(args) -> int:
             return 2
     else:
         systemctl("stop", UNITS["explorer"])
-        service("hub", [*me, "hub", "--every", str(args.every), "--calls", str(args.calls)])
+        service("hub", [sys.executable, "-u", str(HERE / "network"), "hub", "--every", str(args.every), "--calls", str(args.calls)])
     if args.hub_only:
         return 0
-    service("edge", [*me, "edge", *(["--remote", args.remote] if args.remote else [])],
-            "--property=Restart=always", "--property=RestartSec=5", "--property=StartLimitIntervalSec=0")
+    start_edge(args.remote)
     tell("starting; the first start on a machine builds the node and takes several minutes")
     end = time.monotonic() + 1800
     missing = "the nodes to join"
@@ -544,6 +549,68 @@ def up(names: list[str]) -> int:
     except c.Failed as error:
         tell(f"{error}; demo/network status says what runs")
     return 0
+
+
+def reconnect(args) -> int:
+    """Start the edge's service again on the network it already belongs to. The
+    hub is only read, and an edge service that is running is left alone."""
+    edge = STATE / "edge"
+    try:
+        remote, kept = remote_of(), json.loads((edge / "network.json").read_text())["id"]
+        harbor = json.loads((edge / "operator-Harbor.json").read_text())
+        host, address = remote["host"], harbor["address"]
+        if not (edge / "pw").is_file() or not Path(harbor["keystore"]).is_file():
+            raise KeyError("Harbor's keystore or its password")
+    except (OSError, ValueError, KeyError) as error:
+        raise c.NotRun(f"no complete saved two-machine network here ({type(error).__name__}: {error}); nothing was "
+                       "changed. Run this where start --remote was run")
+
+    def check(got: dict) -> None:
+        if got["id"] != kept:
+            raise c.Failed("the hub runs a different network from the one saved here, which cannot be reconnected to it")
+        if not any(n["name"] == "Harbor" and n["node"] == address for n in got["nodes"]):
+            raise c.Failed(f"the hub does not list the saved Harbor, {address}")
+
+    def serves() -> bool:
+        """All of it through the edge: its tunnel, Harbor and the media worker.
+        The apps may list a Harbor that has just gone, so it is asked too."""
+        status, got = ask(PORTS["control"], "/network.json")
+        if status != 200:
+            return False
+        check(got)
+        code, apps = ask(PORTS["traffic"], "/status", timeout=10)
+        return (code == 200 and set(KINDS) <= set(apps.get("offered", ())) and ask(PORTS["harbor"], "/")[0] is not None
+                and ask(PORTS["harbor_runner"], "/health")[0] == 200)
+
+    state = systemctl("is-active", UNITS["edge"]).stdout.strip()
+    if not state:
+        raise c.NotRun("systemd's user services do not answer here")
+    if state == "active" and serves():
+        tell("the edge is healthy; nothing was changed")
+        return up(list(NODES))
+    down = state in ("inactive", "failed")
+    if down:
+        use_tools()  # before the hub is read, so that the edge starts right after
+    try:
+        done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+                               f"curl -fsS -m 10 http://127.0.0.1:{PORTS['control']}/network.json"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        said, found = done.stderr.strip(), json.loads(done.stdout) if done.returncode == 0 else None
+    except (subprocess.TimeoutExpired, ValueError) as error:
+        said, found = str(error), None
+    if found is None:
+        raise c.NotRun(f"the hub on {host} does not answer, and it is not started from here; nothing was changed: {said}")
+    check(found)
+    if down:
+        tell("the hub runs the saved network and lists this Harbor; starting the edge again")
+        start_edge(host)
+    else:
+        tell(f"the edge's service is {state} but not all of it answers yet; leaving it to recover")
+    try:
+        wait(f"every kind of job ({', '.join(KINDS)}) being offered", serves, 600)
+    except c.Failed as error:
+        raise c.Failed(f"{error}; the edge's last lines:\n{log_tail('edge')}")
+    return up(list(NODES))
 
 
 def stop(args) -> int:
@@ -597,9 +664,9 @@ def explorer(args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="demo/network", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="start|status|call|explorer|stop")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="start|status|call|reconnect|explorer|stop")
     for name, what in (("start", start), ("status", status), ("stop", stop), ("explorer", explorer), ("call", call),
-                       ("hub", None), ("edge", None)):
+                       ("reconnect", reconnect), ("hub", None), ("edge", None)):
         one = commands.add_parser(name)
         one.set_defaults(what=what)
         if name in ("start", "edge"):
