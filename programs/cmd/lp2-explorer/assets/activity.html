@@ -85,6 +85,7 @@
           {{else if .Reused}}<p>This ticket already belongs to another request.</p>
           {{else if not .Ticket}}<p>The app recorded no payment ticket.</p>
           {{else if not $.Doc.Read}}<p>Waiting for the first chain read.</p>
+          {{else if $.Delayed .At}}<p>Sent {{$.Ago .At}}. No matching settlement.{{if $.Doc.Paused}} Resume updates to check again.{{else}} Check the orchestrator’s redemption log before retrying.{{end}}</p>
           {{else}}<p>No matching settlement yet.{{if $.Doc.Paused}} Resume updates to check again.{{else if $.SenderPort}} This usually takes about a minute.{{end}}</p>{{end}}
         </div>
         <div class="activity-proof" id="receipt">

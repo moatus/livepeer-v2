@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -272,6 +273,21 @@ func TestWhereAJobCameFrom(t *testing.T) {
 			if got, ok := m[k]; ok != (id == "form") || ok && got != want[id][i] {
 				t.Errorf("%s's JSON: %s is %v", id, k, got)
 			}
+		}
+	}
+}
+
+func TestAnOldTicketWithNoSettlement(t *testing.T) {
+	h, e, _ := withActivity(t, jobLine("waiting", map[string]any{"ticket": ticketOf(99)}))
+	e.cfg.senderPort = 28716
+	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	for _, minutes := range []int{1, 3} {
+		e.now = func() time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
+		page := get(t, h, "/activity?id=waiting")
+		if !strings.Contains(page, "Unconfirmed") || strings.Contains(page, "expired") ||
+			strings.Contains(page, "usually takes about a minute") != (minutes == 1) ||
+			strings.Contains(page, "Sent 3 min ago. No matching settlement.") != (minutes == 3) {
+			t.Errorf("unexpected payment message after %d minutes", minutes)
 		}
 	}
 }

@@ -435,6 +435,12 @@ type activityPage struct {
 	SenderPort int // the loopback port of the page that sends a job (--sender-port); 0 when unset
 }
 
+// The local sender normally sees a payment within a minute. The age can
+// tell us when to suggest a check, but it cannot tell us a ticket expired.
+func (p activityPage) Delayed(at uint64) bool {
+	return p.SenderPort != 0 && p.Now.Sub(time.Unix(int64(at), 0)) >= 2*time.Minute
+}
+
 func (e *explorer) handleActivity(mux *http.ServeMux, writeJSON func(http.ResponseWriter, int, any)) {
 	const missing = "No job with this id is among those kept."
 	mux.HandleFunc("GET /activity", func(w http.ResponseWriter, r *http.Request) {
