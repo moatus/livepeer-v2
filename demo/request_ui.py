@@ -23,15 +23,12 @@ from urllib.parse import quote
 from aiohttp import web
 
 PAGE = Path(__file__).with_name("request.html")
-EXPLORER = "http://127.0.0.1:18787"
+EXPLORER = "http://127.0.0.1:18787"  # the one request.html links; a service may name another port
 KIND = "classification"
 AT_MS = "4000"
 LOOPBACK = re.compile(r"(127\.0\.0\.1|localhost)(:\d{1,5})?")
-# form-action names the explorer too: browsers hold a form's redirect to it.
 # The referrer policy keeps a real Origin on the form's POST.
 HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
-                               f"frame-ancestors 'none'; form-action 'self' {EXPLORER}",
     "Referrer-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
@@ -53,6 +50,11 @@ def install(app: web.Application, traffic) -> None:
     # The service runs as __main__, so importing it by name would make a
     # second copy, whose BadCall is not the one traffic.call raises.
     service = sys.modules[type(traffic).__module__]
+    port = traffic.config.get("explorer_port")
+    explorer = f"http://127.0.0.1:{port}" if port else EXPLORER
+    # form-action names the explorer too: browsers hold a form's redirect to it.
+    headers = HEADERS | {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                                                    f"frame-ancestors 'none'; form-action 'self' {explorer}"}
 
     def page(kind: str, text: str | None = None, error: str = "", status: int = 200) -> web.Response:
         if kind not in service.APP_OF:
@@ -61,8 +63,11 @@ def install(app: web.Application, traffic) -> None:
             text = service.NAMES[0] if kind == "hello" else service.SUBTITLES[0]
         values = {"kind": kind, "error": error, "text": text,
                   "calls": traffic.calls, "budget": traffic.config["max_calls"]}
-        body = Template(PAGE.read_text(encoding="utf-8")).substitute({k: html.escape(str(v)) for k, v in values.items()})
-        return web.Response(text=body, status=status, content_type="text/html", headers=HEADERS)
+        # Replaced, not a name in the page: a running service reads the page again at each request,
+        # and one started before would not know the name.
+        template = PAGE.read_text(encoding="utf-8").replace(EXPLORER, explorer)
+        body = Template(template).substitute({k: html.escape(str(v)) for k, v in values.items()})
+        return web.Response(text=body, status=status, content_type="text/html", headers=headers)
 
     async def show(request: web.Request) -> web.Response:
         return page(request.query.get("kind", KIND))
@@ -100,7 +105,7 @@ def install(app: web.Application, traffic) -> None:
         if record is None:
             return page(kind, text, "No node offers this job right now. Nothing was sent. Try again in a moment.", 503)
         return web.Response(status=303, headers={
-            "Location": f"{EXPLORER}/activity?id={quote(record['id'], safe='')}", "Cache-Control": "no-store"})
+            "Location": f"{explorer}/activity?id={quote(record['id'], safe='')}", "Cache-Control": "no-store"})
 
     app.middlewares.append(local_only)
     app.add_routes([web.get("/", show), web.post("/send", send)])

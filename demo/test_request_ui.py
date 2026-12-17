@@ -90,6 +90,18 @@ class RequestPageTests(unittest.IsolatedAsyncioTestCase):
         for name in ("$kind", "$error", "$text", "$calls", "$budget"):
             self.assertNotIn(name, text)
 
+    async def test_the_pages_explorer_is_the_configured_one(self):
+        self.traffic.config["explorer_port"] = 29720
+        async with TestClient(TestServer(service.service(self.traffic))) as client:
+            with mock.patch.object(request_ui, "PAGE", HERE / "request.html"):
+                page = await client.get("/")
+                text = await page.text()
+            sent = await client.post("/send", data={"kind": "hello", "text": LINE}, allow_redirects=False)
+        self.assertIn('href="http://127.0.0.1:29720/activity"', text)
+        self.assertNotIn("18787", text)
+        self.assertTrue(page.headers["Content-Security-Policy"].endswith("form-action 'self' http://127.0.0.1:29720"))
+        self.assertEqual(sent.headers["Location"], f"http://127.0.0.1:29720/activity?id={self.records()[0]['id']}")
+
     async def test_a_sent_form_is_one_call_and_opens_its_record(self):
         for n, (fields, shown) in enumerate((
                 ({"kind": "classification", "text": "One\r\ntwo"}, "One\ntwo"),

@@ -164,6 +164,49 @@ one-second blocks. Claims open seven rounds after a round, about six minutes in.
 buyback waits for an hour of the pool's average price, so its first buy is
 about an hour in. No validators are seated, so nobody scores the work.
 
+### On a deployment that is already served
+
+`demo/network attach` runs the same nodes, apps and pages on the contracts a
+local `demo/public-run full` handed over, while `demo/public-run serve` runs
+on them ([PUBLIC.md](PUBLIC.md)). It deploys nothing and starts no keeper or
+faucet of its own. It is for one machine and a local Anvil only, and runs in
+the foreground:
+
+```
+demo/network attach --deployment DIR --rpc-url http://127.0.0.1:PORT
+```
+
+DIR is the `LP2_STATE_DIR` of `full` and `serve`, and the URL is their chain's.
+From DIR it reads `deployment.json`, `manifest.json` and `labels.json`, and no
+key. It refuses, before it changes anything, a URL that is not loopback, a
+deployment on a public chain, a chain that is not an Anvil holding that
+deployment, and a port in use. It needs what the table above lists for both
+the hub and the edge, except systemd.
+
+When it says `up`, send jobs from the page at `http://127.0.0.1:29716/`; each
+opens its record in the explorer at `http://127.0.0.1:29720/`. The apps send
+nothing on their own: `--every 15` makes them send a call every 15 seconds.
+Either way it pays for at most 20 calls in all, or `--calls N`.
+
+- **Money.** It makes new keys, with gas set by Anvil. Each node bonds the
+  faucet's grant (Beacon 800 of it). Each app mints its own mock USDC, deposits
+  what the calls can cost, and sets 1 USDC aside for each node it pays.
+- **Names.** It adds its three nodes, and its two apps marked simulated, to
+  DIR's `labels.json`, and changes no name already there. Both explorers read
+  that file, so `serve`'s shows them too, with no restart.
+- **Ports.** It uses 29701 to 29720, beside the ordinary network's.
+  `LP2_NETWORK_PORT_BASE` moves them. With that set to 29700, `demo/network
+  call` sends a job here too. `start`, `status` and `stop` never act on it.
+- **Stopping.** Ctrl-C stops what it started and takes its nodes off the
+  Registry's list; the chain and `serve` keep running. First wait until the
+  explorer shows each payment settled: a ticket waits 40 blocks, and only its
+  own node redeems it. `serve` may be stopped and started while it runs. It
+  ends by itself about a minute after the chain does. `kill -9` leaves its
+  programs running, and the next attach then refuses their ports.
+- **Every start is fresh.** Its state, `.cache/network/attached-29700/`, is
+  cleared, and the nodes and apps get new keys. Those of an earlier run stay on
+  the chain and in `labels.json`, under the same names.
+
 ## Paid jobs with no stake
 
 `./dev demo payments` runs paid jobs against the payments rulebook. What it

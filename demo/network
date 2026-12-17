@@ -15,6 +15,11 @@ or two, with paid jobs you can watch and send.
   demo/network explorer   build the explorer again from its sources and restart it
   demo/network stop       stop everything on both machines; the records stay
                           until the next start
+  demo/network attach --deployment DIR --rpc-url http://127.0.0.1:PORT [--calls 20] [--every S]
+                          the same nodes, apps and pages in the foreground, on
+                          the contracts of a local demo/public-run full whose
+                          services (demo/public-run serve) are running; Ctrl-C
+                          stops only what it started
 
 The hub runs the chain with the full system's contracts, the keeper, the
 on-chain directory, two nodes (Studio, a small language model on CPU, and
@@ -28,23 +33,29 @@ Nothing listens beyond loopback on either machine. Without it both run here.
 Each part is a systemd user service (lp2-network-hub, lp2-network-edge,
 lp2-network-explorer), so it outlives the shell that started it. State, logs
 and the throwaway keys are in .cache/network/. LP2_NETWORK_PORT_BASE
-(default 28700) moves the ports, except the explorer's, 18787.
+(default 28700) moves the ports, except the explorer's, 18787. attach is no
+service: its ports start at 29700, its explorer's among them, and its state is
+in .cache/network/attached-<first port>/.
 demo/README.md, "A network that keeps running", says the rest.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import importlib.util
 import json
 import os
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,12 +63,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 STATE = ROOT / ".cache" / "network"
-BASE = int(os.environ.get("LP2_NETWORK_PORT_BASE", "28700"))
+BASE = int(os.environ.get("LP2_NETWORK_PORT_BASE", "29700" if sys.argv[1:2] == ["attach"] else "28700"))
 os.environ["LP2_DEMO_PORT_BASE"] = str(BASE)  # common.py's chain is at the base
 sys.path[:0] = [str(HERE), str(ROOT / "simulator")]
 import common as c  # noqa: E402
 
 EXPLORER_PORT = 18787
+ATTACHED_EXPLORER_PORT = BASE + 20
 PORTS = {name: BASE + n for n, name in enumerate((
     "chain", "studio", "studio_metrics", "studio_runner", "beacon", "beacon_metrics", "beacon_runner", "directory",
     "gateway", "subtitles_signer", "subtitles_metrics", "subtitles_relay", "clips_signer", "clips_metrics",
@@ -135,6 +147,8 @@ def write(path: Path, value) -> None:
     """The file whole, or as it was: others read it as it changes."""
     part = path.with_suffix(".part")
     part.write_text(json.dumps(value, indent=2) + "\n")
+    if path.exists():
+        part.chmod(path.stat().st_mode & 0o777)
     part.replace(path)
 
 
@@ -227,9 +241,15 @@ class Hub:
     def publish(self) -> None:
         """nodes.json for the apps and labels.json for the explorer."""
         write(c.RUN / "nodes.json", self.nodes)
+        write(c.RUN / "labels.json", {"scenario": "Local demo network", "accounts": self.accounts()})
+
+    def accounts(self) -> dict:
         accounts = {c.ADDR[a]: {"name": f"{a} app", "simulated": True} for a in ("Subtitles", "Clips")}
-        accounts |= {n["node"]: {"name": n["name"], "simulated": False} for n in self.nodes}
-        write(c.RUN / "labels.json", {"scenario": "Local demo network", "accounts": accounts})
+        return accounts | {n["node"]: {"name": n["name"], "simulated": False} for n in self.nodes}
+
+    def grant(self, name: str, node: str) -> None:
+        """Test LPT for the node to bond."""
+        c.send(c.KEY["deployer"], c.C["TestLPT"], "transfer(address,uint256)", node, NODES[name]["stake"] * LPT)
 
     def join(self, asked: dict) -> dict:
         """A registered node's place: test LPT to bond, its payer's earmark
@@ -243,12 +263,12 @@ class Hub:
                 raise ValueError(f"{node} is not registered")
             if any(n["node"] == node for n in self.nodes):
                 return {"joined": name}
-            c.send(c.KEY["deployer"], c.C["TestLPT"], "transfer(address,uint256)", node, terms["stake"] * LPT)
+            self.grant(name, node)
             fund(terms["payer"], 0, 10**6, node)
             self.nodes = [n for n in self.nodes if n["name"] != name]
             self.nodes.append({"name": name, "node": node, "url": url, "app": terms["app"]})
             self.publish()
-        tell(f"{name} joined: {terms['stake']:,} test LPT granted, and {terms['payer']} set 1 USDC aside for it")
+        tell(f"{name} joined: {terms['stake']:,} test LPT to bond, and {terms['payer']} set 1 USDC aside for it")
         return {"joined": name}
 
     def serve(self) -> None:
@@ -286,8 +306,8 @@ class Hub:
 
 
 def fund(payer: str, deposit: int, earmark: int, node: str = "") -> None:
-    """Fresh mock USDC for the payer, put into its account at the Broker."""
-    c.send(c.KEY["deployer"], c.C["MockUSDC"], "mint(address,uint256)", c.ADDR[payer], deposit + earmark)
+    """Fresh mock USDC, which anyone may mint, put into the payer's account at the Broker."""
+    c.send(c.KEY[payer], c.C["MockUSDC"], "mint(address,uint256)", c.ADDR[payer], deposit + earmark)
     c.sh([str(c.RUN / "bin" / "lp2-fund"), "--rpc-url", c.RPC, "--keystore-file", str(KEYFILES[payer]),
           "--keystore-password-file", str(c.RUN / "pw"), "--controller-address", c.C["Controller"],
           "--usdc-address", c.C["MockUSDC"], "--deposit", str(deposit), "--earmark", str(earmark),
@@ -311,20 +331,28 @@ def start_model(model: Path) -> str:
                        "runner_id": "chat"}, separators=(",", ":"))
 
 
-def run_hub(every: float, calls: int) -> None:
+def fetch() -> dict:
+    """What the nodes and the apps run, fetched and built when missing."""
     import upstream
 
+    got = {"node": c.fetch_node(), "model": c.fetch_model()}
+    build("lp2-fund", "lp2-stake", "lp2-receipt")
+    python, env = upstream.environment()
+    # For what runs Builder Core and the SDK only: the media worker uses this Python's own packages.
+    got["python"] = ["env", *(f"{k}={env[k]}" for k in ("PYTHONPATH", "PYTHONNOUSERSITE")), str(python), "-u"]
+    got |= {"hello": upstream.HERE / "hello.py", "examples": upstream.source("runner_examples"),
+            "directory": upstream.directory(), "gateway_python": upstream.gateway_environment()}
+    return got
+
+
+def run_hub(every: float, calls: int) -> None:
     set_up("hub")
     c.open_log()
     (c.RUN / "pw").write_text(os.urandom(32).hex())
     tell("building the contracts, the node and the programs")
     c.sh(["forge", "build", "--root", str(ROOT / "contracts")])
-    node_bin, model = c.fetch_node(), c.fetch_model()
-    build("lp2-fund", "lp2-keeper", "lp2-stake", "lp2-receipt")
-    python, env = upstream.environment()
-    examples = upstream.source("runner_examples")
-    directory, gateway_python = upstream.directory(), upstream.gateway_environment()
-    os.environ.update({k: env[k] for k in ("PYTHONPATH", "PYTHONNOUSERSITE")})
+    got = fetch()
+    build("lp2-keeper")
 
     c.start_chain()
     for name in ("deployer", "Treasury"):
@@ -340,26 +368,52 @@ def run_hub(every: float, calls: int) -> None:
     c.start("keeper", [str(c.RUN / "bin" / "lp2-keeper"), "--rpc-url", c.RPC, "--keystore-file", str(KEYFILES["Keeper"]),
                        "--keystore-password-file", str(c.RUN / "pw"), "--controller-address", c.C["Controller"],
                        "--claims-address", c.C["Claims"], "--parameters-address", c.C["Parameters"], "--poll", "1s"])
-    # Enough for every call the budget allows, and no more.
+    fund_apps(calls)
+    hub = Hub()
+    hub.publish()
+    hub.serve()
+    operate_hub(hub, got)
+    start_apps(got, every, calls, EXPLORER_PORT)
+    write(c.RUN / "explorer.json", explorer_argv(0, c.RUN / "labels.json", EXPLORER_PORT))
+    try:
+        start_explorer()
+    except c.Failed as error:  # the network is worth having without it
+        tell(f"the explorer did not start: {error}")
+    tell("the hub is up")
+    beat(["Studio", "Beacon"])
+
+
+def fund_apps(calls: int) -> None:
+    """Enough for every call the budget allows, and no more."""
     for payer in ("Subtitles", "Clips"):
         dearest = max(float(n["price"]) for n in NODES.values() if n["payer"] == payer)
         fund(payer, calls * (round(dearest * 10**6) + 1), 0)
 
-    hub = Hub()
-    hub.publish()
-    hub.serve()
-    operate("Studio", node_bin, hub.join, start_model(model))
+
+def operate_hub(hub: Hub, got: dict) -> None:
+    """Studio and Beacon, each with its runner."""
+    operate("Studio", got["node"], hub.join, start_model(got["model"]))
     secret = c.RUN / "bootstrap-secret"  # what Beacon's runner registers with it by
     secret.write_text(os.urandom(32).hex())
-    operate("Beacon", node_bin, hub.join, secret=secret)
+    operate("Beacon", got["node"], hub.join, secret=secret)
     # Its heartbeats register it again when the node restarts; keep_up starts it again when it exits.
-    c.start("beacon-runner", [str(python), "-u", str(upstream.HERE / "hello.py"), str(examples / "hello-world" / "runner.py"),
+    c.start("beacon-runner", [*got["python"], str(got["hello"]), str(got["examples"] / "hello-world" / "runner.py"),
                               str(PORTS["beacon_runner"]), "0", f"http://127.0.0.1:{PORTS['beacon']}", str(secret),
                               NODES["Beacon"]["app"], NODES["Beacon"]["price"], "4"])
+
+
+def start_media_worker() -> None:
+    c.start("media-runner", [sys.executable, "-u", str(HERE / "media_runner.py"), "--port", str(PORTS["harbor_runner"])])
+    wait("the media worker answering", lambda: ask(PORTS["harbor_runner"], "/health")[0] == 200, 180)
+
+
+def start_apps(got: dict, every: float | None, calls: int, explorer_port: int) -> None:
+    """The apps with their signers and the directory they find the nodes in.
+    With no `every` they send only what is asked of them."""
     for payer in ("Subtitles", "Clips"):
-        c.start_signer(payer, node_bin, KEYFILES[payer], c.RUN / "pw", PORTS[f"{payer.lower()}_signer"],
+        c.start_signer(payer, got["node"], KEYFILES[payer], c.RUN / "pw", PORTS[f"{payer.lower()}_signer"],
                        PORTS[f"{payer.lower()}_metrics"], [])
-    c.start("directory", [str(directory), "--rpc-url", c.RPC, "--listen", f"127.0.0.1:{PORTS['directory']}",
+    c.start("directory", [str(got["directory"]), "--rpc-url", c.RPC, "--listen", f"127.0.0.1:{PORTS['directory']}",
                           "--controller", c.C["Controller"], "--service-registry", c.C["Registry"],
                           "--directory-interval", "5s", "--refresh-interval", "5s", "--grants", "127.0.0.1"])
     write(c.RUN / "traffic.json", {
@@ -368,22 +422,18 @@ def run_hub(every: float, calls: int) -> None:
         "payers": {p: c.ADDR[p] for p in ("Subtitles", "Clips")},
         "signers": {p: PORTS[f"{p.lower()}_signer"] for p in ("Subtitles", "Clips")},
         "relays": {p: PORTS[f"{p.lower()}_relay"] for p in ("Subtitles", "Clips")},
-        "gateway_port": PORTS["gateway"], "gateway_python": str(gateway_python), "model": MODEL["route"],
-        "port": PORTS["traffic"], "every_s": every, "max_calls": calls})
-    c.start("traffic", [str(python), "-u", str(HERE / "network_traffic.py"), str(c.RUN / "traffic.json")])
-    write(c.RUN / "explorer.json", [
-        "--rpc-url", c.RPC, "--controller-address", c.C["Controller"], "--parameters-address", c.C["Parameters"],
-        "--stake-ledger-address", c.C["StakeLedger"], "--claims-address", c.C["Claims"],
-        "--usdc-address", c.C["MockUSDC"], "--lpt-address", c.C["TestLPT"], "--first-block", "0",
-        "--index-dir", str(c.RUN / "explorer-index"), "--labels", str(c.RUN / "labels.json"),
-        "--requests-per-second", "100", "--listen", f"127.0.0.1:{EXPLORER_PORT}",
-        "--activity", str(c.RUN / "activity.jsonl")])
-    try:
-        start_explorer()
-    except c.Failed as error:  # the network is worth having without it
-        tell(f"the explorer did not start: {error}")
-    tell("the hub is up")
-    beat(["Studio", "Beacon"])
+        "gateway_port": PORTS["gateway"], "gateway_python": str(got["gateway_python"]), "model": MODEL["route"],
+        "port": PORTS["traffic"], "explorer_port": explorer_port, "every_s": every, "max_calls": calls})
+    c.start("traffic", [*got["python"], str(HERE / "network_traffic.py"), str(c.RUN / "traffic.json")])
+
+
+def explorer_argv(first_block: int, labels: Path, port: int) -> list[str]:
+    return ["--rpc-url", c.RPC, "--controller-address", c.C["Controller"], "--parameters-address", c.C["Parameters"],
+            "--stake-ledger-address", c.C["StakeLedger"], "--claims-address", c.C["Claims"],
+            "--usdc-address", c.C["MockUSDC"], "--lpt-address", c.C["TestLPT"], "--first-block", str(first_block),
+            "--index-dir", str(c.RUN / "explorer-index"), "--labels", str(labels),
+            "--requests-per-second", "100", "--listen", f"127.0.0.1:{port}",
+            "--activity", str(c.RUN / "activity.jsonl")]
 
 
 def beat(mine: list[str], still=lambda: True) -> None:
@@ -487,8 +537,7 @@ def run_edge(remote: str, only: list[str] | None = None) -> None:
         if status != 200:
             raise c.Failed(f"the hub refused {asked['name']}: {got}")
 
-    c.start("media-runner", [sys.executable, "-u", str(HERE / "media_runner.py"), "--port", str(PORTS["harbor_runner"])])
-    wait("the media worker answering", lambda: ask(PORTS["harbor_runner"], "/health")[0] == 200, 180)
+    start_media_worker()
     hold(found)  # again, since operate makes a new key when the saved one is gone
     operate("Harbor", node_bin, join)
 
@@ -498,6 +547,157 @@ def run_edge(remote: str, only: list[str] | None = None) -> None:
 
     beat(["Harbor"], same)
     raise c.Failed("the hub started a new network")
+
+
+# --- attached to a deployment that is already served --------------------------------
+
+def read_deployment(folder: Path, rpc_url: str) -> dict:
+    """What attach needs of demo/public-run full's handover in `folder`, held
+    to the chain at rpc_url. It reads the three files there that hold no key,
+    and NotRun says why anything but a local Anvil with that deployment is refused."""
+    from public import LOCAL_CHAINS
+
+    try:
+        url = urllib.parse.urlsplit(rpc_url)
+        loopback = url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost") and url.port
+    except ValueError:
+        loopback = False
+    if not loopback or url.username or url.password or url.path not in ("", "/") or url.query or url.fragment:
+        raise c.NotRun("--rpc-url is http://127.0.0.1:PORT, a chain on this machine")  # what was given may hold a key
+    try:
+        given, manifest, labels = (json.loads((folder / name).read_text())
+                                   for name in ("deployment.json", "manifest.json", "labels.json"))
+        run, chain = manifest["deployment"], given["chain_id"]
+        found = {"chain_id": chain, "first_block": int(given["first_block"]), "price": {
+                     k: str(given["node"][k]) for k in ("wei_per_usd", "ticket_win_prob")},
+                 "contracts": {one["contract"]: one["address"] for one in manifest["contracts"]},
+                 "labels": folder / "labels.json"}
+        dict.items(labels["accounts"])
+        buy = run["first_buy"]["tx"]
+        same = run["chain_id"] == chain and all(found["contracts"][k] == a for k, a in given["contracts"].items())
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise c.NotRun(f"{folder} holds no deployment handed over by demo/public-run full ({type(error).__name__}: {error})")
+    if not same:
+        raise c.NotRun("deployment.json and manifest.json are of different deployments")
+    if chain not in LOCAL_CHAINS:
+        raise c.NotRun(f"the deployment is on chain {chain}; attach runs on a local chain only")
+    c.RPC = f"http://{url.hostname}:{url.port}"
+    try:
+        answers = c.rpc_batch([("web3_clientVersion", []), ("eth_chainId", []), ("eth_getTransactionReceipt", [buy]),
+                               *(("eth_getCode", [a, "latest"]) for a in found["contracts"].values())])
+    except (c.Failed, OSError, ValueError) as error:
+        raise c.NotRun(f"the chain does not answer: {error}")
+    client, number, receipt, *codes = (a.get("result") for a in answers)
+    if not str(client).startswith("anvil/") or number != hex(chain):
+        raise c.NotRun(f"that is not the deployment's chain, an Anvil with the ID {chain}")
+    # The same deployer's keys give the same addresses on another chain, but not the same buy.
+    if not receipt or receipt["status"] != "0x1" or any(code in (None, "0x") for code in codes):
+        raise c.NotRun("the chain does not hold that deployment")
+    return found
+
+
+class Attached(Hub):
+    """The hub's part on contracts deployed and served by demo/public-run."""
+
+    def __init__(self, labels: Path):
+        super().__init__()
+        self.labels = labels
+
+    def publish(self) -> None:
+        """nodes.json for the apps, and the new accounts' names added to the
+        deployment's own labels.json, which its explorer and this one both
+        read again as it changes. A name already there stays."""
+        write(c.RUN / "nodes.json", self.nodes)
+        named = json.loads(self.labels.read_text())
+        there = {address.lower() for address in named["accounts"]}
+        new = {a: v for a, v in self.accounts().items() if a.lower() not in there}
+        if new:
+            named["accounts"] |= new
+            write(self.labels, named)
+
+    def grant(self, name: str, node: str) -> None:
+        """The deployment's faucet grants it, as it does every registered
+        node; the node bonds its usual stake, or the whole grant if that is less."""
+        tell(f"{name} is registered; waiting for the faucet's grant")
+        try:
+            held = wait("the faucet's grant", lambda: c.call(c.C["TestLPT"], "balanceOf(address)", node), 120)
+        except c.Failed as error:
+            raise c.Failed(f"{error}: is demo/public-run serve running on this deployment, with test LPT left in its faucet?")
+        NODES[name]["stake"] = min(NODES[name]["stake"], held // LPT)
+
+    def leave(self) -> None:
+        """Take the nodes' addresses off the Registry's list, as nothing answers there any more."""
+        for n in self.nodes:
+            try:
+                c.send(c.KEY[n["name"]], c.C["Registry"], "setServiceURI(address,string)", n["node"], "")
+            except (c.Failed, OSError, ValueError, KeyError):  # cast's own JSON error has no status
+                return  # the chain is gone, and the list with it
+
+
+def run_attached(args) -> None:
+    found = read_deployment(args.deployment.expanduser().resolve(), args.rpc_url)
+    for name, port in {**PORTS, "explorer": ATTACHED_EXPLORER_PORT}.items():
+        if name in ("chain", "control"):  # the deployment's own chain, and no edge to answer
+            continue
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                raise c.NotRun(f"port {port} ({name}) is in use; LP2_NETWORK_PORT_BASE moves the ports")
+    use_tools()
+    missing = [t for t in ("docker", "uv", "ffmpeg", "ffprobe") if not shutil.which(t)]
+    if missing or importlib.util.find_spec("numpy") is None:
+        raise c.NotRun(f"missing {', '.join(missing or ['numpy for ' + sys.executable])} (demo/README.md)")
+
+    set_up(f"attached-{BASE}")
+    c.MANIFEST["chain"]["chain_id"] = found["chain_id"]
+    c.MANIFEST["price"].update(found["price"])
+    c.C.update(found["contracts"])
+    c.open_log()
+    (c.RUN / "pw").write_text(os.urandom(32).hex())
+    c.RPC_FILE.write_text(c.RPC)
+    tell(f"attaching to the deployment on chain {found['chain_id']} at {c.RPC}")
+    got = fetch()
+    build("lp2-explorer")
+    for payer in ("Subtitles", "Clips"):
+        account(payer)
+    fund_apps(args.calls)
+    hub = Attached(found["labels"])
+    hub.publish()
+    try:
+        operate_hub(hub, got)
+        start_media_worker()
+        operate("Harbor", got["node"], hub.join)
+        start_apps(got, args.every, args.calls, ATTACHED_EXPLORER_PORT)
+        c.start("explorer", [str(c.RUN / "bin" / "lp2-explorer"),
+                             *explorer_argv(found["first_block"], hub.labels, ATTACHED_EXPLORER_PORT),
+                             "--sender-port", str(PORTS["traffic"])])
+
+        def ready() -> bool:
+            keep_up()
+            return not lacking() and ask(ATTACHED_EXPLORER_PORT, "/network.json")[0] is not None
+
+        wait("every kind of job being offered, and the explorer answering,", ready, 300)
+        up(list(NODES), ATTACHED_EXPLORER_PORT)
+        tell(f"At most {args.calls} requests, " + (f"one every {args.every:g} s on their own" if args.every else
+                                                  "and only the ones you send") +
+             "\nCtrl-C stops only this. Stop it once the explorer shows each payment settled: a node redeems its own.")
+
+        def same() -> bool:
+            try:
+                return c.rpc("eth_getBlockByNumber", ["0x1", False])["hash"] == hub.network["id"]
+            except (c.Failed, OSError, TypeError):
+                return False
+
+        beat(list(NODES), same)
+        raise c.Failed("the deployment's chain has stopped or is another one now")
+    finally:
+        for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # a second Ctrl-C leaves nothing half stopped
+            signal.signal(ending, signal.SIG_IGN)
+        with contextlib.suppress(OSError):  # the terminal may be gone
+            tell("stopping what attach started")
+        hub.leave()
 
 
 # --- the commands --------------------------------------------------------------------
@@ -566,11 +766,9 @@ def start(args) -> int:
     while time.monotonic() < end:
         status, got = ask(PORTS["control"], "/network.json")
         if status == 200 and {n["name"] for n in got["nodes"]} == set(NODES):
-            # A node that has joined can be paid only once the apps' discovery lists it.
-            code, apps = ask(PORTS["traffic"], "/status", timeout=10)
-            lacking = [k for k in KINDS if k not in apps.get("offered", KINDS)] if code == 200 else KINDS
-            missing = f"the apps to find a node for {', '.join(lacking)}"
-            if not lacking:
+            left = lacking()
+            missing = f"the apps to find a node for {', '.join(left)}"
+            if not left:
                 return up([n["name"] for n in got["nodes"]])
         if not args.remote and systemctl("is-active", UNITS["hub"]).stdout.strip() != "active":
             tell(f"the hub stopped:\n{log_tail('hub')}")
@@ -580,13 +778,20 @@ def start(args) -> int:
     return 1
 
 
-def up(names: list[str]) -> int:
+def lacking() -> list[str]:
+    """The kinds of job nobody can buy yet. A node that has joined can be paid
+    only once the apps' discovery lists it."""
+    code, apps = ask(PORTS["traffic"], "/status", timeout=10)
+    return [k for k in KINDS if k not in apps.get("offered", KINDS)] if code == 200 else list(KINDS)
+
+
+def up(names: list[str], explorer_port: int = EXPLORER_PORT) -> int:
     """Say where the two pages are. The explorer is built last, so it may
     answer a little after the rest, and the network is worth having without it."""
     tell(f"up: {', '.join(names)}\nSend a job: http://127.0.0.1:{PORTS['traffic']}/")
     try:
-        wait("the explorer answering", lambda: ask(EXPLORER_PORT, "/network.json")[0] is not None, 180)
-        tell(f"Explorer:   http://127.0.0.1:{EXPLORER_PORT}/")
+        wait("the explorer answering", lambda: ask(explorer_port, "/network.json")[0] is not None, 180)
+        tell(f"Explorer:   http://127.0.0.1:{explorer_port}/")
     except c.Failed as error:
         tell(f"{error}; demo/network status says what runs")
     return 0
@@ -673,7 +878,8 @@ def status(args) -> int:
         over_there(remote, "status", "--hub-only")
     if not args.hub_only:
         code, got = ask(PORTS["traffic"], "/status")
-        tell(f"calls: {got['calls']:,} of {got['max_calls']:,}, one every {got['every_s']:g} s" if code == 200
+        tell(f"calls: {got['calls']:,} of {got['max_calls']:,}, " +
+             (f"one every {got['every_s']:g} s" if got["every_s"] else "only when asked") if code == 200
              else "the apps are not answering")
     return 0
 
@@ -698,11 +904,23 @@ def explorer(args) -> int:
     return 0
 
 
+def whole(text: str) -> int:
+    if (value := int(text)) < 1:
+        raise ValueError
+    return value
+
+
+def seconds(text: str) -> float:
+    if not 1 <= (value := float(text)) < float("inf"):
+        raise ValueError
+    return value
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="demo/network", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="start|status|call|reconnect|explorer|stop")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="start|status|call|reconnect|explorer|stop|attach")
     for name, what in (("start", start), ("status", status), ("stop", stop), ("explorer", explorer), ("call", call),
-                       ("reconnect", reconnect), ("hub", None), ("edge", None)):
+                       ("reconnect", reconnect), ("attach", None), ("hub", None), ("edge", None)):
         one = commands.add_parser(name)
         one.set_defaults(what=what)
         if name in ("start", "edge"):
@@ -712,6 +930,12 @@ def main() -> int:
         if name in ("start", "hub"):
             one.add_argument("--every", type=float, default=15, help="seconds between the apps' calls")
             one.add_argument("--calls", type=int, default=2000, help="the most calls this network will ever pay for")
+        if name == "attach":
+            one.add_argument("--deployment", type=Path, required=True, metavar="DIR",
+                             help="the state folder demo/public-run full handed over (LP2_STATE_DIR)")
+            one.add_argument("--rpc-url", required=True, help="its chain, an Anvil at http://127.0.0.1:PORT")
+            one.add_argument("--calls", type=whole, default=20, help="the most calls it will pay for (default 20)")
+            one.add_argument("--every", type=seconds, help="seconds between calls the apps send on their own; without it, none are")
         if name == "start":
             one.add_argument("--remote-dir", default="", help="the checkout's folder there")
         if name in ("start", "status", "stop", "explorer"):
@@ -726,8 +950,14 @@ def main() -> int:
         if args.what:
             return args.what(args)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        if args.command == "attach":
+            for ending in (signal.SIGINT, signal.SIGHUP):
+                signal.signal(ending, lambda *_: sys.exit(0))
         try:
-            run_hub(args.every, args.calls) if args.command == "hub" else run_edge(args.remote, args.only)
+            if args.command == "attach":
+                run_attached(args)
+            else:
+                run_hub(args.every, args.calls) if args.command == "hub" else run_edge(args.remote, args.only)
         finally:
             c.cleanup()
         return 0

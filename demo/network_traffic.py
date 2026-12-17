@@ -1,5 +1,6 @@
 """The apps of the local demo network (demo/network): they buy jobs from the
-nodes, at a bounded pace, and record every finished call.
+nodes, at a bounded pace or only when asked (every_s null), and record every
+finished call.
 
     python network_traffic.py <config.json>
 
@@ -304,11 +305,12 @@ async def main(config: dict) -> None:
             await runner.setup()
             await web.TCPSite(runner, "127.0.0.1", config["port"]).start()
             print("ready", flush=True)
-            sending = asyncio.create_task(traffic.keep_going())
+            sending = [] if config["every_s"] is None else [asyncio.create_task(traffic.keep_going())]
             await stopped.wait()
-            sending.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await sending
+            for task in sending:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
             await runner.cleanup()
     finally:
         for process in procs.values():
