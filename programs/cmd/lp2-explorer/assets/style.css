@@ -469,12 +469,16 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
   .activity-result img { max-height: clamp(105px, 18vh, 144px); }
 }
 @media (max-width: 63.999rem) {
-  body:has(.nav a[href="/activity"]) .nav { flex-direction: row; padding-bottom: 10px; overflow-x: auto; }
+  body:has(.nav a[href="/activity"]) .nav { flex-flow: row wrap; padding-bottom: 10px; }
   body:has(.nav a[href="/activity"]) .nav a { white-space: nowrap; }
   body:has(.nav a[href="/activity"]) .sidebar :is(.spacer, .foot) { display: none; }
   body:has(.nav a[href="/activity"]) .sidebar { padding-bottom: 0; }
   body:has(.nav a[href="/activity"]) .page { padding: 20px 16px 40px; }
   body:has(.nav a[href="/activity"]) .topbar { padding-inline: 16px; min-height: 44px; }
+}
+@media (max-width: 25rem) {
+  body:has(.nav a[href="/activity"]) .nav { justify-content: space-between; gap: 0; }
+  body:has(.nav a[href="/activity"]) .nav a { font-size: 13px; padding-inline: 3px; }
 }
 
 /* A query keeps the view through a refresh. With a fragment a browser may
@@ -580,12 +584,13 @@ table.dense th, table.dense td { padding: 10px 11px; }
 .paidlater .cell .ch, .paidlater .cell .cs { text-align: center; }
 .paidlater .cell .cs { white-space: nowrap; }
 @media (max-width: 88rem) {
+  .paidlater td.cell { padding-inline: 4px; }
   .appsgrid .mono.dim, .dense .mono.dim { display: block; font-size: 12px; }
   .card table.dense :is(th, td), .round-history :is(th, td) { padding-inline: 9px; font-size: 12px; }
   .card table.dense th, .round-history td:nth-child(4) { white-space: normal; }
 }
 @media (max-width: 74rem) {
-  .appsgrid :is(th, td), .payers :is(th, td) { padding-inline: 8px; }
+  .appsgrid :is(th, td), .payers :is(th, td), .card:has(> .pager) :is(th, td) { padding-inline: 8px; }
   .card table.dense :is(th, td), .round-history :is(th, td) { padding-inline: 5px; white-space: normal; }
 }
 .paidlater td.cell, .appsgrid td.pair { line-height: 15px; }
