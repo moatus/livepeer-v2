@@ -348,7 +348,7 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
 .activity h2 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 .activity h3 { font-size: 14px; font-weight: 600; }
 .activity-tabs {
-  display: flex; padding: 3px; gap: 2px; border-radius: 7px; background: var(--active);
+  display: flex; flex-wrap: wrap; padding: 3px; gap: 2px; border-radius: 7px; background: var(--active);
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .activity-tabs a { padding: 4px 10px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; border-radius: 5px; }
@@ -438,7 +438,8 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
 }
 @container (max-width: 340px) {
   .activity-summary > span { white-space: normal; overflow-wrap: anywhere; }
-  .activity-tabs a { padding-inline: 6px; }
+  .activity-tabs { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; text-align: center; }
+  .activity-tabs a { padding: 6px; }
   .activity-symbol, .activity-thumb { width: 36px; height: 28px; }
 }
 @media (min-width: 64rem) and (max-width: 74rem) {
