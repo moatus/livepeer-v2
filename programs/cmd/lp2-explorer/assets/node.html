@@ -1,14 +1,15 @@
-{{define "content"}}{{$n := $.Doc.Node}}<div class="title"><h1>{{if $.Doc.Label}}{{str $.Doc.Label}}{{else}}{{short $n.Address}}{{end}}</h1>
+{{define "content"}}{{$n := $.Doc.Node}}<div class="title node-title"><div><h1>{{if $.Doc.Label}}{{str $.Doc.Label}}{{else}}{{short $n.Address}}{{end}}</h1>
 <p class="sub badges">{{if eq $.Nav "node"}}<span class="badge">Your node</span>{{end}}{{if $n.Registered}}{{if low $n.Registered}}<span class="badge ok">Registered</span>{{else}}<span class="badge">Not registered</span>{{end}}{{end}}{{if $.Doc.Simulated}}<span class="badge sim">simulated</span>{{end}} <span class="mono">{{$n.Address.Hex}}</span></p></div>
+{{if and $.Operator (eq $.Nav "node") $.Activity}}<a class="activity-control activity-send" href="/activity">Jobs &amp; tickets →</a>{{end}}</div>
 <section>
 <div class="kpis">
 <div><span class="k">Stake this round</span><span class="v">{{$.LPT $n.Stake}}</span><span class="s">Cut {{$.Cut $n.Cut}}</span></div>
-<div><span class="k">Score a claim made now reads</span><span class="v">{{$.Score $n.ScoreNow}}</span></div>
+<div><span class="k">{{if or $.Operator (eq ($.Num $.ChainID) "421614")}}Current claim score{{else}}Score a claim made now reads{{end}}</span><span class="v">{{$.Score $n.ScoreNow}}</span></div>
 <div><span class="k">Fees this round</span><span class="v">{{$.USDC $.FeesThisRound}}</span><span class="s">{{$.USDC $.FeesAll}} in all</span></div>
 <div><span class="k">LPT paid by claims</span><span class="v">{{$.LPT $.LPTPaid}}</span><span class="s">{{if $.Read}}Claims: {{$.ClaimCount}}{{end}}</span></div>
 </div>
 </section>
-<section><div class="head"><h2>Its latest claim</h2><p>The node keeps its cut and the remaining reward goes to its holders. The total includes newly minted LPT and any LPT from buybacks.</p></div>
+<section><div class="head"><h2>Latest claim</h2><p>The node keeps its cut and the remaining reward goes to its holders. The total includes newly minted LPT and any LPT from buybacks.</p></div>
 <div class="card">{{with $.Doc.LatestClaim}}{{$w := .Whole}}<div class="pad">{{$.Split .}}</div><dl class="facts">
 <dt>Round claimed</dt><dd><a href="/rounds/{{.Round}}">round {{.Round}}</a>, claimed in round {{.InRound}} at score {{$.Score .Score}}</dd>
 <dt>Paid in all</dt><dd>{{$.LPT $w.Paid}}: the node's cut {{$.LPT $w.Cut}}, the holders' pot {{$.LPT $w.Pot}}</dd>
@@ -25,7 +26,7 @@
 <dt>Payout address</dt><dd>{{with $.Who $n.Payout}}{{template "address" .}}{{else}}{{$.Missing}}{{end}}</dd>
 <dt>Own bond this round</dt><dd>{{$.LPT $n.Bond}}</dd>
 <dt>Test USDC at the payout address</dt><dd>{{$.USDC $n.PayoutUSDC}}</dd>
-<dt>Node key's ETH, for gas</dt><dd>{{$.ETH $n.ETH}}{{if low $n.LowGas}} <span class="warn">low: under {{$.ETH $n.LowGasWei}}</span>{{end}}</dd>
+<dt>Node key's ETH, for gas</dt><dd>{{if eq ($.Num $.ChainID) "421614"}}{{$.GasBalance $n.ETH}}{{if low $n.LowGas}} <span class="warn">below {{$.GasBalance $n.LowGasWei}}</span>{{end}}{{else}}{{$.ETH $n.ETH}}{{if low $n.LowGas}} <span class="warn">low: under {{$.ETH $n.LowGasWei}}</span>{{end}}{{end}}</dd>
 </dl></div></section>
 <section><div class="head"><h2>Holders</h2><p>Other accounts bonded to this node at the start of the round. Former holders stay listed with a zero balance.</p></div>
 <div class="card"><table><tr><th>Holder</th><th class="n">Bond this round</th></tr>

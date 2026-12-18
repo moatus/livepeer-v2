@@ -1,42 +1,59 @@
-{{define "content"}}
+{{define "content"}}{{$sepolia := eq (.Num .ChainID) "421614"}}
 <div class="activity">
   <div class="title activity-title">
     <div class="activity-heading">
-      <h1>Activity</h1>
+      <h1>{{if .Operator}}Jobs &amp; tickets{{else}}Activity{{end}}</h1>
       {{if eq .Doc.Total .Doc.Window}}<p class="sub">Totals cover the latest {{.Doc.Window}} requests{{if .Doc.Kind}} for this workload{{end}}.</p>{{end}}
     </div>
     <div class="activity-actions">
       <a class="activity-control" href="/activity?pause={{if .Doc.Paused}}0{{else}}1{{end}}{{if .Doc.Kind}}&amp;kind={{.Doc.Kind}}{{end}}{{if and .Doc.Pinned .Doc.Selected}}&amp;id={{.Doc.Selected.ID}}{{end}}">
         {{if .Doc.Paused}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>Resume{{else}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10M11 3v10"/></svg>Pause{{end}}<span>updates</span>
       </a>
+      {{if and $sepolia (not .Operator)}}<a class="activity-control activity-send" href="https://v2.dopenodes.com/testnet">Send request ↗</a>{{end}}
       {{with .SenderPort}}<a class="activity-control activity-send" href="http://127.0.0.1:{{.}}/">Send request <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 12.5 9-9m-8 0h8v8"/></svg></a>{{end}}
     </div>
   </div>
   {{with .Doc.Warning}}<p class="card alarm" role="status">{{.}}</p>{{end}}
   <div class="activity-stats kpis">
+    {{if .Operator}}
+    <div><span class="k">Jobs on this node</span><span class="v">{{.Doc.Total}}</span>{{if or .Doc.Failed .Doc.NoTicket}}<span class="s">{{.Doc.Failed}} failed{{if .Doc.NoTicket}} · {{.Doc.NoTicket}} without a ticket{{end}}</span>{{end}}</div>
+    <div><span class="k">Awaiting settlement</span><span class="v">{{if .Doc.Read}}{{.Doc.Pending}}{{else}}—{{end}}</span></div>
+    <div><span class="k">Settled tickets</span><span class="v">{{if .Doc.Read}}{{.Doc.Settled}}{{else}}—{{end}}</span></div>
+    <div><span class="k">Node share of test fees</span><span class="v">{{if .Doc.Read}}{{.USDC .Doc.NodeFees}}{{else}}—{{end}}</span></div>
+    {{else}}
     <div><span class="k">Recent requests</span><span class="v">{{.Doc.Total}}</span></div>
     <div><span class="k">Orchestrators</span><span class="v">{{.Doc.Operators}}</span></div>
     <div><span class="k">Settled tickets</span><span class="v">{{if .Doc.Read}}{{.Doc.Settled}}{{else}}—{{end}}</span></div>
     <div><span class="k">Testnet fees</span><span class="v">{{if .Doc.Read}}{{.USDC .Doc.Fees}}{{else}}—{{end}}</span></div>
+    {{end}}
   </div>
   <div class="activity-columns">
     <section class="activity-stream" aria-labelledby="requests">
       <div class="activity-bar">
-        <h2 id="requests">Request feed</h2>
+        <h2 id="requests">{{if .Operator}}Recent jobs{{else}}Request feed{{end}}</h2>
         <nav class="activity-tabs" aria-label="Filter by workload">
           <a href="/activity{{if .Doc.Paused}}?pause=1{{end}}"{{if not .Doc.Kind}} aria-current="true"{{end}}>All</a>
+          {{if or .Operator $sepolia}}
+          <a href="/activity?kind=relay{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "relay"}} aria-current="true"{{end}}>Relays</a>
+          {{else}}
           <a href="/activity?kind=classification{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "classification"}} aria-current="true"{{end}}>Labels</a>
           <a href="/activity?kind=chat{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "chat"}} aria-current="true"{{end}}>Chat</a>
+          {{end}}
+          {{if .Operator}}
+          <a href="/activity?kind=media{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "media"}} aria-current="true"{{end}}>Video</a>
+          {{else}}
           <a href="/activity?kind=frame{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "frame"}} aria-current="true"{{end}}>Frames</a>
           <a href="/activity?kind=metadata{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "metadata"}} aria-current="true"{{end}}>Metadata</a>
-          <a href="/activity?kind=hello{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "hello"}} aria-current="true"{{end}}>Greetings</a>
+          {{if not $sepolia}}<a href="/activity?kind=hello{{if .Doc.Paused}}&amp;pause=1{{end}}"{{if eq .Doc.Kind "hello"}} aria-current="true"{{end}}>Greetings</a>{{end}}
+          {{end}}
         </nav>
       </div>
       <div class="card activity-list">{{range .Doc.Rows}}
         <a class="activity-item" href="/activity?id={{.ID}}{{if $.Doc.Kind}}&amp;kind={{$.Doc.Kind}}{{end}}{{if $.Doc.Paused}}&amp;pause=1#request{{end}}"{{if and $.Doc.Selected (eq .ID $.Doc.Selected.ID)}} aria-current="true"{{end}}>
           {{if .Image}}<img class="activity-thumb" src="{{.Image}}" width="48" height="32" alt="">{{else}}
           <span class="activity-symbol" aria-hidden="true"><svg viewBox="0 0 24 24">
-            {{if eq .Kind "classification"}}<path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
+            {{if eq .Kind "relay"}}<path d="M3 7h17l-4-4m5 14H4l4 4"/>
+            {{else if eq .Kind "classification"}}<path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
             {{else if eq .Kind "chat"}}<path d="M21 11a9 9 0 0 1-12.8 8.2L3 21l1.8-5.2A9 9 0 1 1 21 11ZM8 11h.1M12 11h.1M16 11h.1"/>
             {{else if eq .Kind "metadata"}}<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/>
             {{else if eq .Kind "hello"}}<path d="M7 18H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7l-5 3zM8 9h8m-8 4h5"/>
@@ -44,7 +61,7 @@
           </svg></span>{{end}}
           <span class="activity-summary">
             <strong>{{if or (lt .Status 200) (ge .Status 300)}}<b>Failed</b> · {{end}}{{template "workload" .Kind}}</strong>
-            <span>{{template "activity-name" .Node}} · {{.LatencyMS}} ms{{if eq .Source "form"}} · Manual{{else if eq .Source "api"}} · API{{end}}</span>
+            <span>{{if $.Operator}}{{template "activity-name" .Payer}}{{else}}{{template "activity-name" .Node}}{{end}} · {{.LatencyMS}} ms{{if eq .Source "form"}} · Manual{{else if eq .Source "script"}} · Script{{else if eq .Source "api"}} · {{if $sepolia}}Gateway{{else}}API{{end}}{{end}}</span>
           </span>
           <span class="activity-right">
             {{template "payment-state" .}}
@@ -65,15 +82,17 @@
       <div class="card activity-receipt">
         <div class="activity-result">
           <div class="activity-pair"><h3>{{template "workload" .Kind}}</h3><span title="{{$.When .At}}">{{.LatencyMS}} ms</span></div>
-          {{if .Image}}<img src="{{.Image}}" alt="{{.Input}}">{{else}}<p>{{.Input}}</p>{{end}}
+          {{if .Image}}<img src="{{.Image}}" alt="{{.Input}}">{{else if and .Input (not $.Operator)}}<p>{{.Input}}</p>{{end}}
           {{if and (ge .Status 200) (lt .Status 300)}}
-          <p class="activity-output">{{if eq .Kind "classification"}}<span>Predicted topic</span>{{else if eq .Kind "hello"}}<span>Runner response</span>{{end}}<strong>{{.Output}}</strong></p>
-          {{else}}<p class="warn">Request failed{{if .Status}} · HTTP {{.Status}}{{end}}</p>{{with .Output}}<p>{{.}}</p>{{end}}{{end}}
+          {{if or $.Operator (not .Output)}}<p class="activity-success">Completed · HTTP {{.Status}}</p>{{else}}
+          <p class="activity-output">{{if eq .Kind "classification"}}<span>Predicted topic</span>{{else if eq .Kind "hello"}}<span>Runner response</span>{{end}}<strong>{{.Output}}</strong></p>{{end}}
+          {{else}}<p class="warn">Request failed{{if .Status}} · HTTP {{.Status}}{{end}}</p>{{if not $.Operator}}{{with .Output}}<p>{{.}}</p>{{end}}{{end}}{{end}}
         </div>
         <dl class="activity-facts">
           <div><dt>App</dt><dd><a href="/apps/{{.Payer.Address.Hex}}">{{template "activity-name" .Payer}}</a></dd></div>
-          {{if .Via}}<div><dt>Via</dt><dd>{{.Via}}{{if .Worker}} · {{if eq .Worker "qwen2.5-0.5b-instruct"}}Qwen2.5 0.5B{{else}}{{.Worker}}{{end}}{{end}}</dd></div>{{end}}
-          <div><dt>Orchestrator</dt><dd><a href="/orchestrators/{{.Node.Address.Hex}}">{{template "activity-name" .Node}}</a></dd></div>
+          {{if eq .Source "script"}}<div><dt>Sent by</dt><dd>Traffic script</dd></div>{{end}}
+          {{if $.Operator}}<div><dt>Worker</dt><dd>{{if .Worker}}{{.Worker}}{{else}}—{{end}}</dd></div>{{else if .Via}}<div><dt>Via</dt><dd>{{.Via}}{{if .Worker}} · {{if eq .Worker "qwen2.5-0.5b-instruct"}}Qwen2.5 0.5B{{else}}{{.Worker}}{{end}}{{end}}</dd></div>{{end}}
+          {{if $.Operator}}<div><dt>Ticket</dt><dd>{{if .Ticket}}<a class="mono" href="/activity?id={{.ID}}&amp;pause=1{{if $.Doc.Kind}}&amp;kind={{$.Doc.Kind}}{{end}}#receipt" title="{{.Ticket}}">{{printf "%.14s" .Ticket}}…</a>{{else}}None{{end}}</dd></div>{{else}}<div><dt>Orchestrator</dt><dd><a href="/orchestrators/{{.Node.Address.Hex}}">{{template "activity-name" .Node}}</a></dd></div>{{end}}
         </dl>
         <div class="activity-settlement">
           <div class="activity-pair"><h3>Payment</h3>{{template "payment-state" .}}</div>
@@ -83,21 +102,22 @@
           <dl class="activity-facts">
             <div><dt>To the orchestrator</dt><dd>{{$.USDC .NodeAmount}}</dd></div>
             <div><dt>To the network</dt><dd>{{$.USDC .NetworkAmount}}</dd></div>
+            {{with $.TxURL .Tx}}<div><dt>Settlement</dt><dd><a target="_blank" rel="noopener noreferrer" href="{{.}}">View on Arbiscan ↗</a></dd></div>{{end}}
           </dl>
           {{else if .Reused}}<p>This ticket already belongs to another request.</p>
           {{else if not .Ticket}}<p>The app recorded no payment ticket.</p>
           {{else if not $.Doc.Read}}<p>Waiting for the first chain read.</p>
           {{else if $.Delayed .At}}<p>Sent {{$.Ago .At}}. No matching settlement.{{if $.Doc.Paused}} Resume updates to check again.{{else}} Check the orchestrator’s redemption log before retrying.{{end}}</p>
-          {{else}}<p>No matching settlement yet.{{if $.Doc.Paused}} Resume updates to check again.{{else if $.SenderPort}} This usually takes about a minute.{{end}}</p>{{end}}
+          {{else}}<p>No matching settlement yet.{{if $.Doc.Paused}} Resume updates to check again.{{else if $sepolia}} Tickets wait for 40 Ethereum blocks before redemption, usually about eight minutes.{{else if $.SenderPort}} This usually takes about a minute.{{end}}</p>{{end}}
         </div>
         <div class="activity-proof" id="receipt">
-          <a class="activity-expand" href="/activity?id={{.ID}}&amp;pause=1{{if $.Doc.Kind}}&amp;kind={{$.Doc.Kind}}{{end}}#receipt">Request{{if .Settled}} and transaction{{end}} details</a>
+          <a class="activity-expand" href="/activity?id={{.ID}}&amp;pause=1{{if $.Doc.Kind}}&amp;kind={{$.Doc.Kind}}{{end}}#receipt">{{if .Ticket}}Ticket{{else}}Request{{end}}{{if .Settled}} and transaction{{end}} details</a>
           <a class="activity-collapse" href="#request">Hide details</a>
           <dl>
             <dt>Request</dt><dd>{{.ID}}</dd>
             {{if .Image}}<dt>Input</dt><dd>{{.Input}}</dd>{{end}}
             <dt>Time</dt><dd>{{$.When .At}}</dd>
-            {{with .Source}}<dt>Sent from</dt><dd>{{if eq . "form"}}Request form{{else if eq . "script"}}Traffic script{{else if eq . "api"}}API{{else}}{{.}}{{end}}</dd>{{end}}
+            {{with .Source}}<dt>Source</dt><dd>{{if eq . "node"}}Local node{{else if eq . "form"}}Request form{{else if eq . "script"}}Traffic script{{else if eq . "api"}}API{{else}}{{.}}{{end}}</dd>{{end}}
             {{with .Worker}}<dt>Worker</dt><dd>{{.}}</dd>{{end}}
             {{if .Status}}<dt>HTTP status</dt><dd>{{.Status}}</dd>{{end}}
             {{with .Ticket}}<dt>Ticket hash</dt><dd>{{.}}</dd>{{end}}
@@ -108,10 +128,22 @@
       {{else}}<p class="card empty">Select a request to see its result and payment.</p>{{end}}
     </section>
   </div>
+  {{with .Doc.Unmatched}}{{if .Count}}
+  <section class="unmatched">
+    <div class="head"><h2>Other settlements · {{.Count}}</h2>
+    <p>The chain shows these payments to your node. They have no matching local job and are excluded from the totals above.{{if gt .Count 12}} Showing the latest 12.{{end}}</p></div>
+    <div class="card"><table><thead><tr><th>Round</th><th>App</th><th>Ticket hash</th><th class="n">Node share</th><th class="n">Settlement</th></tr></thead>
+    <tbody>{{range .Rows}}<tr>
+    <td><a href="/rounds/{{.Round}}">{{.Round}}</a></td><td>{{template "activity-name" .Payer}}</td>
+    <td class="mono" title="{{.Ticket}}">{{printf "%.12s" .Ticket}}…</td><td class="n">{{$.USDC .NodeAmount}}</td>
+    <td class="n">{{if $.TxURL .Tx}}<a href="{{$.TxURL .Tx}}" target="_blank" rel="noopener noreferrer">Block {{.Block}} ↗</a>{{else}}Block {{.Block}}{{end}}</td>
+    </tr>{{end}}</tbody></table></div>
+  </section>
+  {{end}}{{end}}
 </div>
 {{end}}
 
-{{define "workload"}}{{if eq . "classification"}}Transcript classification{{else if eq . "chat"}}Chat response{{else if eq . "frame"}}Frame extraction{{else if eq . "metadata"}}Video metadata{{else if eq . "hello"}}Live Runner greeting{{else if eq . "echo"}}Echo{{else}}{{.}}{{end}}{{end}}
+{{define "workload"}}{{if eq . "relay"}}Relay{{else if eq . "media"}}Video request{{else if eq . "classification"}}Transcript classification{{else if eq . "chat"}}Chat response{{else if eq . "frame"}}Frame extraction{{else if eq . "metadata"}}Video metadata{{else if eq . "hello"}}Live Runner greeting{{else if eq . "echo"}}Echo{{else}}{{.}}{{end}}{{end}}
 {{define "activity-name"}}{{if .Label}}<span title="{{.Address.Hex}}">{{str .Label}}</span>{{else}}<span class="mono" title="{{.Address.Hex}}">{{short .Address}}</span>{{end}}{{if .Simulated}} <span class="badge sim">simulated</span>{{end}}{{end}}
 {{define "payment-state"}}<span class="activity-state{{if .Settled}} paid{{else if .Reused}} reused{{else if .Ticket}} pending{{end}}">
   {{if .Settled}}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="m5 8 2 2 4-4"/></svg>Settled{{else if .Reused}}Duplicate ticket{{else if .Ticket}}Unconfirmed{{else}}No ticket{{end}}

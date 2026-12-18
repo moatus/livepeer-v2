@@ -742,3 +742,50 @@ table.kv.rows td:first-child { white-space: nowrap; }
 .actions .starting p { margin-bottom: 8px; }
 form.stop { display: flex; align-items: center; gap: 12px; margin: 0; }
 .stopped { padding: 8px 24px; border-bottom: 1px solid var(--hairline); background: color-mix(in oklch, var(--foreground) 6%, transparent); }
+
+/* An operator sees on-chain readiness throughout the explorer. The fragment
+   keeps key addresses open even while the server-rendered page refreshes. */
+.chain-name { font-weight: 500; color: var(--foreground); }
+.operator-strip { margin-bottom: 24px; padding: 12px 0 16px; border-bottom: 1px solid var(--hairline); font-size: 12px; color: var(--muted-foreground); }
+.operator-line, .operator-state, .operator-gas { display: flex; align-items: center; gap: 8px 20px; flex-wrap: wrap; }
+.operator-line { row-gap: 12px; }
+.operator-state { gap: 8px; font-size: 13px; color: var(--foreground); font-weight: 550; }
+.operator-state i { width: 7px; height: 7px; background: var(--warm); border-radius: 50%; box-shadow: 0 0 0 4px var(--warm-subtle); margin-left: 4px; }
+.operator-state.ready i { background: var(--green-fill); box-shadow: 0 0 0 4px var(--green-subtle); }
+.operator-gas { margin-left: auto; font-variant-numeric: tabular-nums; }
+.operator-gas b { font-weight: 500; color: var(--foreground); margin-left: 3px; white-space: nowrap; }
+.operator-gas .warn b { color: var(--warm); }
+.operator-next { margin: 12px 0 0; overflow-wrap: anywhere; color: var(--foreground); }
+.operator-strip a { color: var(--foreground); font-weight: 500; }
+.operator-strip a:hover, .activity-success { color: var(--green-bright); }
+.operator-strip a span { margin-left: 4px; color: var(--muted-foreground); }
+.operator-details { display: grid; grid-template-columns: minmax(180px,1fr) minmax(0,2fr); margin-top: 18px; padding: 18px 20px; gap: 24px; border-radius: var(--radius); background: var(--surface); }
+.operator-details h2 { font-size: 13px; font-weight: 550; color: var(--foreground); }
+.operator-details ol { display: grid; gap: 5px; margin: 10px 0 0; padding: 0; list-style: none; }
+.operator-details li span { display: inline-block; width: 20px; }
+.operator-details .done { color: var(--green-bright); }
+.operator-details p { margin: 12px 0 3px; }
+.operator-details .mono { overflow-wrap: anywhere; user-select: all; }
+.operator-strip:not(:target) :is(.operator-details,.keys-close), .operator-strip:target .keys-open { display: none; }
+.unmatched { margin-top: 28px; }
+@container (max-width: 820px) {
+  .operator-gas { order: 3; width: 100%; margin-left: 0; }
+  .keys-open, .keys-close { margin-left: auto; }
+}
+@container (max-width: 550px) {
+  .operator-round { display: none; }
+  .operator-gas { justify-content: space-between; gap: 6px; }
+  .operator-details { grid-template-columns: minmax(0,1fr); }
+}
+.network-title, .node-title { flex-flow: row wrap; align-items: center; justify-content: space-between; gap: 14px; }
+.node-title > div { min-width: 0; }
+.node-title .mono { overflow-wrap: anywhere; }
+.node-title .sub, .network-title .sub { margin-top: 6px; }
+.operator-page { container-type: inline-size; }
+@media (max-width: 36rem) {
+  body:has(.operator-strip) .nav { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+  body:has(.operator-strip) .nav a { justify-content: center; padding-inline: 0; }
+  body:has(.operator-strip) .topbar { flex-wrap: wrap; gap: 0; padding-block: 7px; }
+  body:has(.operator-strip) .topbar .crumbs { display: none; }
+  body:has(.operator-strip) .topbar .read { width: 100%; justify-content: space-between; gap: 4px; }
+}
