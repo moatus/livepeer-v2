@@ -109,3 +109,10 @@ published.
 `SHA256SUMS` lists every file of the kit; `sha256sum -c SHA256SUMS` checks
 them. `kit.json` names the version, the image digest and the deployment
 the kit is for.
+
+## Licenses
+
+The image runs the Livepeer 2.0 testnet programs and the unmodified
+upstream node, both under the MIT License. `NOTICE` names the source of
+each and the node's commit; `LICENSE` and `LICENSE.livepeer-node` are
+their license texts.

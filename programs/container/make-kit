@@ -11,7 +11,8 @@
                  [--chain-id 421614] [--allow-partial] [--out DIR]
         Writes DIR/lp2-node-kit-VERSION/ (kit/ beside this file with the
         image, the deployment file and its SHA-256 filled in, the media
-        gate's compose.media.yml, kit.json and SHA256SUMS), the same folder as a reproducible
+        gate's compose.media.yml, NOTICE, the two license texts, kit.json
+        and SHA256SUMS), the same folder as a reproducible
         DIR/lp2-node-kit-VERSION.tar.gz and its .sha256. It checks first
         that the image runs and holds every program the entrypoint uses,
         lp2-activate and lp2-observe included unless --allow-partial.
@@ -31,7 +32,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
-FILES = ["compose.yml", "Caddyfile", "env.example", "README.md"]
+FILES = ["compose.yml", "Caddyfile", "env.example", "README.md", "NOTICE"]
+# The license texts ship as they are: this repository's and the upstream node's.
+LICENSES = {"LICENSE": HERE.parent.parent / "LICENSE", "LICENSE.livepeer-node": KIT / "LICENSE.livepeer-node"}
 # The media gate's overlay ships beside them as it is (programs/media-gate).
 MEDIA_OVERLAY = HERE.parent / "media-gate" / "compose.media.yml"
 CADDY_IMAGE = "caddy:2.11@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
@@ -107,11 +110,13 @@ def kit(a: argparse.Namespace) -> None:
             fail(f"the deployment file has no contracts.{k} address")
     if int(d["chain_id"]) != a.chain_id:
         fail(f"the deployment is on chain {d['chain_id']}, not {a.chain_id}")
+    if not node_commit():
+        fail("the Dockerfile names no NODE_COMMIT")
     missing = check_image(a.image, a.allow_partial)
 
     fill = {"@VERSION@": a.version, "@IMAGE@": a.image, "@DEPLOYMENT_SHA256@": sha256(raw),
             "@RPC_URL@": a.rpc_url, "@LABELS_URL@": a.labels_url, "@ACTIVATE_URL@": a.activate_url,
-            "@CADDY_IMAGE@": CADDY_IMAGE}
+            "@CADDY_IMAGE@": CADDY_IMAGE, "@NODE_COMMIT@": node_commit()}
     files: dict[str, bytes] = {}
     for f in FILES:
         text = (KIT / f).read_text()
@@ -124,6 +129,8 @@ def kit(a: argparse.Namespace) -> None:
     if not MEDIA_OVERLAY.is_file():
         fail(f"{MEDIA_OVERLAY} is missing")
     files["compose.media.yml"] = MEDIA_OVERLAY.read_bytes()
+    for f, src in LICENSES.items():
+        files[f] = src.read_bytes()
     files["deployment.json"] = raw
     files["kit.json"] = (json.dumps({
         "version": a.version, "image": a.image, "caddy_image": CADDY_IMAGE, "node_commit": node_commit(),
