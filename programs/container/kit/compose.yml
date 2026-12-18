@@ -1,0 +1,67 @@
+# The Livepeer 2.0 testnet node kit, @VERSION@ (README.md beside this file).
+# Settings go in .env, copied from env.example; this file needs no edits.
+name: lp2-node
+
+services:
+  node:
+    image: ${LP2_IMAGE:-@IMAGE@}
+    restart: unless-stopped
+    environment:
+      LP2_DEPLOYMENT: /kit/deployment.json
+      LP2_DEPLOYMENT_SHA256: "@DEPLOYMENT_SHA256@"
+      LP2_PUBLIC_URL: https://${LP2_HOSTNAME:?set LP2_HOSTNAME in .env (copy env.example to .env)}
+      LP2_LISTEN_PORT: "8935"
+      LP2_RPC_URL: ${LP2_RPC_URL:-@RPC_URL@}
+      LP2_LABELS: ${LP2_LABELS:-@LABELS_URL@}
+      LP2_PUBLISH_SERVICE_URI: ${LP2_PUBLISH_SERVICE_URI:-0}
+      LP2_ACTIVATE_URL: ${LP2_ACTIVATE_URL:-}
+      LP2_FEE_SHARE: ${LP2_FEE_SHARE:-}
+      LP2_OBSERVE: ${LP2_OBSERVE:-1}
+      LP2_MEDIA: ${LP2_MEDIA:-0}
+      LP2_EXPLORER_LISTEN: 0.0.0.0:8080
+    volumes:
+      - lp2-data:/data
+      - ./deployment.json:/kit/deployment.json:ro
+    # Both on the host's loopback only: the node for Caddy below or your own
+    # reverse proxy, the explorer for you. The node's metrics and runners
+    # listen inside the container and are never published.
+    ports:
+      - 127.0.0.1:${LP2_NODE_PORT:-8935}:8935
+      - 127.0.0.1:${LP2_EXPLORER_PORT:-8080}:8080
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "5"}
+
+  # Automatic HTTPS for LP2_HOSTNAME, on the host's ports 80 and 443. Started
+  # only with COMPOSE_PROFILES=https in .env.
+  caddy:
+    image: @CADDY_IMAGE@
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: [node]
+    environment:
+      LP2_HOSTNAME: ${LP2_HOSTNAME:?set LP2_HOSTNAME in .env (copy env.example to .env)}
+    ports:
+      - ${LP2_HTTP_PORT:-80}:80
+      - ${LP2_HTTPS_PORT:-443}:443
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "5"}
+
+volumes:
+  lp2-data:
+  caddy-data:
+  caddy-config:

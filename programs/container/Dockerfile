@@ -36,8 +36,13 @@ RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/g
     go build -o /out/livepeer-orchestrator ./cmd/livepeer-orchestrator
 COPY . /programs
 WORKDIR /programs
+# lp2-activate (sponsored test gas) and lp2-observe (the job log in front
+# of the node) are built when their source is in the tree; the entrypoint
+# runs without them, and make-kit refuses an image that lacks either.
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod \
-    go build -o /out/ ./cmd/lp2-stake ./cmd/lp2-responder ./cmd/lp2-explorer
+    set -- ./cmd/lp2-stake ./cmd/lp2-responder ./cmd/lp2-explorer; \
+    for c in lp2-activate lp2-observe; do ! ls "cmd/$c"/*.go >/dev/null 2>&1 || set -- "$@" "./cmd/$c"; done; \
+    go build -o /out/ "$@"
 
 FROM ${RUN_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq \

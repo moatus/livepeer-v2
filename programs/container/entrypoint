@@ -24,8 +24,20 @@
 # the node has joined, replace also over another address; 0 unless set),
 # and LP2_FEE_SHARE (what N keeps of its USDC half, in millionths, 0 to
 # 1000000: set once, from the round after it is sent).
+# Optional too: LP2_LISTEN_PORT (the port the node listens on inside the
+# container, when it is not the one LP2_PUBLIC_URL names, as behind a
+# reverse proxy), LP2_DEPLOYMENT_SHA256 (the deployment file's SHA-256: any
+# other file stops the container), LP2_ACTIVATE_URL (where to ask for
+# sponsored test ETH for both keys, tried while they are unfunded, never
+# again once granted, and never needed: funding the keys yourself always
+# works), LP2_OBSERVE (1 puts lp2-observe in front of the node, which keeps
+# a log of the jobs it serves, without their content, for the explorer) and
+# LP2_MEDIA (1 lists a media runner at 127.0.0.1:19090, which a sidecar
+# sharing the container's network serves).
 # LP2_TEST_HOLD=approved, started or
-# claimed stops the run after that step, for a test to kill it there.
+# claimed stops the run after that step, for a test to kill it there, and
+# LP2_TEST_ACTIVATE_WAIT (seconds) shortens the first wait to ask for
+# sponsored test ETH again.
 set -eu
 
 DATA=${LP2_DATA:-/data}
@@ -80,6 +92,29 @@ case $LP2_PUBLIC_URL in
 http://* | https://*) ;;
 *) die "LP2_PUBLIC_URL $LP2_PUBLIC_URL is not an http or https URL" ;;
 esac
+# switch sets SWITCH to 1 or nothing for the 0-or-1 setting $1 names.
+switch() {
+    eval "SWITCH=\${$1:-0}"
+    case $SWITCH in
+    0) SWITCH= ;;
+    1) ;;
+    *) die "$1 is not 1 or 0" ;;
+    esac
+}
+switch LP2_OBSERVE
+OBSERVE=$SWITCH
+switch LP2_MEDIA
+MEDIA=$SWITCH
+ACTIVATE_URL=${LP2_ACTIVATE_URL:-}
+case $ACTIVATE_URL in
+'' | http://* | https://*) ;;
+*) die "LP2_ACTIVATE_URL is not an http or https URL" ;;
+esac
+DEPLOYMENT_SHA256=${LP2_DEPLOYMENT_SHA256:-}
+case $DEPLOYMENT_SHA256 in
+*[!0-9a-f]*) die "LP2_DEPLOYMENT_SHA256 is not 64 lowercase hex digits" ;;
+esac
+[ -z "$DEPLOYMENT_SHA256" ] || [ ${#DEPLOYMENT_SHA256} -eq 64 ] || die "LP2_DEPLOYMENT_SHA256 is not 64 lowercase hex digits"
 FEE_SHARE=${LP2_FEE_SHARE:-}
 if [ -n "$FEE_SHARE" ]; then
     case $FEE_SHARE in
@@ -114,6 +149,11 @@ if [ -z "$PORT" ]; then
 fi
 number LP2_PUBLIC_URL "$PORT"
 PORT=$NUMBER
+# Behind a reverse proxy the node listens on a port of its own.
+if [ -n "${LP2_LISTEN_PORT:-}" ]; then
+    number LP2_LISTEN_PORT "$LP2_LISTEN_PORT"
+    PORT=$NUMBER
+fi
 
 case $EXPLORER_LISTEN in
 *:*) ;;
@@ -123,16 +163,39 @@ number LP2_EXPLORER_LISTEN "${EXPLORER_LISTEN##*:}"
 EXPLORER_PORT=$NUMBER
 EXPLORER_LISTEN=${EXPLORER_LISTEN%:*}:$EXPLORER_PORT
 [ "$EXPLORER_PORT" -ne "$PORT" ] || die "LP2_PUBLIC_URL and LP2_EXPLORER_LISTEN both name port $PORT: give the explorer another"
-# The responder and the node's metrics listen on loopback, at a port the
-# public one and the explorer's are not.
+# The media sidecar listens at a port fixed for it.
+MEDIA_RUNNER=127.0.0.1:19090
+if [ -n "$MEDIA" ]; then
+    [ "$PORT" -ne 19090 ] && [ "$EXPLORER_PORT" -ne 19090 ] || die "port 19090 is the media runner's (LP2_MEDIA): give the node and the explorer others"
+fi
+# The responder, the node's metrics and, with lp2-observe in front, the
+# node itself listen on loopback, at a port no other one is.
+TAKEN="$PORT $EXPLORER_PORT ${MEDIA:+19090}"
 loopback() {
     p=$1
-    while [ "$p" -eq "$PORT" ] || [ "$p" -eq "$EXPLORER_PORT" ]; do p=$((p + 1)); done
-    echo "127.0.0.1:$p"
+    while case " $TAKEN " in *" $p "*) true ;; *) false ;; esac; do p=$((p + 1)); done
+    TAKEN="$TAKEN $p"
+    LOOPBACK=127.0.0.1:$p
 }
-RESPONDER=$(loopback 9000)
-METRICS=$(loopback 8936)
-log "ports: the node on 0.0.0.0:$PORT, the explorer on $EXPLORER_LISTEN, the responder on $RESPONDER, the node's metrics on $METRICS"
+loopback 9000
+RESPONDER=$LOOPBACK
+loopback 8936
+METRICS=$LOOPBACK
+if [ -n "$OBSERVE" ] && ! command -v lp2-observe >/dev/null; then
+    log "LP2_OBSERVE is 1, but this image has no lp2-observe: the node serves without a job log"
+    OBSERVE=
+fi
+if [ -n "$OBSERVE" ]; then
+    loopback 18935
+    NODE_LISTEN=$LOOPBACK
+    log "ports: lp2-observe on 0.0.0.0:$PORT in front of the node on $NODE_LISTEN, the explorer on $EXPLORER_LISTEN, the responder on $RESPONDER, the node's metrics on $METRICS"
+else
+    # The node binds an address other than loopback only when the address
+    # says so with unsafe@; the container's port is published this way.
+    NODE_LISTEN=unsafe@0.0.0.0:$PORT
+    log "ports: the node on 0.0.0.0:$PORT, the explorer on $EXPLORER_LISTEN, the responder on $RESPONDER, the node's metrics on $METRICS"
+fi
+[ -z "$MEDIA" ] || log "media: the node lists the media runner at $MEDIA_RUNNER"
 
 # The data directory: one container at a time. The lock is held as long as
 # this script or anything it started runs.
@@ -157,6 +220,10 @@ field() {
 TESTNET=$(field .testnet)
 CHAIN_ID=$(field .chain_id)
 FIRST_BLOCK=$(field .first_block)
+if [ -n "$DEPLOYMENT_SHA256" ]; then
+    got=$(sha256sum "$DATA/deployment.new" | cut -d' ' -f1)
+    [ "$got" = "$DEPLOYMENT_SHA256" ] || die "the deployment file's SHA-256 is $got, not LP2_DEPLOYMENT_SHA256 $DEPLOYMENT_SHA256"
+fi
 CONTROLLER=$(field .contracts.Controller)
 PARAMETERS=$(field .contracts.Parameters)
 LEDGER=$(field .contracts.StakeLedger)
@@ -259,6 +326,17 @@ log "node key N $N; operator key H $H"
 try read_state
 [ "$chain_id" = "$CHAIN_ID" ] || die "LP2_RPC_URL is chain $chain_id, but the deployment is on chain $CHAIN_ID"
 
+# With lp2-observe, the explorer reads the job log it keeps, and opens as
+# the operator's page where the explorer can.
+if [ -n "$OBSERVE" ]; then
+    touch "$DATA/activity.jsonl"
+    set -- "$@" --activity "$DATA/activity.jsonl"
+    if lp2-explorer -h 2>&1 | grep -q -- '^ *-operator'; then
+        set -- "$@" --operator "$H"
+    else
+        log "this explorer has no operator view: it shows node $N"
+    fi
+fi
 EXPLORER_LOG=$(cat "$DATA/logs/explorer.log" 2>/dev/null | wc -l)
 started lp2-explorer --rpc-url "$LP2_RPC_URL" --controller-address "$CONTROLLER" --parameters-address "$PARAMETERS" \
     --stake-ledger-address "$LEDGER" --claims-address "$CLAIMS" --usdc-address "$USDC" --first-block "$FIRST_BLOCK" \
@@ -274,9 +352,54 @@ if [ -n "$LABELS_UNREAD" ] && [ -f "$DATA/labels.json" ]; then
     rm -f "$DATA/labels.json"
 fi
 
+# activate asks LP2_ACTIVATE_URL, with lp2-activate, for sponsored test ETH
+# for both keys, until it is granted once: the grant is kept in
+# $DATA/activation, so a restart never asks again. An outage, a spent
+# budget or a grant still being sent (lp2-activate's exit 2) is asked
+# again after 1 minute, doubling to 30; a refusal (exit 1, such as a key
+# granted before) is not asked again until a restart. The keys can be
+# funded from anywhere meanwhile.
+ACTIVATE_NEXT=0
+ACTIVATE_WAIT=${LP2_TEST_ACTIVATE_WAIT:-60}
+said_activate=
+activate() {
+    [ -n "$ACTIVATE_URL" ] && [ ! -s "$DATA/activation" ] || return 0
+    [ "$(date +%s)" -ge "$ACTIVATE_NEXT" ] || return 0
+    if ! command -v lp2-activate >/dev/null; then
+        log "this image has no lp2-activate, so sponsored test ETH cannot be asked for: fund both keys yourself"
+        ACTIVATE_URL=
+        return 0
+    fi
+    code=0
+    out=$(timeout 300 lp2-activate --url "$ACTIVATE_URL" --chain-id "$CHAIN_ID" --controller-address "$CONTROLLER" \
+        --node-key "$KEYS/node.json" --operator-key "$KEYS/operator.json" --password-file "$KEYS/password" 2>&1) || code=$?
+    out=$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-400)
+    if [ "$code" = 0 ]; then
+        printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$out" >"$DATA/activation.new"
+        mv "$DATA/activation.new" "$DATA/activation"
+        log "sponsored test ETH: $out"
+        return 0
+    fi
+    if [ "$code" = 1 ] || [ "$code" = 64 ]; then
+        log "sponsored test ETH refused (exit $code), not asked again until a restart; fund both keys yourself: $out"
+        ACTIVATE_URL=
+        return 0
+    fi
+    ACTIVATE_NEXT=$(($(date +%s) + ACTIVATE_WAIT))
+    [ "$out" = "$said_activate" ] || log "sponsored test ETH not granted (exit $code), asking again in $ACTIVATE_WAIT s or more; funding the keys yourself works meanwhile: $out"
+    said_activate=$out
+    ACTIVATE_WAIT=$((ACTIVATE_WAIT * 2))
+    [ "$ACTIVATE_WAIT" -le 1800 ] || ACTIVATE_WAIT=1800
+}
+
 # 1. Test ETH for both keys.
 while [ "$node_eth" = 0 ] || [ "$holder_eth" = 0 ]; do
-    note "fund both keys with test ETH on chain $CHAIN_ID: N $N holds $node_eth wei, H $H holds $holder_eth wei"
+    activate
+    if [ -s "$DATA/activation" ]; then
+        note "waiting for test ETH on chain $CHAIN_ID, sponsored or your own: N $N holds $node_eth wei, H $H holds $holder_eth wei"
+    else
+        note "fund both keys with test ETH on chain $CHAIN_ID: N $N holds $node_eth wei, H $H holds $holder_eth wei"
+    fi
     pause
     try read_state
 done
@@ -332,21 +455,43 @@ Price = $PRICE
 Currency = "USD"
 Unit = "$UNIT"
 EOF
+HEALTH_GRANTS=$RESPONDER
+if [ -n "$MEDIA" ]; then
+    cat >>"$DATA/node/runners.toml" <<EOF
+[[Runners]]
+ID = "media"
+RunnerURL = "http://$MEDIA_RUNNER"
+App = "media"
+Mode = "single-shot"
+Status = "ready"
+Capacity = 1
+HealthURL = "http://$MEDIA_RUNNER/health"
+HealthCode = 200
+[Runners.PriceInfo]
+Price = $PRICE
+Currency = "USD"
+Unit = "$UNIT"
+EOF
+    HEALTH_GRANTS=$HEALTH_GRANTS,$MEDIA_RUNNER
+fi
 started lp2-responder --listen "$RESPONDER" >>"$DATA/logs/responder.log" 2>&1
-log "starting the node: orchestrator on 0.0.0.0:$PORT for $LP2_PUBLIC_URL"
-# The node binds an address other than loopback only when the address says
-# so with unsafe@; the container's port is published to the host this way.
+log "starting the node: orchestrator on ${NODE_LISTEN#unsafe@} for $LP2_PUBLIC_URL"
 started livepeer-orchestrator --config= --network lp2-testnet --data-dir "$DATA/node" \
-    --listen "unsafe@0.0.0.0:$PORT" --service-url "$LP2_PUBLIC_URL" --metrics-listen "$METRICS" \
-    --runner-config "$DATA/node/runners.toml" --runner-grants 127.0.0.1 --health-grants "$RESPONDER" \
+    --listen "$NODE_LISTEN" --service-url "$LP2_PUBLIC_URL" --metrics-listen "$METRICS" \
+    --runner-config "$DATA/node/runners.toml" --runner-grants 127.0.0.1 --health-grants "$HEALTH_GRANTS" \
     --keystore-file "$KEYS/node.json" --keystore-password-file "$KEYS/password" \
     --rpc-url-file "$DATA/node/rpc-url" --chain-id "$CHAIN_ID" --controller-address "$CONTROLLER" \
     --redeemer-db "$DATA/node/payments.sqlite" --wei-per-usd "$WEI_PER_USD" --ticket-face-value "$FACE" \
     --ticket-win-prob "$WIN_PROB" >>"$DATA/logs/orchestrator.log" 2>&1
+if [ -n "$OBSERVE" ]; then
+    started lp2-observe --listen "0.0.0.0:$PORT" --upstream "http://$NODE_LISTEN" --node "$N" \
+        --activity "$DATA/activity.jsonl" >>"$DATA/logs/observe.log" 2>&1
+    log "lp2-observe on 0.0.0.0:$PORT keeps the job log in $DATA/activity.jsonl"
+fi
 n=0
 until curl -fsS --max-time 5 "http://127.0.0.1:$PORT/discovery" 2>/dev/null | jq -e 'any(.[]; any(.runners[]?; .app == "light"))' >/dev/null; do
     n=$((n + 1))
-    [ "$n" -lt 60 ] || die "the node did not list its runner within 120 s; see $DATA/logs/orchestrator.log"
+    [ "$n" -lt 60 ] || die "the node did not list its runner on port $PORT within 120 s; see $DATA/logs"
     pause 2
 done
 log "the node is up: its discovery lists lp2-responder"
@@ -392,6 +537,18 @@ publish() {
     said_publish=$out
 }
 
+# trim keeps each log in $DATA/logs under 64 MiB: a longer one keeps its
+# last 8 MiB in NAME.1 and starts again empty. The programs append, so they
+# write on at the new end.
+trim() {
+    for f in "$DATA"/logs/*.log; do
+        [ -f "$f" ] && [ "$(stat -c %s "$f")" -gt 67108864 ] || continue
+        tail -c 8388608 "$f" >"$f.1"
+        : >"$f"
+        log "trimmed $f; its last 8 MiB are in $f.1"
+    done
+}
+
 # 8. Join, then claim and withdraw what is due, every LP2_POLL seconds.
 joined=
 said_claims=
@@ -423,5 +580,6 @@ while :; do
     else
         log "withdrawal failed, trying again in $POLL s: $out"
     fi
+    trim
     pause
 done

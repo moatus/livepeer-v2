@@ -323,7 +323,33 @@ operator.
 | `LP2_LABELS` | Optional: names for accounts, which the explorer shows, as a URL or a path. Read at each start and kept in `/data/labels.kept.json`; if it cannot be read, or is not a labels file, the kept copy stays, the explorer shows the labels it had, and its pages say the labels file could not be read. The log names only a URL's scheme and host. It holds `{"scenario": "…" or null, "accounts": {"0x…": {"name": "…", "simulated": true or false}}}`; a scenario shows on every page, and `simulated` marks an account that stands in for real use |
 | `LP2_FEE_SHARE` | Optional: what the node keeps of its USDC half, in millionths, from 0 to 1000000; its holders get the rest, in proportion to their bonds (R-24). Set once, by the operator key, and it counts from the round after; kept in `/data/fee-share`, so a restart never sends it again. Without it the container never sets a share, and the node keeps its whole half |
 | `LP2_PUBLISH_SERVICE_URI` | Optional: `1` publishes `LP2_PUBLIC_URL` on the chain once the node has joined, so that apps can find it; `replace` does so even over a different address already published; `0`, the same as unset, publishes nothing. See "Let apps find your node" |
+| `LP2_LISTEN_PORT` | Optional: the port the node listens on inside the container, when it is not the one `LP2_PUBLIC_URL` names, as behind a reverse proxy that ends HTTPS |
+| `LP2_DEPLOYMENT_SHA256` | Optional: the deployment file's SHA-256, 64 lowercase hex digits. Any other file stops the container before it makes a key |
+| `LP2_ACTIVATE_URL` | Optional: where to ask for sponsored test ETH for both keys (`lp2-activate`). Asked only while a key holds no ETH and no grant is recorded in `/data/activation`; an outage, a spent budget or a grant still being sent is asked again after 1 minute, doubling to 30; a refusal, such as a key granted before, is not asked again until a restart. Funding the keys yourself works at any time. Unset, nothing is asked |
+| `LP2_OBSERVE` | Optional: `1` puts `lp2-observe` in front of the node on the public port, with the node on loopback port 18935. It keeps a log of the jobs served, with no request or response content, in `/data/activity.jsonl`, which the explorer shows, with the operator's view where the explorer has one. Without `lp2-observe` in the image the node serves as with `0` and the log says so |
+| `LP2_MEDIA` | Optional: `1` lists a second runner, app `media`, at `127.0.0.1:19090`, capacity 1, at the same price as the light one. The media gate, sharing the container's network, serves it (`programs/media-gate/compose.media.yml`) |
 | `LP2_TEST_HOLD` | For tests only: `approved`, `started` or `claimed` stops the run after that step, so a test can kill it there |
+| `LP2_TEST_ACTIVATE_WAIT` | For tests only: seconds before sponsored test ETH is asked for again the first time, 60 unless set |
+
+## The Compose kit
+
+`kit/` holds the Compose kit an operator downloads: `compose.yml` runs this
+image from a named volume, with the deployment file inside the kit and its
+SHA-256 pinned, the node and the explorer on the host's loopback only, and
+optional automatic HTTPS from Caddy in front of the node. Its `README.md`
+is the operator's guide. `make-kit` releases both:
+
+```sh
+programs/container/make-kit image --repo <registry>/lp2-node --tag <version> --push
+programs/container/make-kit kit --version <version> --image <registry>/lp2-node@sha256:<digest> \
+  --deployment <deployment file> --activate-url https://<join host>/activate \
+  --labels-url https://<join host>/labels.json --out <folder>
+```
+
+The second command checks that the image runs and holds every program the
+entrypoint uses, and writes the kit folder, a reproducible
+`lp2-node-kit-<version>.tar.gz` and its `.sha256`. Each kit is made once
+per version.
 
 ## Try it on a local chain
 

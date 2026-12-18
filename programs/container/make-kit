@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""make-kit: release the operator image and the Compose kit that runs it.
+
+    make-kit image --repo REGISTRY/lp2-node --tag VERSION [--push]
+        Builds the image from this checkout (Dockerfile beside this file),
+        tags it REPO:TAG, and with --push pushes it and prints the
+        digest-pinned reference REPO@sha256:... that `kit` takes.
+
+    make-kit kit --version VERSION --image REPO@sha256:... --deployment FILE
+                 [--activate-url URL] [--labels-url URL] [--rpc-url URL]
+                 [--chain-id 421614] [--allow-partial] [--out DIR]
+        Writes DIR/lp2-node-kit-VERSION/ (kit/ beside this file with the
+        image, the deployment file and its SHA-256 filled in, the media
+        gate's compose.media.yml, kit.json and SHA256SUMS), the same folder as a reproducible
+        DIR/lp2-node-kit-VERSION.tar.gz and its .sha256. It checks first
+        that the image runs and holds every program the entrypoint uses,
+        lp2-activate and lp2-observe included unless --allow-partial.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+KIT = HERE / "kit"
+FILES = ["compose.yml", "Caddyfile", "env.example", "README.md"]
+# The media gate's overlay ships beside them as it is (programs/media-gate).
+MEDIA_OVERLAY = HERE.parent / "media-gate" / "compose.media.yml"
+CADDY_IMAGE = "caddy:2.11@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+PUBLIC_RPC = "https://sepolia-rollup.arbitrum.io/rpc"
+PROGRAMS = ["lp2-node", "livepeer-orchestrator", "lp2-stake", "lp2-responder", "lp2-explorer"]
+HELPERS = ["lp2-activate", "lp2-observe"]
+
+
+def fail(msg: str) -> None:
+    sys.exit(f"make-kit: {msg}")
+
+
+def sha256(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def run(argv: list[str], **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, check=False, text=True, **kw)
+
+
+def node_commit() -> str:
+    m = re.search(r"^ARG NODE_COMMIT=(\w+)$", (HERE / "Dockerfile").read_text(), re.M)
+    return m.group(1) if m else ""
+
+
+def image(a: argparse.Namespace) -> None:
+    ref = f"{a.repo}:{a.tag}"
+    if run(["docker", "build", "-t", ref, "-f", str(HERE / "Dockerfile"), str(HERE.parent)]).returncode:
+        fail("the image did not build")
+    if not a.push:
+        print(f"built {ref}; push it with --push, or `docker push {ref}`")
+        return
+    if run(["docker", "push", ref]).returncode:
+        fail(f"could not push {ref}")
+    out = run(["docker", "image", "inspect", "-f", "{{json .RepoDigests}}", ref], capture_output=True)
+    digests = [d for d in json.loads(out.stdout or "[]") if d.startswith(a.repo + "@")]
+    if not digests:
+        fail(f"no digest for {a.repo} after the push")
+    print(digests[0])
+
+
+def check_image(ref: str, allow_partial: bool) -> list[str]:
+    """The helpers the image lacks; fails when it does not run or lacks more."""
+    script = "for p in " + " ".join(PROGRAMS + HELPERS) + "; do command -v $p >/dev/null || echo $p; done"
+    out = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", ref, "-c", script],
+              capture_output=True)
+    if out.returncode:
+        fail(f"the image {ref} did not run: {out.stderr.strip()[-400:]}")
+    missing = out.stdout.split()
+    if set(missing) - set(HELPERS):
+        fail(f"the image {ref} lacks {', '.join(missing)}")
+    if missing and not allow_partial:
+        fail(f"the image {ref} lacks {', '.join(missing)} (--allow-partial makes a kit without them)")
+    return missing
+
+
+def kit(a: argparse.Namespace) -> None:
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}", a.version):
+        fail("--version takes letters, digits, '.', '_' and '-'")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.:/_-]*@sha256:[0-9a-f]{64}", a.image):
+        fail("--image must be pinned by digest: REPO@sha256:<64 hex>")
+    for name in ("activate_url", "labels_url", "rpc_url"):
+        v = getattr(a, name)
+        if v and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?", v):
+            fail(f"--{name.replace('_', '-')} must be a plain https URL with no credentials or query")
+    raw = Path(a.deployment).read_bytes()
+    d = json.loads(raw)
+    for k in ("testnet", "chain_id", "first_block", "sender_url"):
+        if k not in d:
+            fail(f"the deployment file has no {k}")
+    for k in ("Controller", "Parameters", "StakeLedger", "Claims", "TestLPT", "MockUSDC"):
+        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", str(d.get("contracts", {}).get(k, ""))):
+            fail(f"the deployment file has no contracts.{k} address")
+    if int(d["chain_id"]) != a.chain_id:
+        fail(f"the deployment is on chain {d['chain_id']}, not {a.chain_id}")
+    missing = check_image(a.image, a.allow_partial)
+
+    fill = {"@VERSION@": a.version, "@IMAGE@": a.image, "@DEPLOYMENT_SHA256@": sha256(raw),
+            "@RPC_URL@": a.rpc_url, "@LABELS_URL@": a.labels_url, "@ACTIVATE_URL@": a.activate_url,
+            "@CADDY_IMAGE@": CADDY_IMAGE}
+    files: dict[str, bytes] = {}
+    for f in FILES:
+        text = (KIT / f).read_text()
+        for k, v in fill.items():
+            text = text.replace(k, v)
+        left = re.findall(r"@[A-Z_]+@", text)
+        if left:
+            fail(f"{f} keeps {', '.join(sorted(set(left)))}")
+        files[f] = text.encode()
+    if not MEDIA_OVERLAY.is_file():
+        fail(f"{MEDIA_OVERLAY} is missing")
+    files["compose.media.yml"] = MEDIA_OVERLAY.read_bytes()
+    files["deployment.json"] = raw
+    files["kit.json"] = (json.dumps({
+        "version": a.version, "image": a.image, "caddy_image": CADDY_IMAGE, "node_commit": node_commit(),
+        "testnet": d["testnet"], "chain_id": d["chain_id"], "controller": d["contracts"]["Controller"],
+        "first_block": d["first_block"], "deployment_sha256": sha256(raw), "sender_url": d["sender_url"],
+        "activate_url": a.activate_url, "labels_url": a.labels_url, "rpc_url": a.rpc_url,
+        "missing_helpers": missing}, indent=1) + "\n").encode()
+    files["SHA256SUMS"] = "".join(f"{sha256(files[f])}  {f}\n" for f in sorted(files)).encode()
+
+    name = f"lp2-node-kit-{a.version}"
+    out = Path(a.out)
+    folder = out / name
+    if folder.exists():
+        fail(f"{folder} exists: a version is made once")
+    folder.mkdir(parents=True)
+    for f, b in files.items():
+        (folder / f).write_bytes(b)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as t:
+        top = tarfile.TarInfo(name)
+        top.type, top.mode, top.mtime = tarfile.DIRTYPE, 0o755, 0
+        t.addfile(top)
+        for f in sorted(files):
+            info = tarfile.TarInfo(f"{name}/{f}")
+            info.size, info.mode, info.mtime = len(files[f]), 0o644, 0
+            t.addfile(info, io.BytesIO(files[f]))
+    tgz = out / f"{name}.tar.gz"
+    with open(tgz, "wb") as fh, gzip.GzipFile(filename="", mode="wb", fileobj=fh, mtime=0) as z:
+        z.write(buf.getvalue())
+    digest = sha256(tgz.read_bytes())
+    (out / f"{name}.tar.gz.sha256").write_text(f"{digest}  {name}.tar.gz\n")
+    print(f"{tgz}\nsha256 {digest}\nimage {a.image}\ndeployment sha256 {sha256(raw)}")
+    if missing:
+        print(f"warning: the image lacks {', '.join(missing)}; this kit is for testing only", file=sys.stderr)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="make-kit", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    i = sub.add_parser("image", help="build (and push) the operator image")
+    i.add_argument("--repo", required=True)
+    i.add_argument("--tag", required=True)
+    i.add_argument("--push", action="store_true")
+    i.set_defaults(fn=image)
+    k = sub.add_parser("kit", help="make the versioned, checksummed kit")
+    k.add_argument("--version", required=True)
+    k.add_argument("--image", required=True)
+    k.add_argument("--deployment", required=True)
+    k.add_argument("--activate-url", default="")
+    k.add_argument("--labels-url", default="")
+    k.add_argument("--rpc-url", default=PUBLIC_RPC)
+    k.add_argument("--chain-id", type=int, default=421614)
+    k.add_argument("--allow-partial", action="store_true")
+    k.add_argument("--out", default="kit-release")
+    k.set_defaults(fn=kit)
+    a = p.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

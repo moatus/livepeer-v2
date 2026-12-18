@@ -1,0 +1,6 @@
+# HTTPS for the node at LP2_HOSTNAME, with a certificate Caddy obtains and
+# renews by itself. Only the node's port is proxied: the explorer, the
+# node's metrics and its runners are not reachable through it.
+{$LP2_HOSTNAME} {
+	reverse_proxy node:8935
+}
