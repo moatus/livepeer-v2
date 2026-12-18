@@ -163,7 +163,7 @@
   },
   "faucet": {
     "lpt_wei": "1000000000000000000000000",
-    "note": "1,000,000 test LPT of the genesis supply, granted at deployment to the faucet account the run makes, so that test LPT is handed out without the deployer's key: under demo/public-run serve, lp2-faucet grants each registered node 1,000 test LPT once, up to 100 nodes"
+    "note": "1,000,000 test LPT of the genesis supply, granted at deployment to the faucet account the run makes, so that test LPT is handed out without the deployer's key: under demo/public-run serve, lp2-faucet grants each registered node 1,000 test LPT once, up to 100 nodes, or with LP2_STANDING=1 every registered node, at most a set number in any hour"
   },
   "parameter_change": {
     "group": 7,

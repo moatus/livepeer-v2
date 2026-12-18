@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/livepeer/node/destination"
+	"github.com/livepeer/node/pm/wire"
 )
 
 // The node's packages the sender uses, its destination policy and its
@@ -210,7 +211,7 @@ var (
 )
 
 func TestListParsesWhatItWrites(t *testing.T) {
-	in := []entry{{nodeA, "http://a.example:8935", 100, 0}, {nodeB, "https://b.example/base", 200, 7}}
+	in := []entry{{nodeA, "http://a.example:8935", 100, 0, 0}, {nodeB, "https://b.example/base", 200, 7, 7}}
 	out, err := parseList(formatList(in))
 	if err != nil {
 		t.Fatal(err)
@@ -252,7 +253,7 @@ func TestEveryAcceptedURLSurvivesTheListFile(t *testing.T) {
 			continue
 		}
 		accepted++
-		got, err := parseList(formatList([]entry{{nodeA, u, 1, 0}}))
+		got, err := parseList(formatList([]entry{{nodeA, u, 1, 0, 0}}))
 		if err != nil || len(got) != 1 || got[0].URL != u {
 			t.Fatalf("U+%04X: accepted, and read back from the list as %v, %v", r, got, err)
 		}
@@ -268,7 +269,7 @@ func TestListIsWrittenAtomically(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nodes.txt")
 	for v := uint64(0); v < 2; v++ {
-		if err := writeList(path, []entry{{nodeA, "http://n.example", 1, v}}); err != nil {
+		if err := writeList(path, []entry{{nodeA, "http://n.example", 1, v, v}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -318,7 +319,7 @@ func (f *fake) sign(context.Context, *challenge) (string, string, error) {
 	f.signed++
 	return "p", "s", nil
 }
-func (f *fake) relay(ctx context.Context, _ *challenge, _, _ string) (string, error) {
+func (f *fake) relay(ctx context.Context, _ *challenge, _, _ string) (int, string, error) {
 	f.relayed++
 	f.relayStarted.Add(1)
 	if l, err := readList(f.path); err == nil && len(l) > 0 {
@@ -326,9 +327,12 @@ func (f *fake) relay(ctx context.Context, _ *challenge, _, _ string) (string, er
 	}
 	if f.blockRelay {
 		<-ctx.Done()
-		return "", ctx.Err()
+		return 0, "", ctx.Err()
 	}
-	return "ok", f.relayErr
+	if f.relayErr != nil {
+		return 500, "", f.relayErr
+	}
+	return 200, "ok", nil
 }
 
 func newBook(t *testing.T, entries ...entry) *book {
@@ -347,7 +351,7 @@ func newBook(t *testing.T, entries ...entry) *book {
 // The round is on file before the paid request is sent, so a sender
 // restarted after it does not send another in that round.
 func TestARoundIsWrittenBeforeThePaidRequestAndSurvivesARestart(t *testing.T) {
-	b := newBook(t, entry{nodeA, "http://a.example", 1, 4})
+	b := newBook(t, entry{nodeA, "http://a.example", 1, 4, 4})
 	f := &fake{path: b.path, recipient: nodeA, round: 5}
 	due := b.take(5, time.Now())
 	if len(due) != 1 {
@@ -356,7 +360,7 @@ func TestARoundIsWrittenBeforeThePaidRequestAndSurvivesARestart(t *testing.T) {
 	if again := b.take(5, time.Now()); len(again) != 0 {
 		t.Fatal("a node being paid was handed out again")
 	}
-	attempt(context.Background(), f, b, due[0], 5, time.Now(), 0)
+	attempt(context.Background(), f, b, due[0], 5, time.Now(), 0, nil)
 	if f.relayed != 1 || f.paidRoundOnFileAtRelay != 5 {
 		t.Fatalf("relayed %d times with paidRound %d on file at the time, want once with 5", f.relayed, f.paidRoundOnFileAtRelay)
 	}
@@ -378,10 +382,10 @@ func TestARoundIsWrittenBeforeThePaidRequestAndSurvivesARestart(t *testing.T) {
 // A paid request that fails, or never answers, is not sent again in the round.
 func TestAFailedPaidRequestIsNotRepeatedInTheRound(t *testing.T) {
 	for _, f := range []*fake{{relayErr: errors.New("HTTP 500")}, {blockRelay: true}} {
-		b := newBook(t, entry{nodeA, "http://a.example", 1, 0})
+		b := newBook(t, entry{nodeA, "http://a.example", 1, 0, 0})
 		f.path, f.recipient, f.round = b.path, nodeA, 3
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		attempt(ctx, f, b, b.take(3, time.Now())[0], 3, time.Now(), 0)
+		attempt(ctx, f, b, b.take(3, time.Now())[0], 3, time.Now(), 0, nil)
 		cancel()
 		if len(b.take(3, time.Now().Add(time.Hour))) != 0 {
 			t.Fatal("the node was due again in the round its paid request failed in")
@@ -394,9 +398,9 @@ func TestAFailedPaidRequestIsNotRepeatedInTheRound(t *testing.T) {
 
 // A failure before the round is written leaves the node due, after the wait.
 func TestAFailureBeforeThePaidRequestIsTriedAgain(t *testing.T) {
-	b := newBook(t, entry{nodeA, "http://a.example", 1, 0})
+	b := newBook(t, entry{nodeA, "http://a.example", 1, 0, 0})
 	f := &fake{path: b.path, challengeErr: errors.New("discovery: connection refused")}
-	attempt(context.Background(), f, b, b.take(2, time.Now())[0], 2, time.Now(), time.Minute)
+	attempt(context.Background(), f, b, b.take(2, time.Now())[0], 2, time.Now(), time.Minute, nil)
 	if len(b.take(2, time.Now())) != 0 {
 		t.Fatal("tried again before the retry wait")
 	}
@@ -410,9 +414,9 @@ func TestAFailureBeforeThePaidRequestIsTriedAgain(t *testing.T) {
 
 // The challenge's recipient is checked before anything is funded or signed.
 func TestARecipientMismatchIsNeitherFundedNorPaid(t *testing.T) {
-	b := newBook(t, entry{nodeA, "http://a.example", 1, 0})
+	b := newBook(t, entry{nodeA, "http://a.example", 1, 0, 0})
 	f := &fake{path: b.path, recipient: nodeB, round: 2}
-	attempt(context.Background(), f, b, b.take(2, time.Now())[0], 2, time.Now(), 0)
+	attempt(context.Background(), f, b, b.take(2, time.Now())[0], 2, time.Now(), 0, nil)
 	if f.funded+f.signed+f.relayed != 0 {
 		t.Fatalf("funded %d, signed %d, relayed %d for a challenge paying another node", f.funded, f.signed, f.relayed)
 	}
@@ -424,9 +428,9 @@ func TestARecipientMismatchIsNeitherFundedNorPaid(t *testing.T) {
 // A challenge of another round than the sender's is not paid; the node
 // stays due.
 func TestAChallengeOfAnotherRoundIsNotPaid(t *testing.T) {
-	b := newBook(t, entry{nodeA, "http://a.example", 1, 0})
+	b := newBook(t, entry{nodeA, "http://a.example", 1, 0, 0})
 	f := &fake{path: b.path, recipient: nodeA, round: 1}
-	attempt(context.Background(), f, b, b.take(2, time.Now())[0], 2, time.Now(), 0)
+	attempt(context.Background(), f, b, b.take(2, time.Now())[0], 2, time.Now(), 0, nil)
 	if f.funded+f.relayed != 0 || len(b.take(2, time.Now())) != 1 {
 		t.Fatal("a challenge of round 1 was paid in round 2, or the node is no longer due")
 	}
@@ -437,7 +441,7 @@ func TestAChallengeOfAnotherRoundIsNotPaid(t *testing.T) {
 // it both as values. The attempt is queued, the round moves from 5 to 6,
 // and then the attempt runs; the node's challenge is still of round 5.
 func TestAnAttemptStartedAfterTheRoundMovesKeepsItsRound(t *testing.T) {
-	b := newBook(t, entry{nodeA, "http://a.example", 1, 4})
+	b := newBook(t, entry{nodeA, "http://a.example", 1, 4, 4})
 	f := &fake{path: b.path, recipient: nodeA, round: 5}
 	var round atomic.Uint64
 	round.Store(5)
@@ -649,5 +653,230 @@ func TestJoinAnswers(t *testing.T) {
 	}
 	if status, s, _ := fx.post(t, fx.body(t, fx.key, fx.addr, other, now+1)); status != 200 || s != "updated" {
 		t.Fatalf("a listed node's update when full: HTTP %d %s", status, s)
+	}
+}
+
+// --- making room for new nodes ----------------------------------------------------
+
+// A full list makes room for a new node only by removing one that is gone:
+// not seen answering for --evict-after-rounds rounds, and whose attempt in
+// the current round, made by this sender, failed at its challenge. A node
+// that answers, or that has not been tried since the sender started, keeps
+// its place; one removed cannot come back with a join it sent before.
+func TestAFullListMakesRoomOnlyForAGoneNode(t *testing.T) {
+	fx := newJoinFixture(t, 1)
+	b := fx.j.book
+	b.evictAfter = 3
+	k, _ := crypto.GenerateKey()
+	gone := crypto.PubkeyToAddress(k.PublicKey)
+	fx.registered[gone] = true
+	fx.recipient["https://gone.example"] = gone
+	now := fx.now.Unix()
+	oldJoin := fx.body(t, k, gone, "https://gone.example", now-10)
+	b.setRound(1)
+	if status, s, _ := fx.post(t, oldJoin); status != 200 || s != "listed" {
+		t.Fatalf("the first node: HTTP %d %s", status, s)
+	}
+	fx.recipient["https://n.example"] = fx.addr
+	join := func(issued int64) (int, string) {
+		status, code, _ := fx.post(t, fx.body(t, fx.key, fx.addr, "https://n.example", issued))
+		return status, code
+	}
+	// Round 3: seen in round 1, two rounds ago, and failed now: not yet gone.
+	b.setRound(3)
+	b.answered(gone, 3, false)
+	if status, code := join(now); status != 503 || code != codeFull {
+		t.Fatalf("round 3: HTTP %d %s, want 503 %s", status, code, codeFull)
+	}
+	// Round 4: three rounds unseen, but not tried this round (as after a restart).
+	b.setRound(4)
+	if status, code := join(now + 1); status != 503 || code != codeFull {
+		t.Fatalf("round 4, untried: HTTP %d %s, want 503 %s", status, code, codeFull)
+	}
+	// It answers this round: alive, it keeps its place.
+	b.answered(gone, 4, true)
+	if status, code := join(now + 2); status != 503 || code != codeFull {
+		t.Fatalf("round 4, answered: HTTP %d %s, want 503 %s", status, code, codeFull)
+	}
+	if b.list()[0].SeenRound != 4 {
+		t.Fatalf("seenRound %d after it answered in round 4", b.list()[0].SeenRound)
+	}
+	// Round 7: unseen since round 4 and failed now: removed for the new node.
+	b.setRound(7)
+	b.answered(gone, 7, false)
+	if status, s := join(now + 3); status != 200 || s != "listed" {
+		t.Fatalf("round 7: HTTP %d %s, want 200 listed", status, s)
+	}
+	l := b.list()
+	if len(l) != 1 || l[0].Node != fx.addr || l[0].SeenRound != 7 {
+		t.Fatalf("the list %v, want the new node alone, seen in round 7", l)
+	}
+	if onFile, _ := readList(b.path); fmt.Sprint(onFile) != fmt.Sprint(l) {
+		t.Fatalf("the file holds %v, the sender %v", onFile, l)
+	}
+	// Its old join, replayed, is stale; and the list is full of a live node.
+	if status, code, _ := fx.post(t, oldJoin); status != 400 || code != codeStale {
+		t.Fatalf("the removed node's old join: HTTP %d %s, want 400 %s", status, code, codeStale)
+	}
+}
+
+// With --evict-after-rounds 0, the default, a listed node keeps its place
+// however long it is gone.
+func TestByDefaultNoNodeIsRemoved(t *testing.T) {
+	b := newBook(t, entry{nodeA, "http://a.example", 1, 0, 0})
+	b.max = 1
+	b.setRound(1000)
+	b.answered(nodeA, 1000, false)
+	if !b.full(nodeB) {
+		t.Fatal("a gone node made room with --evict-after-rounds 0")
+	}
+}
+
+// A list written before seenRound was kept reads each node as seen in its
+// paidRound, and is written back with it.
+func TestAListOfFourFieldsIsRead(t *testing.T) {
+	got, err := parseList([]byte("0x00000000000000000000000000000000000000aa http://a.example 100 3\n"))
+	if err != nil || len(got) != 1 || got[0].SeenRound != 3 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if !strings.Contains(string(formatList(got)), " 100 3 3\n") {
+		t.Fatalf("written back as %q", formatList(got))
+	}
+}
+
+// An attempt that fails at the challenge records the failure; one that
+// gets a challenge paying the node records it seen, even when it is not
+// paid this time.
+func TestAnAttemptRecordsWhetherTheNodeAnswered(t *testing.T) {
+	b := newBook(t, entry{nodeA, "http://a.example", 1, 0, 0})
+	f := &fake{path: b.path, challengeErr: errors.New("discovery: connection refused")}
+	attempt(context.Background(), f, b, b.take(2, time.Now())[0], 2, time.Now(), 0, nil)
+	if b.failedIn[nodeA] != 2 || b.list()[0].SeenRound != 0 {
+		t.Fatalf("failedIn %d, seenRound %d after a refused challenge", b.failedIn[nodeA], b.list()[0].SeenRound)
+	}
+	f = &fake{path: b.path, recipient: nodeA, round: 1}
+	attempt(context.Background(), f, b, b.take(2, time.Now())[0], 2, time.Now(), 0, nil)
+	if _, failed := b.failedIn[nodeA]; failed || b.list()[0].SeenRound != 2 || b.list()[0].PaidRound != 0 {
+		t.Fatalf("after a challenge of another round: %v, failed %t", b.list()[0], failed)
+	}
+}
+
+// --- the activity file ---------------------------------------------------------------
+
+var payerA = common.HexToAddress("0x00000000000000000000000000000000000000cc")
+
+// payment is a signed payment, base64, from payer to recipient, carrying
+// `tickets` tickets.
+func payment(recipient, payer common.Address, tickets int) string {
+	p := wire.Payment{TicketParams: wire.TicketParams{Recipient: recipient.Bytes(), FaceValue: big.NewInt(1000000).Bytes(),
+		WinProb: new(big.Int).Lsh(big.NewInt(1), 255).Bytes(), RecipientRandHash: bytes.Repeat([]byte{7}, 32)},
+		PayerAddress: payer.Bytes(), Expiration: wire.ExpirationParams{CreationRound: 12, CreationRoundBlockHash: bytes.Repeat([]byte{9}, 32)}}
+	for i := 0; i < tickets; i++ {
+		p.PayerParams = append(p.PayerParams, wire.TicketPayerParams{TicketNonce: uint32(i + 1), Sig: bytes.Repeat([]byte{1}, 65)})
+	}
+	return base64.StdEncoding.EncodeToString(wire.EncodePayment(p))
+}
+
+type signing struct {
+	fake
+	payment string
+}
+
+func (s *signing) sign(context.Context, *challenge) (string, string, error) {
+	s.signed++
+	return s.payment, "s", nil
+}
+
+// With an activity file, each paid request is a line the explorer reads,
+// naming the one ticket of the payer to the node the request carried, and
+// nothing of the request or the answer. A payment that is not one ticket
+// from the payer to the node is not sent.
+func TestTheActivityFileNamesThePaidRequestsTicket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "activity.jsonl")
+	rec, err := openActivity(path, payerA, "light")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.now = func() time.Time { return time.Unix(1795000000, 0) }
+	for _, c := range []struct {
+		name, payment string
+		relayErr      error
+	}{
+		{"answered", payment(nodeA, payerA, 1), nil},
+		{"failed", payment(nodeA, payerA, 1), errors.New("HTTP 500")},
+		{"two tickets", payment(nodeA, payerA, 2), nil},
+		{"another node's", payment(nodeB, payerA, 1), nil},
+		{"another payer's", payment(nodeA, nodeB, 1), nil},
+		{"not a payment", "p", nil},
+	} {
+		b := newBook(t, entry{nodeA, "http://a.example", 1, 0, 0})
+		f := &signing{fake: fake{path: b.path, recipient: nodeA, round: 3, relayErr: c.relayErr}, payment: c.payment}
+		attempt(context.Background(), f, b, b.take(3, time.Now())[0], 3, time.Now(), 0, rec)
+		if sent := c.name == "answered" || c.name == "failed"; (f.relayed == 1) != sent || (b.list()[0].PaidRound == 3) != sent {
+			t.Errorf("%s: relayed %d, paidRound %d", c.name, f.relayed, b.list()[0].PaidRound)
+		}
+	}
+	data, _ := os.ReadFile(path)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("%d lines, want one for each request sent:\n%s", len(lines), data)
+	}
+	want, _ := rec.ticket(payment(nodeA, payerA, 1), nodeA)
+	for i, status := range []int{200, 500} {
+		var got map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &got); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := got["id"].(string)
+		delete(got, "id")
+		if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+			t.Errorf("line %d: id %q is not 32 lowercase hex", i, id)
+		}
+		wantLine := map[string]any{"at": "2026-11-18T11:06:40Z", "kind": "relay", "node": strings.ToLower(nodeA.Hex()),
+			"payer": strings.ToLower(payerA.Hex()), "ticket": want.Hex(), "latency_ms": got["latency_ms"],
+			"status": float64(status), "source": "script"}
+		if status == 200 {
+			wantLine["worker"] = "light"
+		}
+		if fmt.Sprint(got) != fmt.Sprint(wantLine) {
+			t.Errorf("line %d:\n got %v\nwant %v", i, got, wantLine)
+		}
+	}
+	if want == (common.Hash{}) {
+		t.Fatal("the ticket hashed to nothing")
+	}
+}
+
+// The activity file must be a regular file: a link or a folder is refused
+// when the sender starts.
+func TestTheActivityFileIsARegularFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "elsewhere")
+	os.WriteFile(target, nil, 0o644)
+	link := filepath.Join(dir, "activity.jsonl")
+	os.Symlink(target, link)
+	for _, p := range []string{link, dir} {
+		if _, err := openActivity(p, payerA, "light"); err == nil {
+			t.Errorf("%s was taken as the activity file", p)
+		}
+	}
+}
+
+// --- joins at once -----------------------------------------------------------------
+
+// With --join-concurrency, a join beyond the limit is answered 503 with
+// Retry-After and reaches neither the chain nor the node.
+func TestJoinsBeyondTheLimitAreTurnedAway(t *testing.T) {
+	fx := newJoinFixture(t, 2)
+	fx.j.slots = make(chan struct{}, 1)
+	fx.j.slots <- struct{}{} // a join being checked
+	status, code, h := fx.post(t, fx.body(t, fx.key, fx.addr, "https://n.example", fx.now.Unix()))
+	if status != 503 || code != codeUnavailable || h.Get("Retry-After") == "" || fx.probed != 0 {
+		t.Fatalf("HTTP %d %s, Retry-After %q, probed %d", status, code, h.Get("Retry-After"), fx.probed)
+	}
+	<-fx.j.slots
+	fx.recipient["https://n.example"] = fx.addr
+	if status, s, _ := fx.post(t, fx.body(t, fx.key, fx.addr, "https://n.example", fx.now.Unix())); status != 200 || s != "listed" {
+		t.Fatalf("with room: HTTP %d %s", status, s)
 	}
 }

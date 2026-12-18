@@ -34,18 +34,28 @@
 // the receipt is read finds the grant mined, or sends the same bytes again.
 // A journal for another chain, token or faucet key is refused at start.
 //
+// # Limits
+//
+// --max-grants is a cap on the nodes granted over the faucet's life
+// (-1: none). --grants-per-window n is a rolling limit instead: at most n
+// grants in any --grant-window (an hour unless set), so that nodes
+// registered in bulk drain the faucet no faster than that. The time of
+// each grant is appended to --state-dir/grants.txt, "<unix seconds>
+// <node>", so a restarted faucet counts the grants it made before.
+//
 // # Waiting
 //
-// Three conditions stop the faucet granting, each with its own log line,
+// Four conditions stop the faucet granting, each with its own log line,
 // written once when the wait begins:
 //
 //	cap reached: <n> nodes granted, the most --max-grants allows; ...
+//	rate limited: <n> grants in the last <window>, the most --grants-per-window allows; ...
 //	out of LPT: the faucet <address> holds <wei> wei of test LPT and a grant is <wei>; ...
 //	out of gas: the faucet <address> holds <wei> wei of ETH and a grant may cost <wei>; ...
 //
 // It then keeps polling, and grants the nodes due, in order, once the
-// condition clears: test LPT or ETH sent to the faucet's address, or a
-// restart with a larger --max-grants. Nothing else waits on the faucet:
+// condition clears: the window moves on, test LPT or ETH is sent to the
+// faucet's address, or it is restarted with a larger --max-grants. Nothing else waits on the faucet:
 // the keeper, the sender and every node run on. A failed read of the
 // chain is logged and tried again at the next poll.
 //
@@ -116,7 +126,9 @@ func main() {
 	fromBlock := flag.Uint64("from-block", 0, "the deployment's first block: no node registered before it")
 	page := flag.Uint64("log-page-blocks", 5000, "the most blocks asked for in one eth_getLogs")
 	grantWei := flag.String("grant-wei", "1000000000000000000000", "each node's grant, in wei of test LPT")
-	maxGrants := flag.Int("max-grants", 100, "the most nodes granted")
+	maxGrants := flag.Int("max-grants", 100, "the most nodes granted (-1: no limit)")
+	perWindow := flag.Int("grants-per-window", 0, "the most grants in any --grant-window, counted across restarts (0: no limit)")
+	window := flag.Duration("grant-window", time.Hour, "the rolling window --grants-per-window counts in")
 	poll := flag.Duration("poll", 5*time.Second, "how often to read new blocks and grant the nodes due")
 	receiptWait := flag.Duration("receipt-timeout", 2*time.Minute, "how long to wait for a grant's receipt before settling it at a later poll")
 	flag.Parse()
@@ -128,8 +140,8 @@ func main() {
 	if !ok || amount.Sign() <= 0 {
 		fail(fmt.Errorf("--grant-wei %q is not a positive whole number of wei", *grantWei))
 	}
-	if *page < 1 || *maxGrants < 0 || *poll <= 0 || *receiptWait <= 0 {
-		fail(errors.New("--log-page-blocks, --poll and --receipt-timeout must be above 0, and --max-grants not below it"))
+	if *page < 1 || *maxGrants < -1 || *perWindow < 0 || *window <= 0 || *poll <= 0 || *receiptWait <= 0 {
+		fail(errors.New("--log-page-blocks, --poll, --receipt-timeout and --grant-window must be above 0, --grants-per-window not below it, and --max-grants -1 or more"))
 	}
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds | log.LUTC)
 
@@ -158,9 +170,13 @@ func main() {
 	l := &live{s: s, key: key, chainID: chainID, token: token}
 	f := &faucet{l: l, chainID: chainID.Uint64(), self: s.From, registry: registry, token: token, amount: amount,
 		maxGrants: *maxGrants, firstBlock: *fromBlock, page: *page, journal: filepath.Join(*stateDir, "journal.json"),
-		receiptWait: *receiptWait, every: time.Second, logf: log.Printf}
+		receiptWait: *receiptWait, every: time.Second, logf: log.Printf,
+		perWindow: *perWindow, window: *window, grantsLog: filepath.Join(*stateDir, "grants.txt")}
 	f.init()
 	if _, err := f.loadJournal(); err != nil {
+		fail(err)
+	}
+	if err := f.loadGrants(); err != nil {
 		fail(err)
 	}
 	held, err := l.LPT(ctx)
@@ -171,9 +187,11 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	log.Printf("faucet %s, chain %s, Registry %s, token %s; grants %s wei to each registered node, at most %d nodes; "+
-		"holds %s wei of test LPT and %s wei of ETH; reads from block %d, %d blocks a page; journal %s",
-		s.From, chainID, registry, token, amount, *maxGrants, held, gas, *fromBlock, *page, f.journal)
+	log.Printf("faucet %s, chain %s, Registry %s, token %s; grants %s wei to each registered node, at most %d nodes (-1: no limit), "+
+		"at most %d in any %s (0: no limit; %d in the last); holds %s wei of test LPT and %s wei of ETH; reads from block %d, "+
+		"%d blocks a page; journal %s",
+		s.From, chainID, registry, token, amount, *maxGrants, *perWindow, *window, len(f.recent), held, gas, *fromBlock,
+		*page, f.journal)
 	t := time.NewTicker(*poll)
 	defer t.Stop()
 	for {

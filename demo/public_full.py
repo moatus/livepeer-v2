@@ -24,8 +24,9 @@ explorer, P marked simulated. A run that fails removes both deployment.json
 and services.json, so serve refuses it.
 
 serve starts the standing services from services.json and the role keys in
-the state directory alone: N's node with the light responder, the keeper, the
-scripted validator V, lp2-sender and lp2-faucet, and beside them lp2-explorer
+the state directory alone (with LP2_STANDING=1, for days, as the public
+testnet's: STANDING_SENDER below): N's node with the light responder, the
+keeper, the scripted validator V, lp2-sender and lp2-faucet, and beside them lp2-explorer
 with no node, its index in index/ in the state directory, naming accounts
 from labels.json. It never reads the deployer's or G's keystore. It runs
 until it is stopped, and exits when one of its programs does, naming it. On
@@ -117,11 +118,12 @@ def deploy() -> None:
         NAMES[C[n].lower()] = n
 
 
-def keeper_gas() -> int:
-    """How many more transactions the keeper can pay for: its balance over
-    200,000 gas, about what a buy uses, at the chain's gas price. It sends
-    two a round, so its gas money runs out unless someone tops it up."""
-    balance, price = common.rpc_batch([("eth_getBalance", [ADDR["Keeper"], "latest"]), ("eth_gasPrice", [])])
+def keeper_gas(who: str = "Keeper") -> int:
+    """How many more transactions the keeper, or another role, can pay
+    for: its balance over 200,000 gas, about what a buy uses, at the
+    chain's gas price. The keeper sends two a round, so its gas money runs
+    out unless someone tops it up."""
+    balance, price = common.rpc_batch([("eth_getBalance", [ADDR[who], "latest"]), ("eth_gasPrice", [])])
     return int(balance["result"], 16) // (KEEPER_TX_GAS * max(1, int(price["result"], 16)))
 
 
@@ -771,7 +773,8 @@ def handover(chain_id: int) -> None:
     done = public.STATE["done"]
     pc = public.TEMPLATE_DOC["parameter_change"]
     more = {"authority": svc["authority"],
-            "faucet": {"account": ADDR["Faucet"], "granted_lpt_wei": public.TEMPLATE_DOC["faucet"]["lpt_wei"]},
+            "faucet": {"account": ADDR["Faucet"], "funded_lpt_wei": public.TEMPLATE_DOC["faucet"]["lpt_wei"],
+                       "grant_per_node_lpt_wei": str(FAUCET_GRANT_WEI)},
             "parameter_change": {"group": pc["group"], "name": pc["name"], "values": pc["values"],
                                  "announced_in_round": done["announce"]["round"],
                                  "counts_from": done["announce"]["counts_from"], "tx": done["announce"]["tx"]},
@@ -795,6 +798,48 @@ def handover(chain_id: int) -> None:
 
 RESPONDER = common.BASE + 20   # N's light responder, under serve
 SENDER = common.BASE + 24      # lp2-sender's joins, by default on loopback
+ACTIVITY = "activity.jsonl"    # the sender's paid requests, for the explorer's Activity page, under LP2_STANDING=1
+
+# LP2_STANDING=1: the services left running for days on the public testnet.
+# There is no lifetime cap and no time to stop: the sender pays each listed
+# node once a round for as long as it runs, keeps a gone node's place only
+# until a new node needs it (LP2_SENDER_EVICT_ROUNDS rounds unseen, 6 by
+# default, about an hour on Arbitrum Sepolia), checks at most four joins at
+# once, records each paid request with its ticket in activity.jsonl, and
+# funds each earmark for ten requests at a time, so its gas pays for a
+# funding about every ten rounds a node rather than every two; the faucet
+# grants every registered node once, at most LP2_FAUCET_GRANTS_PER_HOUR (20
+# by default) in any hour, counted across restarts. Each round serve says
+# which account is running low.
+STANDING_SENDER = ("--retry", "60s", "--node-timeout", "30s", "--join-concurrency", "4",
+                   "--deposit-low", "10000000", "--deposit-add", "50000000", "--earmark-add", "10000000",
+                   "--mint", "1000000000")
+LOW_TXS = 100   # an account that can pay for fewer transactions or grants than this is said to be running low
+FAUCET_GRANT_WEI = 10**21   # lp2-faucet's grant to each node, its --grant-wei by default: 1,000 test LPT
+
+
+def standing() -> bool:
+    return os.environ.get("LP2_STANDING", "") == "1"
+
+
+def whole(var: str, default: int, least: int) -> int:
+    """The whole number the environment's var gives, default when unset."""
+    raw = os.environ.get(var, "")
+    if not raw:
+        return default
+    if not raw.isdigit() or int(raw) < least:
+        raise NotRun(f"{var} {raw!r} is not a whole number of at least {least}")
+    return int(raw)
+
+
+def standing_sender(state_dir: Path) -> list[str]:
+    return [*STANDING_SENDER, "--activity", str(state_dir / ACTIVITY),
+            "--evict-after-rounds", str(whole("LP2_SENDER_EVICT_ROUNDS", 6, 1))]
+
+
+def standing_faucet() -> list[str]:
+    return ["--max-grants", "-1", "--grants-per-window", str(whole("LP2_FAUCET_GRANTS_PER_HOUR", 20, 1)),
+            "--grant-window", "1h"]
 
 
 def start_sender(listen: str, local: bool) -> None:
@@ -807,7 +852,8 @@ def start_sender(listen: str, local: bool) -> None:
                             "--controller-address", C["Controller"], "--usdc-address", C["MockUSDC"],
                             "--signer-url", f"http://127.0.0.1:{PORT['signer_p']}",
                             "--nodes", str(public.STATE_DIR / "sender-nodes.txt"), "--listen", listen,
-                            *(["--allow-private-urls"] if local else [])])
+                            *(["--allow-private-urls"] if local else []),
+                            *(standing_sender(public.STATE_DIR) if standing() else [])])
     public.note_holders()
     at = "http://127.0.0.1:" + listen.rsplit(":", 1)[1]
     end = time.time() + 60
@@ -829,9 +875,11 @@ def start_faucet(state_dir: Path, from_block: int) -> None:
                             "--keystore-file", str(rewards.KEYS["Faucet"]),
                             "--keystore-password-file", str(state_dir / "pw"),
                             "--controller-address", C["Controller"], "--lpt-address", C["TestLPT"],
-                            "--state-dir", str(journal), "--from-block", str(from_block)])
+                            "--state-dir", str(journal), "--from-block", str(from_block),
+                            *(standing_faucet() if standing() else [])])
     public.note_holders()
-    say(f"  lp2-faucet grants each node registered from block {from_block} test LPT once; the faucet "
+    limit = (f", at most {standing_faucet()[3]} an hour and no cap on the nodes" if standing() else ", up to 100 nodes")
+    say(f"  lp2-faucet grants each node registered from block {from_block} test LPT once{limit}; the faucet "
         f"{ADDR['Faucet']} holds {lpt(call(C['TestLPT'], 'balanceOf(address)', ADDR['Faucet']))}")
 
 
@@ -878,7 +926,10 @@ def join_n(listen: str, chain_id: int) -> None:
             break
         time.sleep(2)
     say(f"  N joins the sender at {node_url}: HTTP {status} {text.strip()[:120]}")
-    if status != 200:
+    if status != 200 and standing():
+        # The other services serve the other nodes whatever N's join did.
+        say("  N is not paid by the sender until it joins: check LP2_NODE_URL and logs/sender.log, then restart serve")
+    elif status != 200:
         raise Failed(f"N's join was refused: HTTP {status} {text.strip()[:200]}")
 
 
@@ -889,6 +940,7 @@ def start_explorer(state_dir: Path, from_block: int) -> None:
     labels = state_dir / LABELS
     rewards.start_explorer("explorer", PORT["explorer"], state_dir / "index", common.RPC,
                            *(["--labels", str(labels)] if labels.is_file() else []),
+                           *(["--activity", str(state_dir / ACTIVITY)] if standing() else []),
                            first_block=from_block, binary=state_dir / "bin" / "lp2-explorer")
     public.note_holders()
     say(f"  lp2-explorer on http://127.0.0.1:{PORT['explorer']}/, its index in index/ in the state directory"
@@ -1048,6 +1100,23 @@ def check_explorer(since: int) -> bool:
     return True
 
 
+def running_low() -> list[str]:
+    """What the services' accounts are running low on, each as a line
+    saying whom to send what: P's and the faucet's gas, and the faucet's
+    test LPT (the round's line says the keeper's). Their programs wait and
+    resume once refilled."""
+    out = []
+    for who, does in (("P", "funds no earmark"), ("Faucet", "grants nothing")):
+        left = keeper_gas(who)
+        if left < LOW_TXS:
+            out.append(f"{who} {ADDR[who]} can pay for about {left} more transactions, and then {does}: send it more of "
+                       "the chain's native token")
+    grants = call(C["TestLPT"], "balanceOf(address)", ADDR["Faucet"]) // FAUCET_GRANT_WEI
+    if grants < LOW_TXS:
+        out.append(f"the faucet {ADDR['Faucet']} holds test LPT for {grants} more grants: send it more test LPT")
+    return out
+
+
 def serve() -> int:
     """The standing services, from services.json and the role keys alone."""
     state_dir = public.outside_repo("LP2_STATE_DIR", False)
@@ -1086,7 +1155,8 @@ def serve() -> int:
         if not rewards.KEYS[who].is_file():
             raise NotRun(f"the state directory holds no key file for {who} ({svc['keys'][who]})")
     say("The standing services of the full system deployment: N's node with the light responder, the keeper, the "
-        "scripted validator V, lp2-sender with P's signer, and lp2-faucet")
+        "scripted validator V, lp2-sender with P's signer, and lp2-faucet"
+        + (", standing: no lifetime cap, rolling grant limits, paid requests recorded in activity.jsonl" if standing() else ""))
     publish_sender(state_dir, chain_id)
     say(f"  chain id {chain_id}; Controller {C['Controller']}; executor in force {executor_in_force()}; "
         f"the keeper {ADDR['Keeper']} can pay for about {keeper_gas()} more transactions, two a round")
@@ -1133,6 +1203,12 @@ def serve() -> int:
                        "more of the chain's native token" if left < 100 else "")
                 say(f"  {time.strftime('%H:%M:%S')} round {now} started{low}")
                 last, round_at, said_stall = now, time.time(), False
+                if standing():
+                    try:
+                        for line in running_low():
+                            say(f"  running low: {line}")
+                    except (OSError, ValueError, KeyError, common.urllib.error.URLError) as e:
+                        say(f"  the balances could not be read this round: {e}")
             elif not said_stall and time.time() - round_at > STALL_SECONDS:
                 # A keeper out of gas starts no round, so this is said here.
                 said_stall = True
