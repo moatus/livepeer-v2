@@ -104,6 +104,44 @@ forwards only valid work to your private GPU worker at
 holding the shared secret, readable by uid 10002. Nothing of it is
 published.
 
+## Ticket catch-up
+
+Off unless you set both `LP2_CATCHUP_PAYERS` and `LP2_CATCHUP_BROKER`.
+
+**Why it exists.** The upstream node redeems a payer's winning tickets one
+at a time: it holds a payer's next winning ticket until the previous one,
+already mined, is final. On Arbitrum Sepolia that can take longer than a
+ticket stays valid, so a held ticket can expire unpaid. With catch-up on,
+the operator key H checks, once per check, whether one of those held
+tickets can still be redeemed, and if so redeems it itself.
+
+**How to turn it on.** In `.env`, set `LP2_CATCHUP_PAYERS` to the one or
+two payer addresses whose tickets may be caught up, separated by one comma
+with no spaces, and `LP2_CATCHUP_BROKER` to the Broker's address. Choose
+the payers yourself: they are never taken from labels or any other
+source. Setting only one of the two, or a value that is not an address,
+stops the node at start, before it touches its keys, and says which. It
+runs only on Arbitrum Sepolia (chain 421614) and the image must include
+`lp2-catchup` (this kit's image does).
+
+**Gas.** Each check reads the node's payment database (read-only) and the
+chain, and sends nothing unless a ticket qualifies: a winning ticket of a
+listed payer, held behind a mined one, at least 40 blocks old, with every
+on-chain identity, term and limit matching. Then it sends at most one
+transaction, from H with a capped gas limit, so H's test ETH pays for it.
+A check that takes over 3 minutes is cut off, logged and tried again at
+the next one; claims and withdrawals go on as before.
+
+**Privacy.** The payer addresses stay in your `.env`; the log names only
+how many there are. A redemption is a public transaction from H, like the
+node's own, naming the ticket and its payer. The payment database is only
+read, never changed, and the node itself is not touched.
+
+**A race.** If the node's earlier ticket becomes final at the same moment,
+the node and H can both submit the same ticket. The second transaction
+reverts and its gas is spent. The Broker pays a ticket once, and only to
+the node it was made out to, whoever submits it, so nothing is paid twice.
+
 ## Checking this kit
 
 `SHA256SUMS` lists every file of the kit; `sha256sum -c SHA256SUMS` checks

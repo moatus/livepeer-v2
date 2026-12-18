@@ -18,6 +18,8 @@ services:
       LP2_FEE_SHARE: ${LP2_FEE_SHARE:-}
       LP2_OBSERVE: ${LP2_OBSERVE:-1}
       LP2_MEDIA: ${LP2_MEDIA:-0}
+      LP2_CATCHUP_PAYERS: ${LP2_CATCHUP_PAYERS:-}
+      LP2_CATCHUP_BROKER: ${LP2_CATCHUP_BROKER:-}
       LP2_EXPLORER_LISTEN: 0.0.0.0:8080
     volumes:
       - lp2-data:/data

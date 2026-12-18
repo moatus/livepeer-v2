@@ -15,7 +15,8 @@
         and SHA256SUMS), the same folder as a reproducible
         DIR/lp2-node-kit-VERSION.tar.gz and its .sha256. It checks first
         that the image runs and holds every program the entrypoint uses,
-        lp2-activate and lp2-observe included unless --allow-partial.
+        lp2-activate, lp2-observe, lp2-catchup and sqlite3 included unless
+        --allow-partial.
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ MEDIA_OVERLAY = HERE.parent / "media-gate" / "compose.media.yml"
 CADDY_IMAGE = "caddy:2.11@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
 PUBLIC_RPC = "https://sepolia-rollup.arbitrum.io/rpc"
 PROGRAMS = ["lp2-node", "livepeer-orchestrator", "lp2-stake", "lp2-responder", "lp2-explorer"]
-HELPERS = ["lp2-activate", "lp2-observe"]
+HELPERS = ["lp2-activate", "lp2-observe", "lp2-catchup", "sqlite3"]
 
 
 def fail(msg: str) -> None:

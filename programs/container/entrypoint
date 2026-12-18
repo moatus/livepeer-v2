@@ -34,7 +34,10 @@
 # a log of the jobs it serves, without their content, for the explorer, and
 # stops the container in an image without it) and
 # LP2_MEDIA (1 lists a media runner at 127.0.0.1:19090, which a sidecar
-# sharing the container's network serves).
+# sharing the container's network serves), and together
+# LP2_CATCHUP_PAYERS (1 or 2 payer addresses, comma-separated) and
+# LP2_CATCHUP_BROKER (the Broker's address), which on chain 421614 only run
+# lp2-catchup with H once per check (README.md, "Ticket catch-up").
 # LP2_TEST_HOLD=approved, started or
 # claimed stops the run after that step, for a test to kill it there, and
 # LP2_TEST_ACTIVATE_WAIT (seconds) shortens the first wait to ask for
@@ -125,6 +128,42 @@ if [ -n "$FEE_SHARE" ]; then
     FEE_SHARE=${FEE_SHARE:-0}
     [ ${#FEE_SHARE} -le 7 ] && [ "$FEE_SHARE" -le 1000000 ] 2>/dev/null ||
         die "LP2_FEE_SHARE $LP2_FEE_SHARE is not what the node keeps of its USDC half, in millionths, from 0 to 1000000"
+fi
+# Ticket catch-up, off unless both settings are given: the payers whose
+# blocked winning tickets H may redeem, and the Broker they are paid at.
+# Checked before any key is made; a value that is not an address is never
+# printed, since it may be something pasted by mistake.
+is_address() {
+    case $1 in
+    0x*) set -- "${1#0x}" ;;
+    *) return 1 ;;
+    esac
+    case $1 in *[!0-9a-fA-F]*) return 1 ;; esac
+    [ ${#1} -eq 40 ]
+}
+CATCHUP_PAYERS=${LP2_CATCHUP_PAYERS:-}
+CATCHUP_BROKER=${LP2_CATCHUP_BROKER:-}
+if [ -n "$CATCHUP_PAYERS$CATCHUP_BROKER" ]; then
+    [ -n "$CATCHUP_PAYERS" ] && [ -n "$CATCHUP_BROKER" ] ||
+        die "ticket catch-up needs both LP2_CATCHUP_PAYERS and LP2_CATCHUP_BROKER: set both, or neither"
+    is_address "$CATCHUP_BROKER" || die "LP2_CATCHUP_BROKER is not an address (0x and 40 hex digits)"
+    case $CATCHUP_PAYERS in
+    ,* | *, | *,,* | *[!0-9a-fA-Fx,]*) die "LP2_CATCHUP_PAYERS is not 1 or 2 addresses separated by one comma, with no spaces" ;;
+    esac
+    n=0
+    seen=
+    for p in $(printf '%s' "$CATCHUP_PAYERS" | tr ',' ' '); do
+        n=$((n + 1))
+        is_address "$p" || die "entry $n of LP2_CATCHUP_PAYERS is not an address (0x and 40 hex digits; separate by one comma, no spaces)"
+        p=$(printf '%s' "$p" | tr 'A-F' 'a-f')
+        case " $seen " in *" $p "*) die "LP2_CATCHUP_PAYERS names one address twice" ;; esac
+        seen="$seen $p"
+    done
+    [ "$n" -ge 1 ] && [ "$n" -le 2 ] || die "LP2_CATCHUP_PAYERS names $n addresses: give 1 or 2"
+    for c in lp2-catchup sqlite3; do
+        command -v "$c" >/dev/null || die "ticket catch-up is set, but this image has no $c: use an image that has it, or unset LP2_CATCHUP_PAYERS and LP2_CATCHUP_BROKER"
+    done
+    CATCHUP_COUNT=$n
 fi
 # number sets NUMBER to the port $2 names, in decimal with no leading
 # zero, so that two spellings of one port compare equal, or stops: $1 says
@@ -222,6 +261,8 @@ field() {
 TESTNET=$(field .testnet)
 CHAIN_ID=$(field .chain_id)
 FIRST_BLOCK=$(field .first_block)
+[ -z "$CATCHUP_PAYERS" ] || [ "$CHAIN_ID" = 421614 ] ||
+    die "ticket catch-up runs only on Arbitrum Sepolia, chain 421614; this deployment is on chain $CHAIN_ID: unset LP2_CATCHUP_PAYERS and LP2_CATCHUP_BROKER"
 if [ -n "$DEPLOYMENT_SHA256" ]; then
     got=$(sha256sum "$DATA/deployment.new" | cut -d' ' -f1)
     [ "$got" = "$DEPLOYMENT_SHA256" ] || die "the deployment file's SHA-256 is $got, not LP2_DEPLOYMENT_SHA256 $DEPLOYMENT_SHA256"
@@ -325,6 +366,7 @@ started() {
 
 log "lp2-node for testnet $TESTNET, chain $CHAIN_ID; data in $DATA"
 log "node key N $N; operator key H $H"
+[ -z "$CATCHUP_PAYERS" ] || log "ticket catch-up on: H redeems blocked winning tickets of $CATCHUP_COUNT payer(s) at Broker $CATCHUP_BROKER, at most one transaction per check"
 try read_state
 [ "$chain_id" = "$CHAIN_ID" ] || die "LP2_RPC_URL is chain $chain_id, but the deployment is on chain $CHAIN_ID"
 
@@ -539,6 +581,32 @@ publish() {
     said_publish=$out
 }
 
+# catchup runs lp2-catchup once, with H, when LP2_CATCHUP_PAYERS and
+# LP2_CATCHUP_BROKER are set: it reads the node's payment database and the
+# chain, and redeems at most one winning ticket of those payers that the
+# node holds back behind an earlier one, sending at most one transaction.
+# It is cut off after 180 s; a failure or a cut-off is logged and it runs
+# again at the next check.
+said_catchup=
+catchup() {
+    [ -n "$CATCHUP_PAYERS" ] || return 0
+    code=0
+    out=$(timeout -k 10 180 lp2-catchup --rpc-url "$LP2_RPC_URL" --chain-id 421614 --controller-address "$CONTROLLER" \
+        --broker-address "$CATCHUP_BROKER" --node "$N" --operator "$H" --keystore-file "$KEYS/operator.json" \
+        --keystore-password-file "$KEYS/password" --database "$DATA/node/payments.sqlite" \
+        --payers "$CATCHUP_PAYERS" --send 2>&1 </dev/null) || code=$?
+    out=$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-400)
+    case $code in
+    0) [ "$out" = "$said_catchup" ] || log "ticket catch-up: $out" ;;
+    124 | 137)
+        out="cut off after 180 s"
+        [ "$out" = "$said_catchup" ] || log "ticket catch-up $out, trying again in $POLL s"
+        ;;
+    *) [ "$out" = "$said_catchup" ] || log "ticket catch-up failed (exit $code), trying again in $POLL s: $out" ;;
+    esac
+    said_catchup=$out
+}
+
 # trim keeps each log in $DATA/logs under 64 MiB: a longer one keeps its
 # last 8 MiB in NAME.1 and starts again empty. The programs append, so they
 # write on at the new end.
@@ -582,6 +650,7 @@ while :; do
     else
         log "withdrawal failed, trying again in $POLL s: $out"
     fi
+    catchup
     trim
     pause
 done
