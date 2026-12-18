@@ -1254,12 +1254,15 @@ class PublicFull(unittest.TestCase):
 
     def test_standing_runs_without_a_cap_and_records_paid_requests(self):
         plain = self.started_services(LP2_STANDING="")
-        for flag in ("--activity", "--evict-after-rounds", "--join-concurrency", "--grants-per-window"):
+        for flag in ("--activity", "--evict-after-rounds", "--join-concurrency", "--grants-per-window", "--poll",
+                     "--retry", "--node-timeout", "--attempt-timeout"):
             self.assertNotIn(flag, plain["sender"] + plain["faucet"], "the default serve is as it was")
         got = self.started_services(LP2_STANDING="1", LP2_SENDER_EVICT_ROUNDS="9", LP2_FAUCET_GRANTS_PER_HOUR="5")
         sender, faucet = (dict(zip(got[n][1::2], got[n][2::2])) for n in ("sender", "faucet"))
         self.assertEqual((sender["--activity"], sender["--evict-after-rounds"], sender["--join-concurrency"],
                           sender["--listen"]), (str(self.dir / "activity.jsonl"), "9", "4", "0.0.0.0:18797"))
+        self.assertEqual((sender["--poll"], sender["--retry"], sender["--node-timeout"], sender["--attempt-timeout"]),
+                         ("10s", "60s", "30s", "75s"))
         self.assertNotIn("--allow-private-urls", got["sender"])
         self.assertEqual((faucet["--max-grants"], faucet["--grants-per-window"], faucet["--grant-window"]), ("-1", "5", "1h"))
         for bad in ("0", "x", "-3"):

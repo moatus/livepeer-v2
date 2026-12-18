@@ -304,7 +304,18 @@ type fake struct {
 	funded, signed, relayed      int
 	paidRoundOnFileAtRelay       uint64
 	blockRelay                   bool
+	fundDelay, relayDelay        time.Duration // each waits this long, or until its context ends
+	relayAnswered                int
 	challengeCalls, relayStarted atomic.Int32
+}
+
+func wait(ctx context.Context, d time.Duration) error {
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (f *fake) challenge(context.Context, entry) (*challenge, error) {
@@ -314,7 +325,10 @@ func (f *fake) challenge(context.Context, entry) (*challenge, error) {
 	}
 	return &challenge{recipient: f.recipient, round: f.round}, nil
 }
-func (f *fake) fund(context.Context, common.Address) error { f.funded++; return nil }
+func (f *fake) fund(ctx context.Context, _ common.Address) error {
+	f.funded++
+	return wait(ctx, f.fundDelay)
+}
 func (f *fake) sign(context.Context, *challenge) (string, string, error) {
 	f.signed++
 	return "p", "s", nil
@@ -332,6 +346,10 @@ func (f *fake) relay(ctx context.Context, _ *challenge, _, _ string) (int, strin
 	if f.relayErr != nil {
 		return 500, "", f.relayErr
 	}
+	if err := wait(ctx, f.relayDelay); err != nil {
+		return 0, "", err
+	}
+	f.relayAnswered++
 	return 200, "ok", nil
 }
 
@@ -450,7 +468,7 @@ func TestAnAttemptStartedAfterTheRoundMovesKeepsItsRound(t *testing.T) {
 	spawned, passed := make(chan struct{}, 10), make(chan struct{}, 10)
 	kick := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
-	l := payLoop{b: b, st: f, poll: time.Hour, nodeTimeout: time.Minute, retry: time.Hour,
+	l := payLoop{b: b, st: f, poll: time.Hour, attemptTimeout: time.Minute, retry: time.Hour,
 		readRound: func(context.Context) (uint64, error) { return round.Load(), nil },
 		after:     func(context.Context) { passed <- struct{}{} },
 		spawn: func(job func()) {
@@ -477,6 +495,54 @@ func TestAnAttemptStartedAfterTheRoundMovesKeepsItsRound(t *testing.T) {
 	<-done
 	if f.relayed != 1 || b.list()[0].PaidRound != 5 {
 		t.Fatalf("relayed %d, paidRound %d on file: the attempt taken in round 5 did not pay for round 5", f.relayed, b.list()[0].PaidRound)
+	}
+}
+
+// --attempt-timeout is 0 by default, which keeps --node-timeout as the
+// attempt's bound; a negative one is refused.
+func TestTheAttemptBound(t *testing.T) {
+	for _, c := range []struct{ node, attempt, want time.Duration }{
+		{30 * time.Second, 0, 30 * time.Second}, {30 * time.Second, 75 * time.Second, 75 * time.Second},
+		{30 * time.Second, 5 * time.Second, 5 * time.Second}} {
+		if got, err := attemptBound(c.node, c.attempt); err != nil || got != c.want {
+			t.Errorf("attemptBound(%s, %s) = %s, %v; want %s", c.node, c.attempt, got, err, c.want)
+		}
+	}
+	if _, err := attemptBound(30*time.Second, -time.Second); err == nil {
+		t.Error("a negative --attempt-timeout was accepted")
+	}
+}
+
+// The attempt's bound covers the funding and signing before the paid
+// request. A slow funding under --node-timeout alone leaves the paid
+// request too little time, and it fails once sent; with a longer
+// --attempt-timeout the same attempt is answered. Either way the paid
+// request is sent exactly once in the round.
+func TestALongerAttemptBoundLetsASlowlyPreparedRequestBeAnswered(t *testing.T) {
+	const nodeTimeout = 300 * time.Millisecond
+	for _, c := range []struct {
+		attempt  time.Duration
+		answered int
+	}{{0, 0}, {5 * time.Second, 1}} {
+		bound, err := attemptBound(nodeTimeout, c.attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := newBook(t, entry{nodeA, "http://a.example", 1, 6, 6})
+		f := &fake{path: b.path, recipient: nodeA, round: 7, fundDelay: 200 * time.Millisecond, relayDelay: 400 * time.Millisecond}
+		l := payLoop{b: b, st: f, attemptTimeout: bound, retry: time.Hour}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		l.job(context.Background(), &wg, b.take(7, time.Now())[0], 7, time.Now())()
+		if f.relayed != 1 || f.relayAnswered != c.answered {
+			t.Fatalf("--attempt-timeout %s: relayed %d, answered %d; want sent once, answered %d", c.attempt, f.relayed, f.relayAnswered, c.answered)
+		}
+		if len(b.take(7, time.Now().Add(2*time.Hour))) != 0 || b.list()[0].PaidRound != 7 {
+			t.Fatalf("--attempt-timeout %s: the node was due again in the round its paid request was sent in", c.attempt)
+		}
+		if len(b.take(8, time.Now().Add(2*time.Hour))) != 1 {
+			t.Fatalf("--attempt-timeout %s: the node was not due in the next round", c.attempt)
+		}
 	}
 }
 
