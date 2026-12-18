@@ -1,6 +1,31 @@
 # HTTPS for the node at LP2_HOSTNAME, with a certificate Caddy obtains and
-# renews by itself. Only the node's port is proxied: the explorer, the
-# node's metrics and its runners are not reachable through it.
+# renews by itself. Only the requests a payer and the network send a node
+# are passed on, the same ones lp2-observe passes, so they stay the only
+# ones open even with LP2_OBSERVE=0:
+#
+#	GET or HEAD /discovery
+#	POST /apps/light/app[/<path>]
+#	POST /apps/media/app[/<path>]
+#
+# Anything else is answered 404 here. The explorer, the node's metrics and
+# its runners are never reachable through it. No access log is kept: add
+# no `log` directive, which would record headers.
 {$LP2_HOSTNAME} {
-	reverse_proxy node:8935
+	@discovery {
+		method GET HEAD
+		path_regexp ^/discovery$
+	}
+	@job {
+		method POST
+		path_regexp ^/apps/(light|media)/app(/[A-Za-z0-9._~-]*[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*/?$
+	}
+	handle @discovery {
+		reverse_proxy node:8935
+	}
+	handle @job {
+		reverse_proxy node:8935
+	}
+	handle {
+		respond 404
+	}
 }

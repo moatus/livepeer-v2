@@ -31,7 +31,8 @@
 # sponsored test ETH for both keys, tried while they are unfunded, never
 # again once granted, and never needed: funding the keys yourself always
 # works), LP2_OBSERVE (1 puts lp2-observe in front of the node, which keeps
-# a log of the jobs it serves, without their content, for the explorer) and
+# a log of the jobs it serves, without their content, for the explorer, and
+# stops the container in an image without it) and
 # LP2_MEDIA (1 lists a media runner at 127.0.0.1:19090, which a sidecar
 # sharing the container's network serves).
 # LP2_TEST_HOLD=approved, started or
@@ -181,9 +182,10 @@ loopback 9000
 RESPONDER=$LOOPBACK
 loopback 8936
 METRICS=$LOOPBACK
+# Asked for, the job log is never dropped silently: without lp2-observe
+# the node itself would answer on the public port, every route open.
 if [ -n "$OBSERVE" ] && ! command -v lp2-observe >/dev/null; then
-    log "LP2_OBSERVE is 1, but this image has no lp2-observe: the node serves without a job log"
-    OBSERVE=
+    die "LP2_OBSERVE is 1, but this image has no lp2-observe: use an image that has it, or set LP2_OBSERVE=0"
 fi
 if [ -n "$OBSERVE" ]; then
     loopback 18935

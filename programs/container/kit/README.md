@@ -19,28 +19,50 @@ test LPT with no value. Never send real funds to the addresses it prints.
 
 ```sh
 cp env.example .env
-# edit .env: set LP2_HOSTNAME, and decide LP2_ACTIVATE_URL and
-# LP2_PUBLISH_SERVICE_URI (both are explained there)
+# edit .env: set LP2_HOSTNAME, then make the two choices below
 docker compose up -d
 docker compose logs -f node
 ```
 
-On first start the log prints the node key N and the operator key H.
-With `LP2_ACTIVATE_URL` set, the node asks once for a limited grant of test
-ETH for both; while the service is down or its budget is spent it asks
-again, from every minute up to every 30. A refusal (such as a key granted
-before) is not asked again until the next restart. Funding both addresses yourself from
-any Arbitrum Sepolia faucet always works, with or without the grant.
+Two things are off until you turn them on in `.env`:
 
-The node waits for its bond to count (up to one round, about 10 minutes)
-before it serves. The log says what it is waiting for at each step.
+- **Sponsored test ETH** (`LP2_ACTIVATE_URL`, commented out). Uncommented,
+  the node asks once for a limited grant of test ETH for both its keys;
+  while the service is down or its budget is spent it asks again, from
+  every minute up to every 30, and a refusal (such as a key granted
+  before) is not asked again until the next restart. Left commented out,
+  fund both addresses the log prints yourself from any Arbitrum Sepolia
+  faucet, which also always works with the grant.
+- **Publishing your address** (`LP2_PUBLISH_SERVICE_URI=0`). Until you set
+  it to `1`, no app can find your node, so it serves no paid jobs even
+  once it is up. See "Publishing your address" below.
+
+On first start the log prints the node key N and the operator key H. Once
+both hold test ETH the node registers, receives its test LPT and bonds it,
+then waits for the bond to count, up to one round (about 10 minutes),
+before it serves. The log says what it is waiting for at each step, and
+"the node is up" when it serves.
+
+## Seeing the jobs you serve
+
+With `LP2_PUBLISH_SERVICE_URI=1` and the node up, apps send it paid
+requests, and each job it serves appears in your explorer (below) with the
+ticket that paid it. The job log keeps no request or response content. It
+is on unless you set `LP2_OBSERVE=0`; the image the kit names always holds
+it, and an image without it stops at start rather than serve without it.
 
 ## Your own reverse proxy
 
 Set `COMPOSE_PROFILES=` (empty) in `.env`, and point your proxy for
-`https://<LP2_HOSTNAME>` at `http://127.0.0.1:8935`. Proxy every path and
-leave requests and responses unchanged. The node listens on the host's
-loopback only.
+`https://<LP2_HOSTNAME>` at `http://127.0.0.1:8935`. Route only these, with
+their query strings, and answer anything else with 404:
+
+- `GET` and `HEAD` `/discovery`
+- `POST` `/apps/light/app` and `/apps/media/app`, and any path below them
+
+Leave those requests and responses unchanged, and keep no access log of
+their headers or bodies. The kit's `Caddyfile` is a working example. The
+node listens on the host's loopback only.
 
 ## Your explorer
 
