@@ -1,11 +1,11 @@
 Livepeer 2.0 testnet node kit @VERSION@
 
-The image in this kit holds code from two sources, both under the MIT
-License.
+The two projects below use the MIT License. The kit pins the image
+by its digest in kit.json.
 
-- The Livepeer 2.0 testnet programs. License: LICENSE.
-  Source: https://github.com/moatus/livepeer-v2
+- The Livepeer 2.0 testnet programs by the livepeer-v2 contributors.
+  See LICENSE.
 
 - The node, livepeer/node, unmodified, built from commit
-  @NODE_COMMIT@. License: LICENSE.livepeer-node.
-  Source: https://github.com/livepeer/node/tree/@NODE_COMMIT@
+  @NODE_COMMIT@. See LICENSE.livepeer-node.
+  https://github.com/livepeer/node/tree/@NODE_COMMIT@
