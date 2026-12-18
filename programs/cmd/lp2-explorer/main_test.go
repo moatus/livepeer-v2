@@ -89,6 +89,13 @@ type fakeChain struct {
 	// Blocks from fork on have hashes salted by branch: a new branch is a
 	// reorganisation from fork.
 	fork, branch uint64
+	// operators are operatorOf's answers, the node itself for one not in
+	// it; uris are getServiceURI's, which a node not in it does not answer;
+	// balances are eth_getBalance's, 0.002 ETH for an account not in it.
+	operators map[common.Address]common.Address
+	uris      map[common.Address]string
+	balances  map[common.Address]*big.Int
+	stakeNext map[common.Address]string // a node's stakeAt after the current round, when set
 }
 
 type bondKey struct {
@@ -147,6 +154,9 @@ func (f *fakeChain) answer(method string, args []any) (any, error) {
 	case "eth_chainId":
 		return hexutil.Uint64(f.chainID), nil
 	case "eth_getBalance":
+		if b, ok := f.balances[args[0].(common.Address)]; ok {
+			return hexutil.Big(*b), nil
+		}
 		return hexutil.Big(*big.NewInt(2_000_000_000_000_000)), nil
 	case "eth_getBlockByNumber":
 		if args[0] == "latest" {
@@ -213,6 +223,15 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 		out = []any{n(50)}
 	case to == registryAt && m.Name == "operatorOf":
 		out = []any{args[0]}
+		if o, ok := f.operators[args[0].(common.Address)]; ok {
+			out = []any{o}
+		}
+	case to == registryAt && m.Name == "getServiceURI":
+		uri, ok := f.uris[args[0].(common.Address)]
+		if !ok {
+			return hexutil.Bytes{}, nil
+		}
+		out = []any{uri}
 	case to == registryAt && m.Name == "payoutOf":
 		out = []any{payoutAt}
 	case to == paramsAt && m.Name == "valuesAt":
@@ -243,6 +262,9 @@ func (f *fakeChain) call(to common.Address, data []byte) (any, error) {
 	case to == ledgerAt && m.Name == "stakeAt":
 		out = []any{wei(f.stake)}
 		if st, ok := f.stakes[args[0].(common.Address)]; ok {
+			out = []any{wei(st)}
+		}
+		if st, ok := f.stakeNext[args[0].(common.Address)]; ok && args[1].(*big.Int).Uint64() > f.round {
 			out = []any{wei(st)}
 		}
 	case to == ledgerAt && m.Name == "totalStakeAt":

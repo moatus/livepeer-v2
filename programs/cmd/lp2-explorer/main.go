@@ -6,7 +6,7 @@
 //	lp2-explorer --rpc-url URL --controller-address ADDR \
 //	  --parameters-address ADDR --stake-ledger-address ADDR \
 //	  --claims-address ADDR --usdc-address ADDR --first-block N \
-//	  --index-dir DIR [--node ADDR] [--lpt-address ADDR] [--labels FILE] \
+//	  --index-dir DIR [--node ADDR [--operator ADDR]] [--lpt-address ADDR] [--labels FILE] \
 //	  [--activity FILE] [--sender-port PORT] [--log-page-blocks 5000] [--requests-per-second 5] \
 //	  [--listen 127.0.0.1:8080]
 //	lp2-explorer --simulator DIR [--studies DIR]... [--listen 127.0.0.1:8080]
@@ -71,6 +71,12 @@
 // payment the index holds for its ticket (activity.go). FILE is only read.
 // --sender-port PORT is the loopback port of a page that sends a job, which
 // /activity can link to; the explorer itself never asks it for anything.
+//
+// With --operator ADDR, the node's operator key, the explorer is the
+// operator's (operator.go): every page shows where the node's setup stands
+// and its one next step, both keys' test ETH and the round; /status.json is
+// that status alone; and /activity keeps only the jobs the node itself
+// observed, with the node's settled tickets no job carried listed apart.
 //
 // The figures. Each payer and fee figure is a sum of events or one view at
 // the snapshot's block, as its type in docs.go says; a node's fees in a
@@ -146,6 +152,7 @@ func main() {
 	first := flag.String("first-block", "", "the deployment's first block, where the index starts")
 	indexDir := flag.String("index-dir", "", "the folder the index of events is kept in")
 	node := flag.String("node", "", "the node / opens on (optional: without it, / is the Network page)")
+	operator := flag.String("operator", "", "the node's operator key: every page shows the node's setup, and Activity only its jobs (optional; needs --node)")
 	labelsFile := flag.String("labels", "", "a labels file naming accounts and the scenario (optional)")
 	activity := flag.String("activity", "", "a JSON-lines log of finished jobs, for the Activity page (optional)")
 	sender := flag.String("sender-port", "", "the loopback port of the page that sends a job, for the Activity page to link to (optional)")
@@ -188,6 +195,12 @@ func main() {
 	if *lpt != "" {
 		addresses["--lpt-address"] = *lpt
 	}
+	if *operator != "" {
+		if *node == "" {
+			fail(errors.New("--operator needs --node: it is the operator key of that node"))
+		}
+		addresses["--operator"] = *operator
+	}
 	for name, v := range addresses {
 		if !common.IsHexAddress(v) {
 			fail(fmt.Errorf("%s %q is not an address", name, v))
@@ -217,6 +230,10 @@ func main() {
 	if *node != "" {
 		n := common.HexToAddress(*node)
 		cfg.node = &n
+	}
+	if *operator != "" {
+		h := common.HexToAddress(*operator)
+		cfg.operator = &h
 	}
 	if *lpt != "" {
 		a := common.HexToAddress(*lpt)

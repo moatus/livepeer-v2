@@ -22,6 +22,7 @@ const viewsABI = `[
  {"type":"function","name":"currentRound","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]},
  {"type":"function","name":"roundLength","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]},
  {"type":"function","name":"operatorOf","stateMutability":"view","inputs":[{"name":"node","type":"address"}],"outputs":[{"name":"","type":"address"}]},
+ {"type":"function","name":"getServiceURI","stateMutability":"view","inputs":[{"name":"node","type":"address"}],"outputs":[{"name":"","type":"string"}]},
  {"type":"function","name":"payoutOf","stateMutability":"view","inputs":[{"name":"node","type":"address"}],"outputs":[{"name":"","type":"address"}]},
  {"type":"function","name":"valuesAt","stateMutability":"view","inputs":[{"name":"group","type":"uint256"},{"name":"round","type":"uint256"}],"outputs":[{"name":"","type":"uint256[]"}]},
  {"type":"function","name":"stakeAt","stateMutability":"view","inputs":[{"name":"node","type":"address"},{"name":"round","type":"uint256"}],"outputs":[{"name":"","type":"uint256"}]},

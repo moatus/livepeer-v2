@@ -35,6 +35,7 @@ type config struct {
 	controller, params, ledger, claims, usdc common.Address
 	lpt                                      *common.Address
 	node                                     *common.Address // the container's node, which / opens on
+	operator                                 *common.Address // the node's operator key: operator mode (operator.go)
 	first                                    uint64
 	rpcURL                                   string // only to tell its failure by scheme and host (chain.Describe)
 	labels                                   string
@@ -72,6 +73,7 @@ type explorer struct {
 
 	// The loop's own, untouched by requests.
 	contracts *index.Contracts
+	chainID   *uint64           // read with the contracts
 	kept      map[string][]any  // views whose answer cannot change
 	times     map[uint64]uint64 // block times read
 	labels    labels
@@ -89,6 +91,7 @@ type explorer struct {
 	rpc      RPCState
 	progress Progress
 	failed   map[string]string // each step failing, with its reason
+	chain    *uint64           // the chain's id, once read
 	snap     *snapshot
 }
 
@@ -103,6 +106,9 @@ func newExplorer(cfg config, src *index.Source, ix *index.Index) *explorer {
 	}
 	if cfg.activity != "" {
 		e.activity = &activityLog{path: cfg.activity}
+		if cfg.operator != nil {
+			e.activity.scope = cfg.node
+		}
 	}
 	src.Seen = e.seen
 	e.readLabels()
@@ -278,6 +284,11 @@ func (e *explorer) resolve(ctx context.Context) error {
 	if err := e.ix.Begin(index.Header{ChainID: uint64(chainID), Controller: e.cfg.controller, FirstBlock: e.cfg.first}); err != nil {
 		return err
 	}
+	id := uint64(chainID)
+	e.chainID = &id
+	e.mu.Lock()
+	e.chain = &id
+	e.mu.Unlock()
 	e.contracts = &index.Contracts{Registry: vs[0].out[0].(common.Address), Clock: vs[1].out[0].(common.Address),
 		Broker: vs[2].out[0].(common.Address), Claims: e.cfg.claims, Parameters: e.cfg.params, Ledger: e.cfg.ledger}
 	return nil
@@ -299,7 +310,7 @@ func (e *explorer) served() served {
 	names := e.labels.now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	h := Head{RPC: e.rpc, Index: e.progress, Scenario: names.scenario, Unavailable: []string{}}
+	h := Head{RPC: e.rpc, Index: e.progress, Scenario: names.scenario, Unavailable: []string{}, ChainID: e.chain}
 	for _, s := range steps {
 		if why, ok := e.failed[s]; ok {
 			h.Unavailable = append(h.Unavailable, why)
@@ -694,6 +705,9 @@ func handler(e *explorer) http.Handler {
 	})
 	if e.activity != nil {
 		e.handleActivity(mux, writeJSON)
+	}
+	if e.cfg.operator != nil {
+		e.handleStatus(mux, writeJSON)
 	}
 	mux.HandleFunc("GET /network", func(w http.ResponseWriter, r *http.Request) { e.networkPage(w) })
 	mux.HandleFunc("GET /orchestrators", func(w http.ResponseWriter, r *http.Request) {

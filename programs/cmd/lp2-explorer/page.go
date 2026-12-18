@@ -329,9 +329,13 @@ type frame struct {
 	Net       *NetworkDoc     // the snapshot's, for the round clock; nil before the first
 	Mine      *common.Address // the node / opens on
 	Activity  bool            // the Activity page is served (--activity)
-	Missing   string
-	Now       time.Time
-	names     *labelSet // the labels the page is served with
+	// Operator is the node's setup status on every page in operator mode
+	// (--operator); nil otherwise. Scope is "node" then, and "" otherwise.
+	Operator *OperatorStatus
+	Scope    string
+	Missing  string
+	Now      time.Time
+	names    *labelSet // the labels the page is served with
 
 	// The app's live run (deploy.go): named on every page while it goes,
 	// and, once it has ended, the block its chain was last read at.
@@ -741,6 +745,9 @@ func (e *explorer) frame(v served, title, nav, json string, crumbs ...crumb) fra
 		f.Missing = catchingUp
 	default:
 		f.Missing = notRead
+	}
+	if f.Operator = e.operatorStatus(v); f.Operator != nil {
+		f.Scope = "node"
 	}
 	if e.framed != nil {
 		e.framed(&f)

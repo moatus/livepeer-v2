@@ -6,14 +6,15 @@ import (
 
 // Head is how every JSON document starts: the block every figure on it is
 // read at and that block's time, the RPC provider's state, the index's
-// progress, the scenario the labels file names, and why each figure that
-// is null was not read. A figure not read is null, never 0.
+// progress, the scenario the labels file names, the chain's id once read
+// (null before), and why each figure that is null was not read. A figure not read is null, never 0.
 type Head struct {
 	Block       *uint64  `json:"block"`
 	BlockTime   *uint64  `json:"block_time"`
 	RPC         RPCState `json:"rpc"`
 	Index       Progress `json:"index"`
 	Scenario    *string  `json:"scenario"`
+	ChainID     *uint64  `json:"chain_id"` // the chain's id, once read
 	Unavailable []string `json:"unavailable"`
 }
 

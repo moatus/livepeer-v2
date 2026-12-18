@@ -15,6 +15,13 @@ package main
 // explorer's own index holds the one FeeSettled event of its ticket, its
 // payer and its orchestrator, and the amounts are that event's. A ticket
 // pays the first job in the file that carries it and no later one.
+//
+// In operator mode (--operator, operator.go) the page is the node's own:
+// only a line of its node that the node observed (source "node") is a job,
+// every other line is counted apart and left out, and each FeeSettled to
+// the node whose ticket no job carried is listed apart, never counted as a
+// job. A job's ticket waiting for its FeeSettled is pending; how much it
+// will pay is not in the file, so pending is a count.
 
 import (
 	"bufio"
@@ -94,8 +101,8 @@ type job struct {
 
 var (
 	kindForm   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	sourceForm = regexp.MustCompile(`^(form|script|api)$`)
-	viaForm    = regexp.MustCompile(`^(Inference Gateway|Builder Core)$`)
+	sourceForm = regexp.MustCompile(`^(form|script|api|node)$`)
+	viaForm    = regexp.MustCompile(`^(Inference Gateway|Builder Core|Orchestrator)$`)
 	workerForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) // a name, which no URL is
 )
 
@@ -181,7 +188,8 @@ func readJob(line []byte) (*job, error) {
 // activityLog reads the file as it grows: each request reads what was
 // appended since the last, up to the last whole line.
 type activityLog struct {
-	path string
+	path  string
+	scope *common.Address // operator mode: only this node's own observed jobs
 
 	mu       sync.Mutex
 	info     os.FileInfo
@@ -192,11 +200,18 @@ type activityLog struct {
 	// still holds its payment.
 	paid    map[ticketKey]bool
 	refused int // lines that are no job, or repeat a kept job's id
+	other   int // jobs outside the scope, left out
 }
 
 // read is the jobs kept, oldest first, and what a reader should know of
 // the file, empty when nothing.
 func (a *activityLog) read() (jobs []*job, warning string) {
+	jobs, warning, _ = a.readAll()
+	return jobs, warning
+}
+
+// readAll is read, and the jobs left out by the scope.
+func (a *activityLog) readAll() (jobs []*job, warning string, other int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	behind, err := a.catchUp()
@@ -212,7 +227,22 @@ func (a *activityLog) read() (jobs []*job, warning string) {
 	if a.refused > 0 {
 		why = append(why, fmt.Sprintf("%d unreadable or repeated lines of the activity log are left out.", a.refused))
 	}
-	return append([]*job(nil), a.jobs...), strings.Join(why, " ")
+	return append([]*job(nil), a.jobs...), strings.Join(why, " "), a.other
+}
+
+// unmatched is each of settlements to node whose ticket no job of the
+// file has carried, newest first.
+func (a *activityLog) unmatched(settlements []index.Settlement, node common.Address) []index.Settlement {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []index.Settlement
+	for i := len(settlements) - 1; i >= 0; i-- {
+		s := settlements[i]
+		if s.Node == node && !a.paid[ticketKey{s.Ticket, s.Payer, s.Node}] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (a *activityLog) catchUp() (behind bool, err error) {
@@ -225,7 +255,7 @@ func (a *activityLog) catchUp() (behind bool, err error) {
 		return false, errors.New("not a file")
 	}
 	if a.info == nil || !os.SameFile(a.info, info) || info.Size() < a.offset {
-		a.offset, a.skipping, a.jobs, a.paid, a.refused = 0, false, nil, map[ticketKey]bool{}, 0
+		a.offset, a.skipping, a.jobs, a.paid, a.refused, a.other = 0, false, nil, map[ticketKey]bool{}, 0, 0
 	}
 	a.info = info
 	if info.Size() == a.offset {
@@ -269,6 +299,10 @@ func (a *activityLog) add(line []byte) {
 		a.refused++
 		return
 	}
+	if a.scope != nil && (j.key.node != *a.scope || j.source != "node") {
+		a.other++
+		return
+	}
 	if j.key.ticket != (common.Hash{}) {
 		j.reused = a.paid[j.key]
 		a.paid[j.key] = true
@@ -306,6 +340,42 @@ type ActivityDoc struct {
 	Fees      *Int          `json:"fees_usdc_micro"`
 	Rows      []ActivityRow `json:"rows"`
 	Selected  *ActivityRow  `json:"selected"`
+
+	// Scope is "node" in operator mode, its jobs Node's own, and "all"
+	// otherwise. OtherJobs are the lines the scope left out. Over the
+	// window: Pending jobs carry a ticket first and have no FeeSettled yet,
+	// NoTicket jobs carry none, Failed jobs answered other than 2xx (which
+	// may still be settled), and NodeFees is the node amount of the
+	// settled ones. Unmatched is operator mode's, once the chain is read.
+	Scope     string          `json:"scope"`
+	Node      *common.Address `json:"node"`
+	OtherJobs int             `json:"other_jobs"`
+	Pending   int             `json:"pending"`
+	NoTicket  int             `json:"no_ticket"`
+	Failed    int             `json:"failed"`
+	NodeFees  *Int            `json:"node_usdc_micro"`
+	Unmatched *Unmatched      `json:"unmatched"`
+}
+
+// Unmatched is every FeeSettled to the node whose ticket no job of the
+// file carried: its count and sums, and the newest activityRows of them.
+type Unmatched struct {
+	Count      int         `json:"count"`
+	Gross      *Int        `json:"gross_usdc_micro"`
+	NodeAmount *Int        `json:"node_usdc_micro"`
+	Rows       []TicketRow `json:"rows"`
+}
+
+// TicketRow is one FeeSettled event.
+type TicketRow struct {
+	Ticket        string `json:"ticket"`
+	Payer         Named  `json:"payer"`
+	Gross         *Int   `json:"gross_usdc_micro"`
+	NodeAmount    *Int   `json:"node_usdc_micro"`
+	NetworkAmount *Int   `json:"network_usdc_micro"`
+	Round         uint64 `json:"round"`
+	Tx            string `json:"tx"`
+	Block         uint64 `json:"block"`
 }
 
 // ActivityRow is a job: what the app says of it, then, when Settled, its
@@ -376,12 +446,32 @@ func (v served) activityRow(j *job, paid map[*job]index.Settlement) ActivityRow 
 	return r
 }
 
+// unmatched is the Unmatched of settlements, newest first.
+func (v served) unmatched(settlements []index.Settlement) *Unmatched {
+	u := &Unmatched{Count: len(settlements), Rows: []TicketRow{}}
+	gross, node := new(big.Int), new(big.Int)
+	for i, s := range settlements {
+		gross.Add(gross, s.Flow.Gross)
+		node.Add(node, s.Flow.Node)
+		if i < activityRows {
+			u.Rows = append(u.Rows, TicketRow{Ticket: s.Ticket.Hex(), Payer: v.names.named(s.Payer), Gross: newInt(s.Flow.Gross),
+				NodeAmount: newInt(s.Flow.Node), NetworkAmount: newInt(s.Flow.Network), Round: s.Round, Tx: s.Tx.Hex(), Block: s.Block})
+		}
+	}
+	u.Gross, u.NodeAmount = newInt(gross), newInt(node)
+	return u
+}
+
 // activityDoc is the document q asks for; found is false when it names a
 // job that is not kept.
 func (e *explorer) activityDoc(v served, q url.Values) (doc ActivityDoc, found bool) {
-	jobs, warning := e.activity.read()
+	jobs, warning, other := e.activity.readAll()
 	doc = ActivityDoc{Head: v.Head, Read: v.snap != nil, Kind: q.Get("kind"), Paused: q.Get("pause") == "1",
-		Pinned: q.Get("id") != "", Warning: warning, Window: activityWindow, Rows: []ActivityRow{}}
+		Pinned: q.Get("id") != "", Warning: warning, Window: activityWindow, Rows: []ActivityRow{}, Scope: "all",
+		OtherJobs: other}
+	if scope := e.activity.scope; scope != nil {
+		doc.Scope, doc.Node = "node", scope
+	}
 	if !doc.Read {
 		doc.Warning = strings.TrimSpace(warning + " The chain has not been read yet, so no payment is known.")
 	}
@@ -405,22 +495,34 @@ func (e *explorer) activityDoc(v served, q url.Values) (doc ActivityDoc, found b
 	}
 	paid := v.settlements(asked)
 	doc.Total = len(recent)
-	fees, operators := new(big.Int), map[common.Address]bool{}
+	fees, nodeFees, operators := new(big.Int), new(big.Int), map[common.Address]bool{}
 	for i, j := range recent {
 		if i < activityRows {
 			doc.Rows = append(doc.Rows, v.activityRow(j, paid))
 		}
 		if j.status/100 == 2 {
 			operators[j.key.node] = true
+		} else {
+			doc.Failed++
 		}
-		if s, ok := paid[j]; ok {
+		s, settled := paid[j]
+		switch {
+		case settled:
 			doc.Settled++
 			fees.Add(fees, s.Flow.Gross)
+			nodeFees.Add(nodeFees, s.Flow.Node)
+		case j.key.ticket == (common.Hash{}):
+			doc.NoTicket++
+		case !j.reused:
+			doc.Pending++
 		}
 	}
 	doc.Operators = len(operators)
 	if doc.Read {
-		doc.Fees = newInt(fees)
+		doc.Fees, doc.NodeFees = newInt(fees), newInt(nodeFees)
+	}
+	if doc.Node != nil && v.snap != nil {
+		doc.Unmatched = v.unmatched(e.activity.unmatched(v.snap.settlements, *doc.Node))
 	}
 	if selected != nil {
 		r := v.activityRow(selected, paid)

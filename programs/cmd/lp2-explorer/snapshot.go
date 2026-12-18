@@ -53,6 +53,10 @@ type snapshot struct {
 	appsGrid *AppsGrid
 	// settlements is every FeeSettled through block, in chain order.
 	settlements []index.Settlement
+	chainID     *uint64
+	// operator is the setup status of --node for --operator; nil without
+	// --operator (operator.go).
+	operator *OperatorStatus
 }
 
 // errLeft is a snapshot whose block left the chain while it was read: it
@@ -103,7 +107,7 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		return nil, errLeft
 	}
 	s := &snapshot{block: through, time: uint64(hdr.Time), nodes: map[common.Address]*NodeDoc{}, payers: map[common.Address]*AppDoc{},
-		settlements: t.Settlements}
+		settlements: t.Settlements, chainID: e.chainID}
 
 	// What needs no round.
 	round := &view{what: "the current round", to: c.Clock, method: "currentRound"}
@@ -252,6 +256,12 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		eths = append(eths, rpc.BatchElem{Method: "eth_getBalance", Args: []any{n, blk}, Result: &w.eth})
 		nv[n] = w
 	}
+	var op *operatorViews
+	if e.cfg.operator != nil && e.cfg.node != nil {
+		op = newOperatorViews(c.Registry, e.cfg.ledger, *e.cfg.node, *e.cfg.operator, now)
+		vs = append(vs, op.uri, op.next)
+		eths = append(eths, rpc.BatchElem{Method: "eth_getBalance", Args: []any{*e.cfg.operator, blk}, Result: &op.eth})
+	}
 	deposits := map[common.Address]*view{}
 	for _, p := range t.Payers {
 		deposits[p] = &view{what: "the deposit of " + p.Hex(), to: c.Broker, method: "earmarkOf", args: []any{p, common.Address{}}}
@@ -261,6 +271,9 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	e.src.Send(ctx, "the nodes' ETH", eths)
 	for i, n := range nodes {
 		nv[n].ethReq = &eths[i]
+	}
+	if op != nil {
+		op.ethErr = eths[len(nodes)].Error
 	}
 	start, started := t.Starts[now]
 	var startTime *uint64
@@ -591,6 +604,9 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	}
 	if s.apps == nil {
 		s.apps = []AppRow{}
+	}
+	if op != nil {
+		s.operator = op.status(s, r)
 	}
 	s.unavailable = r.list
 	return s, nil
