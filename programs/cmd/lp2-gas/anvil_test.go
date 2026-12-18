@@ -65,7 +65,7 @@ func writeKey(t *testing.T, dir, name string) (string, *ecdsa.PrivateKey) {
 		t.Fatal(err)
 	}
 	blob, err := keystore.EncryptKey(&keystore.Key{Address: crypto.PubkeyToAddress(k.PublicKey), PrivateKey: k},
-		"throwaway", keystore.LightScryptN, keystore.LightScryptP)
+		"throwaway", 1<<4, 1) // a throwaway key: the cheapest scrypt
 	if err != nil {
 		t.Fatal(err)
 	}

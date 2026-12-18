@@ -33,7 +33,7 @@ func keys(t *testing.T) (node, operator, password string, n, o common.Address) {
 			t.Fatal(err)
 		}
 		blob, err := keystore.EncryptKey(&keystore.Key{Address: crypto.PubkeyToAddress(k.PublicKey), PrivateKey: k},
-			"test only", keystore.LightScryptN, keystore.LightScryptP)
+			"test only", 1<<4, 1) // a throwaway key: the cheapest scrypt
 		if err != nil {
 			t.Fatal(err)
 		}
