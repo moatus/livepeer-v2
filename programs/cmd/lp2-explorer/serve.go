@@ -40,6 +40,7 @@ type config struct {
 	rpcURL                                   string // only to tell its failure by scheme and host (chain.Describe)
 	labels                                   string
 	activity                                 string // the log of finished jobs the Activity page shows; empty: no such page
+	activityHistory                          bool   // older jobs of that log stay nameable (--activity-history)
 	senderPort                               int    // the port of the page that sends a job, for a link to it; 0: none
 }
 
@@ -105,7 +106,7 @@ func newExplorer(cfg config, src *index.Source, ix *index.Index) *explorer {
 		e.progress.Through = &through
 	}
 	if cfg.activity != "" {
-		e.activity = &activityLog{path: cfg.activity}
+		e.activity = &activityLog{path: cfg.activity, history: cfg.activityHistory && cfg.operator == nil}
 		if cfg.operator != nil {
 			e.activity.scope = cfg.node
 		}

@@ -7,7 +7,7 @@
 //	  --parameters-address ADDR --stake-ledger-address ADDR \
 //	  --claims-address ADDR --usdc-address ADDR --first-block N \
 //	  --index-dir DIR [--node ADDR [--operator ADDR]] [--lpt-address ADDR] [--labels FILE] \
-//	  [--activity FILE] [--sender-port PORT] [--log-page-blocks 5000] [--requests-per-second 5] \
+//	  [--activity FILE [--activity-history]] [--sender-port PORT] [--log-page-blocks 5000] [--requests-per-second 5] \
 //	  [--listen 127.0.0.1:8080]
 //	lp2-explorer --simulator DIR [--studies DIR]... [--listen 127.0.0.1:8080]
 //
@@ -69,6 +69,9 @@
 // With --activity FILE there is also /activity, its .json beside it: the
 // jobs an app finished, as the app wrote them to FILE, each with the
 // payment the index holds for its ticket (activity.go). FILE is only read.
+// It links to the newest 1000 jobs; --activity-history, for an explorer
+// that is not the operator's, keeps 20000 older ones nameable as well,
+// without what they were sent and answered.
 // --sender-port PORT is the loopback port of a page that sends a job, which
 // /activity can link to; the explorer itself never asks it for anything.
 //
@@ -155,6 +158,7 @@ func main() {
 	operator := flag.String("operator", "", "the node's operator key: every page shows the node's setup, and Activity only its jobs (optional; needs --node)")
 	labelsFile := flag.String("labels", "", "a labels file naming accounts and the scenario (optional)")
 	activity := flag.String("activity", "", "a JSON-lines log of finished jobs, for the Activity page (optional)")
+	activityHistory := flag.Bool("activity-history", false, "keep older jobs of --activity nameable by their link, without their input, output or image (optional; not with --operator)")
 	sender := flag.String("sender-port", "", "the loopback port of the page that sends a job, for the Activity page to link to (optional)")
 	checkLabels := flag.String("check-labels", "", "only check that FILE is a labels file the explorer takes, and exit")
 	pageBlocks := flag.Uint64("log-page-blocks", 5000, "the most blocks one eth_getLogs asks for")
@@ -185,6 +189,10 @@ func main() {
 			fail(fmt.Errorf("%s is not a labels file: %w", *checkLabels, err))
 		}
 		return
+	}
+
+	if *activityHistory && (*activity == "" || *operator != "") {
+		fail(errors.New("--activity-history needs --activity, and is not for an operator's explorer (--operator)"))
 	}
 
 	addresses := map[string]string{"--controller-address": *controller, "--parameters-address": *params,
@@ -226,7 +234,7 @@ func main() {
 	cfg := config{controller: common.HexToAddress(*controller), params: common.HexToAddress(*params),
 		ledger: common.HexToAddress(*ledger), claims: common.HexToAddress(*claims),
 		usdc: common.HexToAddress(*usdc), first: firstBlock, rpcURL: *rpcURL, labels: *labelsFile, activity: *activity,
-		senderPort: senderPort}
+		activityHistory: *activityHistory, senderPort: senderPort}
 	if *node != "" {
 		n := common.HexToAddress(*node)
 		cfg.node = &n
