@@ -1,0 +1,9 @@
+#!/bin/sh
+# The media gate's fast check: its tests, against a stand-in GPU worker on
+# 127.0.0.1 ports 36200-36299. With LP2_NODE_BIN naming the pinned node's
+# livepeer-orchestrator, they also pass jobs through the real node. Exit 0
+# passed, 1 failed, 2 could not run.
+set -u
+cd "$(dirname "$0")"
+command -v python3 >/dev/null 2>&1 || { echo "python3 is not installed"; exit 2; }
+python3 -m unittest test_media_gate || exit 1

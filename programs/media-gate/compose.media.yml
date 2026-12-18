@@ -1,0 +1,36 @@
+# The media gate beside a node, added to the node's own compose file:
+#
+#   docker compose -f compose.yml -f compose.media.yml up -d
+#
+# It joins the node service's network namespace and listens on its
+# loopback, 127.0.0.1:19090, where the node's media runner points. It
+# publishes no port, holds no wallet and has no Docker socket. Set:
+#
+#   LP2_MEDIA_UPSTREAM     the private GPU worker's URL, such as http://10.0.0.5:19191/
+#   LP2_MEDIA_SECRET_FILE  a host file holding the gateway's shared secret
+#                          as 64 lowercase hex characters, readable by uid 10002
+services:
+  media-gate:
+    image: ${LP2_MEDIA_GATE_IMAGE:-lp2-media-gate}
+    network_mode: "service:node"
+    depends_on: [node]
+    restart: unless-stopped
+    user: "10002:10002"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 128m
+    environment:
+      LP2_MEDIA_UPSTREAM: ${LP2_MEDIA_UPSTREAM:?the private GPU worker's URL}
+      LP2_MEDIA_SECRET_FILE: /run/secrets/media_secret
+    secrets: [media_secret]
+    volumes:
+      - media-gate-state:/state
+
+secrets:
+  media_secret:
+    file: ${LP2_MEDIA_SECRET_FILE:?a file holding the media secret}
+
+volumes:
+  media-gate-state:
