@@ -367,12 +367,23 @@ const readPlaces = 4
 // rounded is a figure of 18 decimals rounded to readPlaces for reading,
 // with the exact figure as its title; exact when it has no more decimals.
 // The JSON keeps every figure exact.
-func (f frame) rounded(n *Int, unit string) template.HTML {
+func (f frame) rounded(n *Int, unit string) template.HTML { return f.roundedTo(n, unit, readPlaces) }
+
+// gasPlaces is how many decimals a key's ETH for gas is shown to: a
+// faucet's grant can be a few hundredths of a milli-ETH.
+const gasPlaces = 6
+
+// GasBalance is a key's ETH for gas, to gasPlaces with the exact figure as
+// its title when rounded: "0.00025 ETH".
+func (f frame) GasBalance(n *Int) template.HTML { return f.roundedTo(n, " ETH", gasPlaces) }
+
+// roundedTo is rounded, to places.
+func (f frame) roundedTo(n *Int, unit string, places int) template.HTML {
 	if n == nil {
 		return template.HTML(template.HTMLEscapeString(f.Missing))
 	}
 	exact := units(n.big(), 18) + unit
-	shown, ok := roundUnits(n.big(), 18, readPlaces)
+	shown, ok := roundUnits(n.big(), 18, places)
 	if ok {
 		return template.HTML(template.HTMLEscapeString(exact))
 	}
@@ -526,7 +537,8 @@ func (f frame) Progress() string {
 	return fmt.Sprintf("block %d of %d", x, *ix.Newest)
 }
 
-// clock is how far through its round the page's block is.
+// clock is how far through its round the page's block is, in the blocks
+// the round clock counts (NetworkDoc.ClockBlock): L1 blocks on Arbitrum.
 type clock struct {
 	Round, Into, Length uint64
 	Progress            float64
@@ -534,11 +546,11 @@ type clock struct {
 
 func (f frame) Clock() *clock {
 	n := f.Net
-	if n == nil || n.Round == nil || n.RoundStartBlock == nil || n.RoundLength == nil || *n.RoundLength == 0 ||
-		f.Head.Block == nil || *f.Head.Block < *n.RoundStartBlock {
+	if n == nil || n.Round == nil || n.RoundClockStart == nil || n.RoundLength == nil || *n.RoundLength == 0 ||
+		n.ClockBlock == nil || *n.ClockBlock < *n.RoundClockStart {
 		return nil
 	}
-	into := *f.Head.Block - *n.RoundStartBlock
+	into := *n.ClockBlock - *n.RoundClockStart
 	return &clock{Round: *n.Round, Into: into, Length: *n.RoundLength, Progress: float64(into) / float64(*n.RoundLength)}
 }
 

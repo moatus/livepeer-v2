@@ -27,7 +27,7 @@ type OperatorStatus struct {
 	Registry   *common.Address `json:"registry_operator"` // the Registry's operatorOf(node)
 	ServiceURI *string         `json:"service_uri"`       // "" when none is published
 	Round      *uint64         `json:"round"`
-	BlocksLeft *uint64         `json:"round_blocks_left"` // until the next round starts
+	BlocksLeft *uint64         `json:"round_blocks_left"` // until the next round can start, in the round clock's blocks
 	Stake      *Int            `json:"stake_wei"`         // counting this round
 	StakeNext  *Int            `json:"stake_next_wei"`    // counting from the next
 	Gas        []KeyGas        `json:"gas"`               // the node key, then the operator key
@@ -81,14 +81,14 @@ func newOperatorViews(registry, ledger, node, operator common.Address, round uin
 
 // status is the setup status at the snapshot s, its reasons added to r.
 func (o *operatorViews) status(s *snapshot, r *reasons) *OperatorStatus {
-	st := blankStatus(o.node, o.operator)
+	st := blankStatus(o.node, o.operator, s.chainID)
 	net := s.network
 	st.Round = net.Round
-	if net.RoundStartBlock != nil && net.RoundLength != nil {
-		end := *net.RoundStartBlock + *net.RoundLength
+	if net.RoundClockStart != nil && net.RoundLength != nil && net.ClockBlock != nil {
+		end := *net.RoundClockStart + *net.RoundLength
 		left := uint64(0)
-		if end > s.block {
-			left = end - s.block
+		if end > *net.ClockBlock {
+			left = end - *net.ClockBlock
 		}
 		st.BlocksLeft = &left
 	}
@@ -109,7 +109,7 @@ func (o *operatorViews) status(s *snapshot, r *reasons) *OperatorStatus {
 	}
 	if o.ethErr == nil {
 		st.Gas[1].Wei = newInt(o.eth.ToInt())
-		low := o.eth.ToInt().Cmp(lowGasWei) < 0
+		low := o.eth.ToInt().Cmp(lowGasFor(s.chainID)) < 0
 		st.Gas[1].Low = &low
 	} else {
 		r.add("the ETH of "+o.operator.Hex(), o.ethErr)
@@ -119,9 +119,9 @@ func (o *operatorViews) status(s *snapshot, r *reasons) *OperatorStatus {
 }
 
 // blankStatus is the status before anything is read.
-func blankStatus(node, operator common.Address) *OperatorStatus {
+func blankStatus(node, operator common.Address, chainID *uint64) *OperatorStatus {
 	return &OperatorStatus{State: opUnknown, Next: "Reading the chain: nothing is known yet.", Node: node, Operator: operator,
-		LowGasWei: newInt(lowGasWei),
+		LowGasWei: newInt(lowGasFor(chainID)),
 		Gas:       []KeyGas{{Role: "node", Address: node}, {Role: "operator", Address: operator}},
 		Steps: []SetupStep{{Key: "gas", Label: "Test ETH for both keys"}, {Key: "registered", Label: "Registered"},
 			{Key: "operator", Label: "Operator key accepted"}, {Key: "bond", Label: "Bond counts"},
@@ -191,13 +191,18 @@ func (st *OperatorStatus) decide(chain string) {
 			return
 		}
 	}
+	under := "under the warning level"
+	if st.LowGasWei != nil {
+		under = "under " + units(st.LowGasWei.big(), 18) + " ETH"
+	}
 	switch {
 	case low(node.Low):
-		st.Next = "Top up test ETH for the node key " + node.Address.Hex() + ": it pays for redeeming tickets and holds under 0.001 ETH."
+		st.Next = "Top up test ETH for the node key " + node.Address.Hex() + ": it pays for redeeming tickets and holds " + under + "."
 	case low(op.Low):
-		st.Next = "Top up test ETH for the operator key " + op.Address.Hex() + ": it pays for claims and holds under 0.001 ETH."
+		st.Next = "Top up test ETH for the operator key " + op.Address.Hex() + ": it pays for claims and holds " + under + "."
 	default:
-		st.Next = "Serving: tickets are redeemed and rewards claimed as they fall due."
+		// The chain shows the setup is complete, not that the node answers.
+		st.Next = "Your bond is active and your service address is published."
 	}
 }
 
@@ -301,7 +306,7 @@ func (e *explorer) operatorStatus(v served) *OperatorStatus {
 	if v.snap != nil && v.snap.operator != nil {
 		return v.snap.operator
 	}
-	return blankStatus(*e.cfg.node, *e.cfg.operator)
+	return blankStatus(*e.cfg.node, *e.cfg.operator, v.ChainID)
 }
 
 func (e *explorer) handleStatus(mux *http.ServeMux, writeJSON func(http.ResponseWriter, int, any)) {

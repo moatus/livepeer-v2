@@ -96,6 +96,9 @@ type fakeChain struct {
 	uris      map[common.Address]string
 	balances  map[common.Address]*big.Int
 	stakeNext map[common.Address]string // a node's stakeAt after the current round, when set
+	// l1, when set, is the L1 block number an Arbitrum header carries for
+	// each block (l1BlockNumber); a header has none when nil.
+	l1 func(n uint64) uint64
 }
 
 type bondKey struct {
@@ -146,7 +149,11 @@ func (f *fakeChain) block(n uint64) any {
 	if n > f.head {
 		return nil
 	}
-	return map[string]any{"number": hexutil.Uint64(n), "hash": f.hashOf(n), "timestamp": hexutil.Uint64(1_795_000_000 + n)}
+	b := map[string]any{"number": hexutil.Uint64(n), "hash": f.hashOf(n), "timestamp": hexutil.Uint64(1_795_000_000 + n)}
+	if f.l1 != nil {
+		b["l1BlockNumber"] = hexutil.Uint64(f.l1(n))
+	}
+	return b
 }
 
 func (f *fakeChain) answer(method string, args []any) (any, error) {
@@ -901,6 +908,27 @@ func TestRoundUnits(t *testing.T) {
 		if shown != c.shown || exact != c.exact {
 			t.Errorf("%s: %q, %v", c.n, shown, exact)
 		}
+	}
+}
+
+// A key's ETH for gas is written to six decimals without padding, with
+// the exact figure as the title when rounded.
+func TestGasBalance(t *testing.T) {
+	f := frame{Missing: unavailable}
+	for _, c := range []struct{ n, want string }{
+		{"250000000000000", "0.00025 ETH"},
+		{"50000000000000", "0.00005 ETH"},
+		{"2000000000000000", "0.002 ETH"},
+		{"0", "0 ETH"},
+		{"123456789000000", `<span title="0.000123456789 ETH">0.000123 ETH</span>`},
+		{"1", `<span title="0.000000000000000001 ETH">&lt; 0.000001 ETH</span>`},
+	} {
+		if got := string(f.GasBalance((*Int)(wei(c.n)))); got != c.want {
+			t.Errorf("%s: %s, want %s", c.n, got, c.want)
+		}
+	}
+	if got := string(f.GasBalance(nil)); got != unavailable {
+		t.Errorf("nil: %s", got)
 	}
 }
 

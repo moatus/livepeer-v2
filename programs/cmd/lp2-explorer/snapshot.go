@@ -15,9 +15,37 @@ import (
 	"lp2core/programs/index"
 )
 
-// lowGasWei is the node key's ETH balance under which the page warns:
-// 0.001 ETH, about what one public run of the team's node paid in fees.
+// lowGasWei is a key's ETH balance under which the page warns: 0.001 ETH,
+// about what one public run of the team's node paid in fees.
 var lowGasWei = big.NewInt(1_000_000_000_000_000)
+
+// lowGasSepoliaWei is the warning on Arbitrum Sepolia: 0.00005 ETH, a fifth
+// of the faucet's standard grant of 0.00025 ETH there, which is under
+// lowGasWei and would warn from the start.
+var lowGasSepoliaWei = big.NewInt(50_000_000_000_000)
+
+// lowGasFor is the warning on the chain id; lowGasWei before it is read.
+func lowGasFor(chainID *uint64) *big.Int {
+	if chainID != nil && *chainID == 421614 {
+		return lowGasSepoliaWei
+	}
+	return lowGasWei
+}
+
+// clockHeight is the block number the round clock counts at a block whose
+// header is h: Solidity's block.number. On Arbitrum that is the L1 block
+// number the header carries (l1BlockNumber), not the L2 block's own; on
+// any other chain it is the block's own. ok is false on an Arbitrum chain
+// whose provider left l1BlockNumber out: the height is then unknown.
+func clockHeight(chainID *uint64, own uint64, l1 *hexutil.Uint64) (height uint64, ok bool) {
+	switch {
+	case l1 != nil:
+		return uint64(*l1), true
+	case chainID != nil && (*chainID == 421614 || *chainID == 42161):
+		return 0, false
+	}
+	return own, true
+}
 
 // keepBuys is how many of the latest buys a node's page shows.
 const keepBuys = 5
@@ -95,8 +123,9 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	blk := at(hash)
 
 	var hdr struct {
-		Hash common.Hash    `json:"hash"`
-		Time hexutil.Uint64 `json:"timestamp"`
+		Hash common.Hash     `json:"hash"`
+		Time hexutil.Uint64  `json:"timestamp"`
+		L1   *hexutil.Uint64 `json:"l1BlockNumber"` // Arbitrum's only
 	}
 	reqs := []rpc.BatchElem{{Method: "eth_getBlockByHash", Args: []any{hash, false}, Result: &hdr}}
 	e.src.Send(ctx, "the snapshot's block", reqs)
@@ -129,6 +158,11 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	rn := new(big.Int).SetUint64(now)
 	net := &s.network
 	net.Round = &now
+	if h, ok := clockHeight(e.chainID, through, hdr.L1); ok {
+		net.ClockBlock = &h
+	} else {
+		r.add(fmt.Sprintf("the round clock's block at block %d", through), errors.New("the provider gave no l1BlockNumber"))
+	}
 	if v := r.int(length); v != nil {
 		l := v.big().Uint64()
 		net.RoundLength = &l
@@ -278,8 +312,14 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 	start, started := t.Starts[now]
 	var startTime *uint64
 	if started {
-		if tm, err := e.blockTime(ctx, start); err == nil {
-			startTime = &tm
+		if b, err := e.blockFacts(ctx, start); err == nil {
+			startTime = &b.time
+			if h, ok := clockHeight(e.chainID, start, b.l1); ok {
+				net.RoundClockStart = &h
+			} else {
+				r.add(fmt.Sprintf("the round clock's block at block %d, where round %d started", start, now),
+					errors.New("the provider gave no l1BlockNumber"))
+			}
 		} else {
 			r.add(fmt.Sprintf("the time of block %d, where round %d started", start, now), err)
 		}
@@ -448,7 +488,7 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		w := nv[n]
 		_, registered := t.Registered[n]
 		node := Node{Address: n, Registered: &registered, Operator: r.address(w.operator), Payout: r.address(w.payout),
-			Bond: r.int(w.bond), Stake: r.int(w.stake), Cut: r.int(w.cut), LowGasWei: newInt(lowGasWei)}
+			Bond: r.int(w.bond), Stake: r.int(w.stake), Cut: r.int(w.cut), LowGasWei: newInt(lowGasFor(e.chainID))}
 		if w.score != nil {
 			node.ScoreNow = r.int(w.score)
 		}
@@ -457,7 +497,7 @@ func (e *explorer) read(ctx context.Context, through uint64, hash common.Hash) (
 		}
 		if w.ethReq.Error == nil {
 			node.ETH = newInt(w.eth.ToInt())
-			low := w.eth.ToInt().Cmp(lowGasWei) < 0
+			low := w.eth.ToInt().Cmp(lowGasFor(e.chainID)) < 0
 			node.LowGas = &low
 		} else {
 			r.add("the ETH of "+n.Hex(), w.ethReq.Error)
@@ -808,21 +848,30 @@ func feesOf(t *index.Totals, round uint64, node *common.Address) *Int {
 	return newInt(sum)
 }
 
-// blockTime is a block's time, read once.
-func (e *explorer) blockTime(ctx context.Context, n uint64) (uint64, error) {
-	if tm, ok := e.times[n]; ok {
-		return tm, nil
+// blockFact is what is kept of a block's header: its time and, on
+// Arbitrum, its L1 block number.
+type blockFact struct {
+	time uint64
+	l1   *hexutil.Uint64
+}
+
+// blockFacts is a block's time and L1 block number, read once.
+func (e *explorer) blockFacts(ctx context.Context, n uint64) (blockFact, error) {
+	if b, ok := e.times[n]; ok {
+		return b, nil
 	}
 	var h struct {
-		Time hexutil.Uint64 `json:"timestamp"`
+		Time hexutil.Uint64  `json:"timestamp"`
+		L1   *hexutil.Uint64 `json:"l1BlockNumber"`
 	}
 	req := []rpc.BatchElem{{Method: "eth_getBlockByNumber", Args: []any{hexutil.EncodeUint64(n), false}, Result: &h}}
 	e.src.Send(ctx, "a block's time", req)
 	if req[0].Error != nil {
-		return 0, req[0].Error
+		return blockFact{}, req[0].Error
 	}
-	e.times[n] = uint64(h.Time)
-	return uint64(h.Time), nil
+	b := blockFact{time: uint64(h.Time), l1: h.L1}
+	e.times[n] = b
+	return b, nil
 }
 
 // hashOf is the hash the chain has at block n.

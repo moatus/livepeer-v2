@@ -51,7 +51,8 @@ func step(st *OperatorStatus, key string) SetupStep {
 
 func TestAReadyNodeIsReady(t *testing.T) {
 	st := statusOf(t, readyFake())
-	if st.State != opReady || !strings.HasPrefix(st.Next, "Serving") || *st.Round != 12 || *st.BlocksLeft != 40 {
+	if st.State != opReady || st.Next != "Your bond is active and your service address is published." || *st.Round != 12 ||
+		*st.BlocksLeft != 40 {
 		t.Errorf("%+v", st)
 	}
 	if st.Gas[0].Address != nodeAt || st.Gas[1].Address != operatorAt || st.Gas[1].Wei.big().Int64() != 2_000_000_000_000_000 ||
@@ -61,8 +62,103 @@ func TestAReadyNodeIsReady(t *testing.T) {
 	// Low gas keeps it ready and names the key to top up.
 	f := readyFake()
 	f.balances = map[common.Address]*big.Int{operatorAt: big.NewInt(5)}
-	if st := statusOf(t, f); st.State != opReady || !strings.Contains(st.Next, operatorAt.Hex()) || !low(st.Gas[1].Low) {
+	if st := statusOf(t, f); st.State != opReady || !strings.Contains(st.Next, operatorAt.Hex()) ||
+		!strings.Contains(st.Next, "under 0.001 ETH.") || !low(st.Gas[1].Low) {
 		t.Errorf("low operator gas: %+v", st)
+	}
+}
+
+// sepoliaFake is readyFake on Arbitrum Sepolia, where Solidity's
+// block.number is the L1 block number: one L1 block per 10 L2 blocks here,
+// so round 12, started at L2 block 990 (L1 10_099), is 1 L1 block in at
+// L2 block 1000 (L1 10_100), not 10.
+func sepoliaFake() *fakeChain {
+	f := readyFake()
+	f.chainID = 421614
+	f.l1 = func(n uint64) uint64 { return 10_000 + n/10 }
+	return f
+}
+
+// The round clock counts L1 blocks on Arbitrum, while the pages keep the
+// L2 blocks the events were in; on a local chain both are the block's own.
+func TestTheRoundClockCountsTheBlocksBlockNumberGives(t *testing.T) {
+	cases := []struct {
+		name                string
+		f                   *fakeChain
+		clockAt, clockStart uint64
+		into, left          uint64
+	}{
+		{"local chain", readyFake(), 1000, 990, 10, 40},
+		{"Arbitrum Sepolia", sepoliaFake(), 10_100, 10_099, 1, 49},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newTestExplorer(t, c.f, operatorConfig())
+			e.cycle(context.Background())
+			v := e.served()
+			n := v.snap.network
+			if *v.Block != 1000 || *n.RoundStartBlock != 990 || *n.RoundStartTime != 1_795_000_990 {
+				t.Errorf("the L2 blocks: head %d, start %d at %d", *v.Block, *n.RoundStartBlock, *n.RoundStartTime)
+			}
+			if n.ClockBlock == nil || *n.ClockBlock != c.clockAt || n.RoundClockStart == nil || *n.RoundClockStart != c.clockStart {
+				t.Fatalf("the clock's blocks: %v %v", n.ClockBlock, n.RoundClockStart)
+			}
+			k := e.frame(v, "", "", "").Clock()
+			if k == nil || k.Round != 12 || k.Into != c.into || k.Length != 50 || k.Progress != float64(c.into)/50 {
+				t.Errorf("clock %+v", k)
+			}
+			if st := e.operatorStatus(v); *st.BlocksLeft != c.left {
+				t.Errorf("blocks left %d", *st.BlocksLeft)
+			}
+		})
+	}
+}
+
+// An Arbitrum provider that leaves l1BlockNumber out leaves the clock
+// unknown, said why, never counted in L2 blocks.
+func TestArbitrumWithoutL1BlockNumberLeavesTheClockUnknown(t *testing.T) {
+	f := sepoliaFake()
+	f.l1 = nil
+	e := newTestExplorer(t, f, operatorConfig())
+	e.cycle(context.Background())
+	v := e.served()
+	n := v.snap.network
+	if n.ClockBlock != nil || n.RoundClockStart != nil || *n.RoundStartBlock != 990 {
+		t.Errorf("clock %v %v, start %v", n.ClockBlock, n.RoundClockStart, n.RoundStartBlock)
+	}
+	if k := e.frame(v, "", "", "").Clock(); k != nil {
+		t.Errorf("clock %+v", k)
+	}
+	st := e.operatorStatus(v)
+	if st.BlocksLeft != nil || st.State != opReady {
+		t.Errorf("%+v", st)
+	}
+	said := strings.Join(v.Unavailable, "\n")
+	for _, want := range []string{"the round clock's block at block 1000", "the round clock's block at block 990"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("unavailable %q lacks %q", said, want)
+		}
+	}
+}
+
+// On Arbitrum Sepolia a key warns under 0.00005 ETH, a fifth of the
+// faucet's grant, and says so; 0.0001 ETH, low elsewhere, is not.
+func TestSepoliaWarnsOfLowGasUnderItsOwnLevel(t *testing.T) {
+	f := sepoliaFake()
+	f.balances = map[common.Address]*big.Int{nodeAt: big.NewInt(100_000_000_000_000), operatorAt: big.NewInt(40_000_000_000_000)}
+	e := newTestExplorer(t, f, operatorConfig())
+	e.cycle(context.Background())
+	v := e.served()
+	st := e.operatorStatus(v)
+	if st.LowGasWei.big().Cmp(big.NewInt(50_000_000_000_000)) != 0 || low(st.Gas[0].Low) || !low(st.Gas[1].Low) {
+		t.Errorf("gas %+v under %s", st.Gas, st.LowGasWei.big())
+	}
+	if !strings.Contains(st.Next, operatorAt.Hex()) || !strings.Contains(st.Next, "holds under 0.00005 ETH.") {
+		t.Errorf("next %q", st.Next)
+	}
+	doc, _ := v.nodeDoc(nodeAt)
+	if doc.Node.LowGasWei.big().Int64() != 50_000_000_000_000 || low(doc.Node.LowGas) {
+		t.Errorf("node %v under %v", doc.Node.LowGas, doc.Node.LowGasWei.big())
 	}
 }
 

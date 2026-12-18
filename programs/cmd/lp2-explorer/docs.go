@@ -99,10 +99,16 @@ type ClaimRow struct {
 // in /rounds.json.
 type NetworkDoc struct {
 	Head
-	Round           *uint64         `json:"round"`
-	RoundStartBlock *uint64         `json:"round_start_block"`
-	RoundStartTime  *uint64         `json:"round_start_time"`
-	RoundLength     *uint64         `json:"round_length_blocks"`
+	Round           *uint64 `json:"round"`
+	RoundStartBlock *uint64 `json:"round_start_block"`
+	RoundStartTime  *uint64 `json:"round_start_time"`
+	RoundLength     *uint64 `json:"round_length_blocks"`
+	// The round clock counts Solidity's block.number: on Arbitrum the L1
+	// block number, which RoundStartBlock and Head.Block, the L2 blocks,
+	// are not. ClockBlock is that number at the page's block, and
+	// RoundClockStart at the round's start; RoundLength is in it.
+	ClockBlock      *uint64         `json:"clock_block"`
+	RoundClockStart *uint64         `json:"round_start_clock_block"`
 	TotalFees       *Int            `json:"total_fees_usdc_micro"`
 	TotalStake      *Int            `json:"total_stake_wei"`
 	LPTSupply       *Int            `json:"lpt_supply_wei"`

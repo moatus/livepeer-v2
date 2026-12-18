@@ -73,9 +73,9 @@ type explorer struct {
 
 	// The loop's own, untouched by requests.
 	contracts *index.Contracts
-	chainID   *uint64           // read with the contracts
-	kept      map[string][]any  // views whose answer cannot change
-	times     map[uint64]uint64 // block times read
+	chainID   *uint64              // read with the contracts
+	kept      map[string][]any     // views whose answer cannot change
+	times     map[uint64]blockFact // block times and L1 numbers read
 	labels    labels
 	activity  *activityLog // nil without --activity
 	rollbacks int          // the index's rollbacks this loop has seen
@@ -97,7 +97,7 @@ type explorer struct {
 
 func newExplorer(cfg config, src *index.Source, ix *index.Index) *explorer {
 	e := &explorer{cfg: cfg, src: src, ix: ix, every: cycleEvery, now: time.Now, stop: func(err error) { fail(err) },
-		kept: map[string][]any{}, times: map[uint64]uint64{}, labels: labels{path: cfg.labels}, failed: map[string]string{},
+		kept: map[string][]any{}, times: map[uint64]blockFact{}, labels: labels{path: cfg.labels}, failed: map[string]string{},
 		lines: map[uint64]*index.RoundLine{}, checks: map[uint64]checkMemo{}}
 	e.rpc.Provider = provider(cfg.rpcURL)
 	e.progress = Progress{FirstBlock: ix.First(), ResumedFrom: ix.ResumedFrom(), PageBlocks: ix.PageBlocks}
@@ -228,7 +228,7 @@ func (e *explorer) cycle(ctx context.Context) {
 	}
 	if e.ix.Rollbacks() != e.rollbacks {
 		// Everything derived from the chain goes with the branch it came from.
-		e.rollbacks, e.kept, e.times = e.ix.Rollbacks(), map[string][]any{}, map[uint64]uint64{}
+		e.rollbacks, e.kept, e.times = e.ix.Rollbacks(), map[string][]any{}, map[uint64]blockFact{}
 		e.lines, e.checks = map[uint64]*index.RoundLine{}, map[uint64]checkMemo{}
 	}
 	// The ended rounds' lines first, so the snapshot takes what they hold
@@ -595,7 +595,7 @@ func (v served) nodeWindow(n common.Address, q url.Values) (doc *NodeDoc, known 
 // snapshot or for a node it does not hold; known is false for a node the
 // snapshot does not hold.
 func (v served) nodeDoc(n common.Address) (doc *NodeDoc, known bool) {
-	doc = &NodeDoc{Node: Node{Address: n, LowGasWei: newInt(lowGasWei)}}
+	doc = &NodeDoc{Node: Node{Address: n, LowGasWei: newInt(lowGasFor(v.ChainID))}}
 	if v.snap != nil {
 		d, ok := v.snap.nodes[n]
 		if ok {
