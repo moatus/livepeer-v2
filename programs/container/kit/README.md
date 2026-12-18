@@ -3,14 +3,15 @@
 This folder runs one node on the Livepeer 2.0 testnet on Arbitrum Sepolia
 with Docker Compose. The node makes its own two keys, registers, receives
 the testnet's grant of test LPT, bonds it, serves paid requests and claims
-its rewards, with nobody acting once its keys hold test ETH.
+its rewards. Both keys need Arbitrum Sepolia ETH while the node runs.
 
 Everything is a test network: test ETH, a mock USDC anyone can mint and
 test LPT with no value. Never send real funds to the addresses it prints.
 
 ## What you need
 
-- A machine with Docker and Docker Compose, where the node can run for days.
+- A Linux x86-64 machine with Docker and Docker Compose v2. The included
+  relay runs on a CPU.
 - A public host name for the node whose DNS points at the machine, and
   either ports 80 and 443 free on it (the kit's Caddy then holds the
   certificate) or a reverse proxy of your own that ends HTTPS.
@@ -26,16 +27,17 @@ docker compose logs -f node
 
 Two things are off until you turn them on in `.env`:
 
-- **Sponsored test ETH** (`LP2_ACTIVATE_URL`, commented out). Uncommented,
-  the node asks once for a limited grant of test ETH for both its keys;
-  while the service is down or its budget is spent it asks again, from
-  every minute up to every 30, and a refusal (such as a key granted
-  before) is not asked again until the next restart. Left commented out,
-  fund both addresses the log prints yourself from any Arbitrum Sepolia
-  faucet, which also always works with the grant.
-- **Publishing your address** (`LP2_PUBLISH_SERVICE_URI=0`). Until you set
-  it to `1`, no app can find your node, so it serves no paid jobs even
-  once it is up. See "Publishing your address" below.
+- **Sponsored test ETH** — uncomment `LP2_ACTIVATE_URL` to request a
+  one-time grant for both keys. If the service is down or its budget is
+  spent, the node retries at intervals of one to 30 minutes. A refusal
+  such as a previous grant stops retries until the next restart. You can
+  also fund both addresses in the log yourself with Arbitrum Sepolia ETH.
+  The grant is for startup. Check both balances in the local explorer
+  and top up before they run out.
+- **Publishing your address** — set `LP2_PUBLISH_SERVICE_URI=1` to let
+  visitors find you in the gateway. The hostname stays in public chain
+  history. With the default `0`, the node still shares its HTTPS address
+  with the testnet sender when it joins and can receive automatic relays.
 
 On first start the log prints the node key N and the operator key H. Once
 both hold test ETH the node registers, receives its test LPT and bonds it,
@@ -45,11 +47,12 @@ before it serves. The log says what it is waiting for at each step, and
 
 ## Seeing the jobs you serve
 
-With `LP2_PUBLISH_SERVICE_URI=1` and the node up, apps send it paid
-requests, and each job it serves appears in your explorer (below) with the
-ticket that paid it. The job log keeps no request or response content. It
-is on unless you set `LP2_OBSERVE=0`; the image the kit names always holds
-it, and an image without it stops at start rather than serve without it.
+Open **Jobs & tickets** in the local explorer to follow each paid request
+from its ticket to its settlement transaction. The job result and payment
+are separate. A failed request can still settle. The job log keeps no
+request or response content. Logging is on unless you set `LP2_OBSERVE=0`.
+The image in this kit includes the recorder. If logging is enabled and
+the recorder is missing, the container stops at startup.
 
 ## Your own reverse proxy
 
