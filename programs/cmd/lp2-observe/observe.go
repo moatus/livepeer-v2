@@ -90,8 +90,10 @@ func newObserver(upstream *url.URL, node common.Address, lines sink, extra []run
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
 		ResponseHeaderTimeout: nativeTimeout,
-		MaxIdleConnsPerHost:   64,
-		IdleConnTimeout:       idleTimeout,
+		// The node can keep a connection open after a reservation's
+		// read deadline cancels its context. Give each request its own
+		// loopback connection so later quotes can still read the chain.
+		DisableKeepAlives: true,
 	}
 	o.proxy = &httputil.ReverseProxy{
 		Transport:     transport,

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -43,6 +44,42 @@ func sent(got *[]seen) []seen {
 		}
 	}
 	return out
+}
+
+// The node sets a read deadline on a reservation, even while it fetches
+// the price from the chain. After it fires the server can still reply on
+// that connection, but its context can stay cancelled for later requests.
+func TestSlowReservationDoesNotCancelNextRelayQuote(t *testing.T) {
+	up, _ := fakeNode(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/discovery":
+			w.Write([]byte(nativeDiscovery))
+		case "/apps/r_p1/session":
+			if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+				t.Error(err)
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+				t.Error("reservation did not time out")
+			}
+			nodeError(w, http.StatusBadGateway, "payment challenge unavailable")
+		case "/apps/light/app":
+			if r.Context().Err() != nil {
+				nodeError(w, http.StatusBadGateway, "payment challenge unavailable")
+				return
+			}
+			w.WriteHeader(http.StatusPaymentRequired)
+		}
+	})
+	srv, _ := nativeFront(t, up.URL, node)
+	headers := map[string]string{"Livepeer-Payer-Address": node.Hex()}
+	if code, _ := send(t, "POST", srv.URL+"/apps/r_p1/session", "", headers); code != http.StatusBadGateway {
+		t.Fatalf("slow reservation: HTTP %d, want 502", code)
+	}
+	if code, _ := send(t, "POST", srv.URL+"/apps/light/app", "", headers); code != http.StatusPaymentRequired {
+		t.Fatalf("next relay quote: HTTP %d, want 402", code)
+	}
 }
 
 func TestNativeAppsArePaidForByTheirPayersOnly(t *testing.T) {
