@@ -108,6 +108,26 @@ func TestRunnersCompareDiscoveryWithTheFile(t *testing.T) {
 	}
 }
 
+func TestNativeAppNameInDiscoveryAndTicket(t *testing.T) {
+	const app = "studio/chat/Qwen2.5-0.5B"
+	body := strings.ReplaceAll(discoveryBody, "word-count", app)
+	w := newRunnerWatch(fakeDiscovery(t, serveDiscovery(body)), nil)
+	w.read(context.Background())
+	if a := appsByName(w.status())[app]; a.State != runnerListed || *a.Free != 2 || a.Configured {
+		t.Errorf("native runner: %+v", a)
+	}
+	_, e, _ := withActivity(t, jobLine("native", map[string]any{"kind": "runner", "worker": app}))
+	if got := activityOf(t, e, "id=native").Selected.Worker; got != app {
+		t.Errorf("worker %q, want %q", got, app)
+	}
+	for _, bad := range []any{nil, 7, "", "/chat", "a//b", "a/../b", "a/./b", "a/", "a?key=value",
+		"https://node.invalid/x", "app\n", strings.Repeat("a", 161)} {
+		if appName(bad) != "" {
+			t.Errorf("accepted %q as an app name", bad)
+		}
+	}
+}
+
 func TestRunnersReadFailuresAreToldPlainly(t *testing.T) {
 	closed, _ := net.Listen("tcp", "127.0.0.1:0")
 	closedPort := closed.Addr().(*net.TCPAddr).Port

@@ -108,11 +108,21 @@ type job struct {
 }
 
 var (
-	kindForm   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	sourceForm = regexp.MustCompile(`^(form|script|api|node)$`)
-	viaForm    = regexp.MustCompile(`^(Inference Gateway|Builder Core|Orchestrator)$`)
-	workerForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) // a name, which no URL is
+	kindForm    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	sourceForm  = regexp.MustCompile(`^(form|script|api|node)$`)
+	viaForm     = regexp.MustCompile(`^(Inference Gateway|Builder Core|Orchestrator)$`)
+	workerForm  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	appNameForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
 )
+
+// Native apps can have a namespace. Keep a name from discovery or a
+// runner's job, never a service URL, query string or session path.
+func appName(v any) string {
+	if s, ok := v.(string); ok && len(s) <= 160 && appNameForm.MatchString(s) {
+		return s
+	}
+	return ""
+}
 
 // origin is v when it is text of that form, and empty otherwise.
 func origin(v any, form *regexp.Regexp) string {
@@ -183,6 +193,9 @@ func readJob(line []byte) (*job, error) {
 		image: smallJPEG(l.Image), latency: l.Latency, status: l.Status,
 		source: origin(l.Source, sourceForm), via: origin(l.Via, viaForm), worker: origin(l.Worker, workerForm),
 		key: ticketKey{payer: common.HexToAddress(l.Payer), node: common.HexToAddress(l.Node)}}
+	if l.Kind == "runner" {
+		j.worker = appName(l.Worker)
+	}
 	if l.Ticket != "" {
 		h, err := hexutil.Decode(l.Ticket)
 		if err != nil || len(h) != common.HashLength {

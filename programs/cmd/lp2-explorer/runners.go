@@ -191,7 +191,7 @@ func (w *runnerWatch) discovery(ctx context.Context) ([]advertisedApp, string) {
 	at := map[string]int{}
 	for _, e := range entries {
 		for _, r := range e.Runners {
-			if !kindForm.MatchString(r.App) || r.Capacity < 0 || r.Available < 0 {
+			if appName(r.App) == "" || r.Capacity < 0 || r.Available < 0 {
 				continue
 			}
 			i, ok := at[r.App]
