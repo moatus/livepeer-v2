@@ -1,0 +1,46 @@
+# Native runners beside the node (README.md, "Native runners"). Add it in
+# .env, with the payers and the secret file:
+#
+#   COMPOSE_FILE=compose.yml:compose.native.yml
+#   LP2_NATIVE_PAYERS=0x<payer>
+#   LP2_NATIVE_SECRET_FILE=./native-runner.secret
+#
+# The node reads its runner registration secret from the file, which never
+# leaves this machine. A runner of yours mounts the same secret, shares the
+# node's network and registers at http://127.0.0.1:18935/runners/heartbeat,
+# the node's loopback, which nothing outside the node's network reaches.
+services:
+  node:
+    environment:
+      LP2_NATIVE_SECRET_FILE: /run/secrets/lp2-native-runner
+      LP2_NATIVE_RUNNERS: /kit/native-runners.toml
+    secrets: [lp2-native-runner]
+    volumes:
+      # Your standard [[Runners]] tables, read at each start (README.md).
+      - ./native-runners.toml:/kit/native-runners.toml:ro
+
+  # An example runner: the agent-apps tool-app, built from its own
+  # repository as the image tool-app (its README). Uncomment it, and give it
+  # tools whose price_usd is the deployment's, 0.999999.
+  #tool-app:
+  #  image: tool-app
+  #  network_mode: "service:node"
+  #  depends_on: [node]
+  #  restart: unless-stopped
+  #  secrets: [lp2-native-runner]
+  #  entrypoint: ["sh", "-c", 'ORCH_SECRET="$$(cat /run/secrets/lp2-native-runner)" exec livepeer-tool-adapter']
+  #  environment:
+  #    ORCH_URL: http://127.0.0.1:18935
+  #    ADAPTER_URL: http://127.0.0.1:9090
+  #    CAPABILITIES_JSON: ${LP2_TOOL_CAPABILITIES:-}
+  #  read_only: true
+  #  tmpfs: [/tmp]
+  #  volumes: [tool-shared:/shared]
+  #  cap_drop: [ALL]
+  #  security_opt: ["no-new-privileges:true"]
+
+secrets:
+  lp2-native-runner:
+    file: ${LP2_NATIVE_SECRET_FILE:?set LP2_NATIVE_SECRET_FILE in .env (README.md, "Native runners")}
+#volumes:
+#  tool-shared:

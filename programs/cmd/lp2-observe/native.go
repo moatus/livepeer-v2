@@ -1,0 +1,282 @@
+package main
+
+// Native runners: apps that register with the node themselves, through its
+// own heartbeat or a runners.toml the operator gives it, rather than through
+// the runners file. They are served only when --native-payers is given.
+// Which apps there are is read from the node's own discovery, so an app's
+// route ID ("r-a_2") and its name ("media/ffmpeg-info") are both the node's.
+// An app is served only while the node lists it at the deployment's fixed
+// price (--native-price, in USD); any other price, or none, is not served.
+//
+//	POST|GET /apps/<id>/app[/<path>]                   a single-shot app's job
+//	POST     /apps/<id>/session                        a persistent app's reservation
+//	POST|GET /apps/<id>/session/<sid>/app[/<path>]     that session's requests
+//	POST     /apps/<id>/session/<sid>/stop             its stop
+//
+// A job and a reservation are paid: each goes on only when its one ticket is
+// signed by a --native-payers payer and names --node as its recipient, and
+// is refused here otherwise. Their unpaid request for the node's 402 goes on
+// with no body and only the payer header; an answer other than a 402 or the
+// node's own refusal is not passed on, so no work is done for free. A 402 to
+// a listed payer carries X-Livepeer-Native: 1. A session's requests and its
+// stop carry no ticket: the node passes them only to a session it reserved,
+// which a paid reservation made.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+)
+
+const (
+	nativeTimeout  = 10 * time.Minute // a native job, or one request of a session
+	nativeRefresh  = 2 * time.Second  // the node's discovery is read at most this often
+	nativeMaxApps  = 512              // the node's own limit on apps
+	maxNativePayer = 8
+)
+
+var (
+	routeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	// appTitle is a name the job log writes as the worker: path segments of
+	// a letter or digit then letters, digits, '.', '_' or '-', separated by
+	// single slashes, at most 160 bytes. Any other name is written as its ID.
+	appTitle = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
+)
+
+type nativeApp struct {
+	name, mode string // mode "single-shot" or "persistent"
+}
+
+// natives is the native apps the node lists, read from its discovery.
+type natives struct {
+	payers map[common.Address]bool
+	price  *big.Rat
+	taken  map[string]bool // IDs that are the built-in and listed apps
+	disc   string          // the node's discovery URL
+	client *http.Client
+
+	mu      sync.Mutex
+	read    time.Time
+	listed  map[string]nativeApp // listed at the last read
+	known   map[string]nativeApp // listed at any read, for a session's later requests
+	ordered []string             // known, oldest first
+}
+
+// parsePayers reads --native-payers: 1 to 8 addresses separated by commas.
+func parsePayers(s string) (map[common.Address]bool, error) {
+	out := map[common.Address]bool{}
+	parts := strings.Split(s, ",")
+	if len(parts) > maxNativePayer {
+		return nil, fmt.Errorf("--native-payers names %d addresses; at most %d", len(parts), maxNativePayer)
+	}
+	for i, p := range parts {
+		if !hexAddr.MatchString(p) {
+			return nil, fmt.Errorf("--native-payers entry %d is not 0x and 40 hex digits", i+1)
+		}
+		a := common.HexToAddress(p)
+		if a == (common.Address{}) || out[a] {
+			return nil, fmt.Errorf("--native-payers entry %d is the zero address or named twice", i+1)
+		}
+		out[a] = true
+	}
+	return out, nil
+}
+
+// enableNative serves native apps for payers at price, in USD per job.
+func (o *observer) enableNative(payers, price string) error {
+	ps, err := parsePayers(payers)
+	if err != nil {
+		return err
+	}
+	p, ok := new(big.Rat).SetString(price)
+	if !ok || p.Sign() <= 0 || strings.ContainsAny(price, "/eE") {
+		return fmt.Errorf("--native-price %q is not a positive decimal number of USD", price)
+	}
+	taken := map[string]bool{}
+	for id := range o.apps {
+		taken[id] = true
+	}
+	o.native = &natives{payers: ps, price: p, taken: taken, disc: o.upstream.String() + "/discovery",
+		client: &http.Client{Timeout: 5 * time.Second}, listed: map[string]nativeApp{}, known: map[string]nativeApp{}}
+	return nil
+}
+
+// lookup is the native app with this ID: one the node lists now, or for a
+// session's later requests (listed false) one it has listed since start.
+func (n *natives) lookup(id string, listed bool) (nativeApp, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if time.Since(n.read) >= nativeRefresh {
+		n.read = time.Now()
+		if apps, err := n.fetch(); err == nil {
+			n.listed = apps
+			for id, a := range apps {
+				if _, ok := n.known[id]; !ok {
+					log.Printf("lp2-observe: native app %s (%s, %s) is served", id, a.name, a.mode)
+					n.ordered = append(n.ordered, id)
+				}
+				n.known[id] = a
+			}
+			for len(n.ordered) > 4*nativeMaxApps {
+				delete(n.known, n.ordered[0])
+				n.ordered = n.ordered[1:]
+			}
+		} else {
+			log.Printf("lp2-observe: the node's discovery could not be read: %v", err)
+		}
+	}
+	if listed {
+		a, ok := n.listed[id]
+		return a, ok
+	}
+	a, ok := n.known[id]
+	return a, ok
+}
+
+// discoveryEntry is the part of the node's discovery read here.
+type discoveryEntry struct {
+	Runners []struct {
+		URL       string `json:"url"`
+		App       string `json:"app"`
+		Mode      string `json:"mode"`
+		PriceInfo struct {
+			PriceUSD json.Number `json:"price_usd"`
+			Unit     string      `json:"unit"`
+		} `json:"price_info"`
+	} `json:"runners"`
+}
+
+// fetch reads the native apps from the node's discovery: each runner whose
+// URL is /apps/<id>/app (single-shot) or /apps/<id>/session (persistent),
+// whose ID is not a built-in or listed app's, at the fixed price.
+func (n *natives) fetch() (map[string]nativeApp, error) {
+	resp, err := n.client.Get(n.disc)
+	if err != nil {
+		return nil, errors.New("no answer")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var entries []discoveryEntry
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 4<<20))
+	dec.UseNumber()
+	if err := dec.Decode(&entries); err != nil {
+		return nil, errors.New("not the discovery's JSON")
+	}
+	apps := map[string]nativeApp{}
+	for _, e := range entries {
+		for _, r := range e.Runners {
+			u, err := url.Parse(r.URL)
+			if err != nil {
+				continue
+			}
+			rest, ok := strings.CutPrefix(u.EscapedPath(), "/apps/")
+			if !ok {
+				continue
+			}
+			id, tail, _ := strings.Cut(rest, "/")
+			want := map[string]string{"app": "single-shot", "session": "persistent"}[tail]
+			if want == "" || r.Mode != want || !routeID.MatchString(id) || n.taken[id] || r.App == "" {
+				continue
+			}
+			price, ok := new(big.Rat).SetString(r.PriceInfo.PriceUSD.String())
+			if !ok || r.PriceInfo.Unit != "fixed" || price.Cmp(n.price) != 0 {
+				continue
+			}
+			if len(apps) < nativeMaxApps {
+				apps[id] = nativeApp{name: r.App, mode: want}
+			}
+		}
+	}
+	return apps, nil
+}
+
+// nativeRoute is what a request to a native app is: its ID and app, and
+// part "job", "reserve", "session" or "stop"; ok false when it is not one.
+func (o *observer) nativeRoute(r *http.Request) (id string, a nativeApp, part string, ok bool) {
+	if o.native == nil {
+		return "", a, "", false
+	}
+	p := r.URL.EscapedPath()
+	if len(p) > maxPath || len(r.URL.RawQuery) > maxQuery {
+		return "", a, "", false
+	}
+	rest, found := strings.CutPrefix(p, "/apps/")
+	if !found {
+		return "", a, "", false
+	}
+	id, rest, _ = strings.Cut(rest, "/")
+	if !routeID.MatchString(id) || o.native.taken[id] {
+		return "", a, "", false
+	}
+	get, post := r.Method == http.MethodGet, r.Method == http.MethodPost
+	var mode string
+	switch {
+	case rest == "app" || strings.HasPrefix(rest, "app/"):
+		part, mode, ok = "job", "single-shot", (get || post) && safeSubpath(strings.TrimPrefix(rest, "app"))
+	case rest == "session":
+		part, mode, ok = "reserve", "persistent", post && r.URL.RawQuery == "" && !r.URL.ForceQuery
+	default:
+		sid, tail, _ := strings.Cut(strings.TrimPrefix(rest, "session/"), "/")
+		if !strings.HasPrefix(rest, "session/") || !routeID.MatchString(sid) {
+			return "", a, "", false
+		}
+		switch {
+		case tail == "stop":
+			part, mode, ok = "stop", "persistent", post && r.URL.RawQuery == ""
+		case tail == "app" || strings.HasPrefix(tail, "app/"):
+			part, mode, ok = "session", "persistent", (get || post) && safeSubpath(strings.TrimPrefix(tail, "app"))
+		}
+	}
+	if !ok {
+		return "", a, "", false
+	}
+	// A job or a reservation is for an app the node lists now; a session's
+	// later requests may outlive its listing.
+	a, found = o.native.lookup(id, part == "job" || part == "reserve")
+	if !found || a.mode != mode {
+		return "", a, "", false
+	}
+	return id, a, part, true
+}
+
+// safeSubpath is "", "/" or "/<segment>[/<segment>…][/]" of unreserved
+// characters, with no "." or ".." segment.
+func safeSubpath(s string) bool {
+	if s == "" || s == "/" {
+		return true
+	}
+	s, ok := strings.CutPrefix(s, "/")
+	if !ok {
+		return false
+	}
+	for _, seg := range strings.Split(strings.TrimSuffix(s, "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsFunc(seg, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-._~", r))
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// title is what the job log writes as a native app's worker: its name, or
+// its ID when the name is not one that may be written.
+func title(id string, a nativeApp) string {
+	if len(a.name) <= 160 && appTitle.MatchString(a.name) {
+		return a.name
+	}
+	return id
+}

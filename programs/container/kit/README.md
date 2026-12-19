@@ -68,6 +68,10 @@ their query strings, and answer anything else with 404:
   where `<app>` is a lowercase name, for your own runners. Nothing below
   them. With `LP2_OBSERVE=0`, never route these: they would reach the
   node unchecked
+- only with `LP2_NATIVE_PAYERS` set: `GET` and `POST`
+  `/apps/<id>/app` and paths below it, `POST` `/apps/<id>/session`, `GET`
+  and `POST` `/apps/<id>/session/<session>/app` and paths below it, and
+  `POST` `/apps/<id>/session/<session>/stop`, for native runners
 
 Leave those requests and responses unchanged, and keep no access log of
 their headers or bodies. The kit's `Caddyfile` is a working example. The
@@ -195,6 +199,56 @@ check and apply. Gateways need to approve the new name.
 Keys and data stay in the `lp2-data` volume through all of this. Never
 `docker compose down -v`. A new kit version comes in a new folder: copy
 your `.env` and `runners.json` into it.
+
+## Native runners
+
+Off unless you set `LP2_NATIVE_PAYERS`. Native runners are unchanged
+Livepeer runners: they register with the node the way the node's own
+documentation describes, through its heartbeat with the node's runner
+registration secret, or as `[[Runners]]` tables in a standard
+`runners.toml`. They need no entry in `runners.json`. A runner's route ID
+(such as `r-a_2`) and its app name (such as `media/ffmpeg-info`) are the
+node's, as its discovery lists them.
+
+1. Make the registration secret once, in this folder, which stays yours
+   alone: `(umask 077; openssl rand -hex 32 | tr -d '\n' >native-runner.secret)`,
+   then `chmod 644 native-runner.secret` and `chmod 700 .`.
+2. In `.env`: `COMPOSE_FILE=compose.yml:compose.native.yml` (add the
+   media and word-count files when you use them),
+   `LP2_NATIVE_SECRET_FILE=./native-runner.secret`, and
+   `LP2_NATIVE_PAYERS=0x…`, the payer addresses whose tickets may pay for
+   native work, separated by commas.
+3. Attach runners:
+   - **Through the heartbeat.** A runner container with
+     `network_mode: "service:node"` mounts the `lp2-native-runner` secret
+     and registers at `http://127.0.0.1:18935` (the node's loopback; the
+     log's `ports:` line names it). `compose.native.yml` shows the
+     agent-apps tool-app this way: `ORCH_URL=http://127.0.0.1:18935`,
+     `ORCH_SECRET` read from the secret, `ADAPTER_URL` on loopback.
+   - **In `native-runners.toml`.** `[[Runners]]` tables as in the node's
+     `runners.example.toml`, with `RunnerURL` and `HealthURL` on
+     `127.0.0.1` or on a private address you grant.
+   - **On another Docker network or host.** Set `LP2_NATIVE_GRANTS` to
+     their private IPs, `IP:port` or CIDRs (at least /8), and list them in
+     `native-runners.toml`. The heartbeat stays on the node's loopback:
+     a runner elsewhere is listed by its table, not by its heartbeat.
+4. Price each app at the deployment's price, `0.999999` USD, unit `fixed`.
+   An app the node lists at any other price, or free, is not served.
+
+Paid requests reach the node only when their one ticket is signed by a
+payer in `LP2_NATIVE_PAYERS` and made out to your node; the price request
+(402) is answered to anyone, with nothing of the request passed on. Public
+routes are `GET|POST /apps/<id>/app[/<path>]` for a single-shot app, and
+for a persistent one `POST /apps/<id>/session` (paid), its requests at
+`GET|POST /apps/<id>/session/<session>/app[/<path>]` and
+`POST /apps/<id>/session/<session>/stop`. Registration, runner callbacks
+and the node's other routes are never public. Each paid job and session
+is a line in the job log, kind `runner`, by app name and route ID, with no
+content.
+
+`LP2_RELAY=0` turns off the built-in light relay and the join to the
+testnet's sender, so the node serves native runners alone. It still
+registers, publishes its address when asked and claims.
 
 ## Ticket catch-up
 

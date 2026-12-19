@@ -105,7 +105,7 @@ class Entrypoint(unittest.TestCase):
             "lp2-responder": "#!/bin/sh\nexec sleep 600\n",
             "livepeer-orchestrator": RECORDER.replace("@FLAGS@", "").replace("@CHECK@", ""),
             "lp2-explorer": RECORDER.replace("@FLAGS@", explorer).replace("@CHECK@", ""),
-            "lp2-observe": RECORDER.replace("@FLAGS@", "check-runners runners" if observe_check else "activity")
+            "lp2-observe": RECORDER.replace("@FLAGS@", "check-runners runners native-payers native-price" if observe_check else "activity")
                                   .replace("@CHECK@", OBSERVE_CHECK if observe_check else ""),
         }
         if not shutil.which("flock"):
@@ -261,6 +261,63 @@ class Entrypoint(unittest.TestCase):
         self.assertNotIn("--runners", explorer)
         self.assertFalse((self.data / "runners.json").exists())
         self.assertNotIn("your runner", said)
+
+    def test_native_runners_register_with_the_nodes_secret_and_are_served_to_their_payers(self):
+        secret = self.dir / "native.secret"
+        secret.write_text("s" * 64)
+        native = self.dir / "native.toml"
+        native.write_text('# mine\n[[Runners]]\nID = "r-a_2"\nApp = "media/ffmpeg-info"\n'
+                          'RunnerURL = "http://127.0.0.1:9100"\n[Runners.PriceInfo]\nPrice = 0.999999\n')
+        said = self.start(LP2_NATIVE_PAYERS=f"{PAYER},{SECRET_LOOKING}", LP2_NATIVE_SECRET_FILE=str(secret),
+                          LP2_NATIVE_RUNNERS=str(native), LP2_NATIVE_GRANTS="172.18.0.0/16,10.1.2.3:9000")
+        node = self.args("livepeer-orchestrator")
+        self.assertEqual(node[node.index("--bootstrap-secret-file") + 1], str(secret))
+        listen = node[node.index("--listen") + 1]
+        self.assertEqual(node[node.index("--runner-service-url") + 1], "http://" + listen)
+        self.assertTrue(listen.startswith("127.0.0.1:"))
+        self.assertEqual(node[node.index("--health-grants") + 1].split(",")[-3:], ["127.0.0.1", "172.18.0.0/16", "10.1.2.3:9000"])
+        self.assertEqual(node[node.index("--runner-grants") + 1], "127.0.0.1,172.18.0.0/16,10.1.2.3:9000")
+        self.assertIn('ID = "light"', self.toml())     # the relay stays on by default
+        self.assertIn('ID = "r-a_2"', self.toml())
+        observe = self.args("lp2-observe")
+        self.assertEqual(observe[observe.index("--native-payers") + 1], f"{PAYER},{SECRET_LOOKING}")
+        self.assertEqual(observe[observe.index("--native-price") + 1], "0.999999")
+        self.assertIn("served to 2 payer(s)", said)
+        self.assertNotIn("s" * 32, said)
+
+    def test_without_the_relay_the_node_serves_native_runners_alone(self):
+        secret = self.dir / "native.secret"
+        secret.write_text("s" * 64)
+        self.discovery.write_text("[]")
+        said = self.start(LP2_RELAY="0", LP2_NATIVE_PAYERS=PAYER, LP2_NATIVE_SECRET_FILE=str(secret))
+        self.assertIn("no light relay (LP2_RELAY=0)", said)
+        self.assertEqual(self.toml(), "")
+        node = self.args("livepeer-orchestrator")
+        self.assertNotIn("--runner-config", node)
+        self.assertIn("--bootstrap-secret-file", node)
+
+    def test_native_settings_that_are_refused(self):
+        secret = self.dir / "native.secret"
+        secret.write_text("s" * 64)
+        bad = self.dir / "bad.toml"
+        bad.write_text('Listen = "unsafe@0.0.0.0:1"\n[[Runners]]\n')
+        cases = [
+            (dict(LP2_NATIVE_PAYERS="0x12", LP2_NATIVE_SECRET_FILE=str(secret)), "entry 1 of LP2_NATIVE_PAYERS"),
+            (dict(LP2_NATIVE_PAYERS=f"{PAYER},{PAYER}", LP2_NATIVE_SECRET_FILE=str(secret)), "twice"),
+            (dict(LP2_NATIVE_PAYERS=PAYER), "no native runner can join"),
+            (dict(LP2_NATIVE_SECRET_FILE=str(secret)), "without LP2_NATIVE_PAYERS"),
+            (dict(LP2_NATIVE_PAYERS=PAYER, LP2_NATIVE_SECRET_FILE=str(secret), LP2_OBSERVE="0"), "set LP2_OBSERVE=1"),
+            (dict(LP2_NATIVE_PAYERS=PAYER, LP2_NATIVE_RUNNERS=str(bad)), "must start with a [[Runners]] table"),
+            (dict(LP2_RELAY="2"), "LP2_RELAY is not 1 or 0"),
+            (dict(LP2_NATIVE_PAYERS=PAYER, LP2_NATIVE_SECRET_FILE=str(secret), LP2_NATIVE_GRANTS="0.0.0.0/0"), "wider than /8"),
+            (dict(LP2_NATIVE_PAYERS=PAYER, LP2_NATIVE_SECRET_FILE=str(secret), LP2_NATIVE_GRANTS="evil.example"), "not IPs"),
+        ]
+        for extra, why in cases:
+            done = subprocess.run(["sh", str(ENTRYPOINT)], env=self.env(**extra), capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 1, extra)
+            self.assertIn(why, done.stdout + done.stderr)
+            self.assertNotIn(PAYER, done.stdout + done.stderr)
+            self.assertFalse((self.data / "keys").exists() and any((self.data / "keys").iterdir()), extra)
 
     def test_two_runners_then_a_rename_then_a_removal(self):
         self.write(runner("word-count", 19120), runner("echo-json", 19121, 3))

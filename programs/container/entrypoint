@@ -40,6 +40,15 @@
 # lp2-catchup with H once per check (README.md, "Ticket catch-up"), and
 # LP2_RUNNERS (the operator's runners file, read at each start: README.md,
 # "Your own runners").
+# Native runners (README.md, "Native runners"): LP2_NATIVE_PAYERS (1 to 8
+# payer addresses separated by commas) serves, through lp2-observe, the
+# apps that register with the node themselves at the deployment's price,
+# paid for by those payers only; LP2_NATIVE_SECRET_FILE (the node's runner
+# registration secret, a file) lets trusted runners in the node's network
+# register through the node's own heartbeat on its loopback, and
+# LP2_NATIVE_RUNNERS (a file of standard [[Runners]] tables) lists runners
+# on its loopback. LP2_RELAY (1 unless set) serves the light relay and
+# joins the testnet's sender; 0 serves neither.
 #
 # `lp2-node check-runners` checks LP2_RUNNERS with these same settings,
 # says what a start would serve, and exits: 0 valid, 1 refused, 2 could not
@@ -122,6 +131,9 @@ switch LP2_OBSERVE
 OBSERVE=$SWITCH
 switch LP2_MEDIA
 MEDIA=$SWITCH
+LP2_RELAY=${LP2_RELAY:-1}
+switch LP2_RELAY
+RELAY=$SWITCH
 ACTIVATE_URL=${LP2_ACTIVATE_URL:-}
 case $ACTIVATE_URL in
 '' | http://* | https://*) ;;
@@ -177,6 +189,68 @@ if [ -n "$CATCHUP_PAYERS$CATCHUP_BROKER" ]; then
         command -v "$c" >/dev/null || die "ticket catch-up is set, but this image has no $c: use an image that has it, or unset LP2_CATCHUP_PAYERS and LP2_CATCHUP_BROKER"
     done
     CATCHUP_COUNT=$n
+fi
+# Native runners: the payers, checked before any key is made and never
+# printed, and the two files, which must be readable and are never printed.
+NATIVE_PAYERS=${LP2_NATIVE_PAYERS:-}
+NATIVE_SECRET=${LP2_NATIVE_SECRET_FILE:-}
+NATIVE_RUNNERS=${LP2_NATIVE_RUNNERS:-}
+if [ -n "$NATIVE_PAYERS" ]; then
+    case $NATIVE_PAYERS in
+    ,* | *, | *,,* | *[!0-9a-fA-Fx,]*) die "LP2_NATIVE_PAYERS is not 1 to 8 addresses separated by one comma, with no spaces" ;;
+    esac
+    n=0
+    seen=
+    for p in $(printf '%s' "$NATIVE_PAYERS" | tr ',' ' '); do
+        n=$((n + 1))
+        is_address "$p" || die "entry $n of LP2_NATIVE_PAYERS is not an address (0x and 40 hex digits; separate by one comma, no spaces)"
+        p=$(printf '%s' "$p" | tr 'A-F' 'a-f')
+        case " $seen " in *" $p "*) die "LP2_NATIVE_PAYERS names one address twice" ;; esac
+        seen="$seen $p"
+    done
+    [ "$n" -le 8 ] || die "LP2_NATIVE_PAYERS names $n addresses: give 1 to 8"
+    NATIVE_COUNT=$n
+    [ -n "$NATIVE_SECRET$NATIVE_RUNNERS" ] || die "LP2_NATIVE_PAYERS is set, but no native runner can join: set LP2_NATIVE_SECRET_FILE, LP2_NATIVE_RUNNERS or both"
+    [ -n "$OBSERVE" ] || die "native runners need lp2-observe in front of the node, which checks each payer: set LP2_OBSERVE=1"
+    command -v lp2-observe >/dev/null && lp2-observe -h 2>&1 | grep -q -- '^ *-native-payers' ||
+        die "this image's lp2-observe cannot serve native runners: use an image that can, or unset LP2_NATIVE_PAYERS"
+elif [ -n "$NATIVE_SECRET$NATIVE_RUNNERS" ]; then
+    die "LP2_NATIVE_SECRET_FILE or LP2_NATIVE_RUNNERS is set without LP2_NATIVE_PAYERS: name the payers whose tickets native runners take"
+fi
+# Grants for native runners on a private network: IPs, IP:port or CIDRs no
+# wider than /8, which the node may reach for runners and their health.
+NATIVE_GRANTS=${LP2_NATIVE_GRANTS:-}
+if [ -n "$NATIVE_GRANTS" ]; then
+    [ -n "$NATIVE_PAYERS" ] || die "LP2_NATIVE_GRANTS is set without LP2_NATIVE_PAYERS"
+    case $NATIVE_GRANTS in
+    ,* | *, | *,,* | *[!0-9a-fA-F.:/,\[\]]*) die "LP2_NATIVE_GRANTS is not IPs, IP:port or CIDRs separated by one comma, with no spaces" ;;
+    esac
+    n=0
+    for g in $(printf '%s' "$NATIVE_GRANTS" | tr ',' ' '); do
+        n=$((n + 1))
+        case $g in */*)
+            bits=${g##*/}
+            case $bits in '' | *[!0-9]*) die "LP2_NATIVE_GRANTS entry $n is not a CIDR" ;; esac
+            [ "$bits" -ge 8 ] || die "LP2_NATIVE_GRANTS entry $n is wider than /8"
+            ;;
+        esac
+    done
+    [ "$n" -le 16 ] || die "LP2_NATIVE_GRANTS names $n grants: give at most 16"
+fi
+if [ -n "$NATIVE_SECRET" ]; then
+    [ -f "$NATIVE_SECRET" ] && [ -r "$NATIVE_SECRET" ] ||
+        die "LP2_NATIVE_SECRET_FILE is not a file uid $(id -u) can read"
+    [ "$(wc -c <"$NATIVE_SECRET")" -ge 32 ] || die "LP2_NATIVE_SECRET_FILE holds fewer than 32 bytes: make it with openssl rand -hex 32"
+fi
+if [ -n "$NATIVE_RUNNERS" ]; then
+    [ -f "$NATIVE_RUNNERS" ] && [ -r "$NATIVE_RUNNERS" ] || die "LP2_NATIVE_RUNNERS is not a file uid $(id -u) can read"
+    [ "$(wc -c <"$NATIVE_RUNNERS")" -le 65536 ] || die "LP2_NATIVE_RUNNERS is larger than 64 KiB"
+    # Only [[Runners]] tables and their own tables, so that it is appended
+    # whole to the node's runner file. The node checks the rest.
+    bad=$(grep -n '^[[:space:]]*\[' "$NATIVE_RUNNERS" | grep -v -E '^[0-9]+:[[:space:]]*(\[\[Runners\]\]|\[Runners\.(PriceInfo|GPU)\])[[:space:]]*(#.*)?$' | head -n 1 | cut -d: -f1)
+    [ -z "$bad" ] || die "LP2_NATIVE_RUNNERS line $bad: only [[Runners]] tables, with [Runners.PriceInfo] and [Runners.GPU], may be given"
+    first=$(grep -v -E '^[[:space:]]*(#.*)?$' "$NATIVE_RUNNERS" | head -n 1)
+    case $first in '' | '[[Runners]]'*) ;; *) die "LP2_NATIVE_RUNNERS must start with a [[Runners]] table" ;; esac
 fi
 # number sets NUMBER to the port $2 names, in decimal with no leading
 # zero, so that two spellings of one port compare equal, or stops: $1 says
@@ -427,6 +501,8 @@ if [ -f "$DATA/deployment.json" ]; then
     [ "$was" = "$CONTROLLER" ] || die "$DATA belongs to the deployment whose Controller is $was, not $CONTROLLER: use a new data folder for a new deployment"
 fi
 mv "$DATA/deployment.new" "$DATA/deployment.json"
+[ -z "$NATIVE_PAYERS" ] || paid_terms ||
+    die "native runners need a deployment whose jobs are paid: unit fixed, and a price, face value and winning probability that charge each job at least 1 wei"
 
 # The runners file, checked as a copy kept in the data folder, so that the
 # node, lp2-observe and the explorer read the same one, whatever happens to
@@ -657,7 +733,10 @@ log "H's bond of $bond_now wei counts for N in round $round"
 
 # 7. The node, serving lp2-responder.
 printf '%s' "$LP2_RPC_URL" >"$DATA/node/rpc-url"
-cat >"$DATA/node/runners.toml" <<EOF
+: >"$DATA/node/runners.toml"
+HEALTH_GRANTS=
+if [ -n "$RELAY" ]; then
+    cat >>"$DATA/node/runners.toml" <<EOF
 [[Runners]]
 ID = "light"
 RunnerURL = "http://$RESPONDER"
@@ -672,7 +751,8 @@ Price = $PRICE
 Currency = "USD"
 Unit = "$UNIT"
 EOF
-HEALTH_GRANTS=$RESPONDER
+    HEALTH_GRANTS=$RESPONDER
+fi
 if [ -n "$MEDIA" ]; then
     cat >>"$DATA/node/runners.toml" <<EOF
 [[Runners]]
@@ -689,7 +769,7 @@ Price = $PRICE
 Currency = "USD"
 Unit = "$UNIT"
 EOF
-    HEALTH_GRANTS=$HEALTH_GRANTS,$MEDIA_RUNNER
+    HEALTH_GRANTS=${HEALTH_GRANTS:+$HEALTH_GRANTS,}$MEDIA_RUNNER
 fi
 # The operator's runners, each at its sidecar's loopback port, at the light
 # runner's price.
@@ -710,15 +790,37 @@ Price = $PRICE
 Currency = "USD"
 Unit = "$UNIT"
 EOF
-    HEALTH_GRANTS=$HEALTH_GRANTS,127.0.0.1:$rport
+    HEALTH_GRANTS=${HEALTH_GRANTS:+$HEALTH_GRANTS,}127.0.0.1:$rport
 done <<EOF
 $RUNNERS
 EOF
-started lp2-responder --listen "$RESPONDER" >>"$DATA/logs/responder.log" 2>&1
+# The operator's native runners, on the node's loopback: their tables as
+# given, which the node checks, with their health on loopback.
+if [ -n "$NATIVE_RUNNERS" ]; then
+    cat "$NATIVE_RUNNERS" >>"$DATA/node/runners.toml"
+    printf '\n' >>"$DATA/node/runners.toml"
+    HEALTH_GRANTS=${HEALTH_GRANTS:+$HEALTH_GRANTS,}127.0.0.1
+fi
+if [ -n "$NATIVE_GRANTS" ]; then
+    HEALTH_GRANTS=${HEALTH_GRANTS:+$HEALTH_GRANTS,}$NATIVE_GRANTS
+    log "native runners: the node may reach runners at $NATIVE_GRANTS"
+fi
+set --
+[ ! -s "$DATA/node/runners.toml" ] || set -- --runner-config "$DATA/node/runners.toml"
+[ -z "$HEALTH_GRANTS" ] || set -- "$@" --health-grants "$HEALTH_GRANTS"
+# Native runners register through the node's heartbeat with its secret, at
+# the node's own loopback address, which the node gives them for callbacks.
+if [ -n "$NATIVE_SECRET" ]; then
+    set -- "$@" --bootstrap-secret-file "$NATIVE_SECRET" --runner-service-url "http://${NODE_LISTEN#unsafe@}"
+    log "native runners: trusted runners in the node's network register at http://${NODE_LISTEN#unsafe@}/runners/heartbeat with the registration secret in LP2_NATIVE_SECRET_FILE"
+fi
+[ -z "$NATIVE_RUNNERS" ] || log "native runners: the node lists the [[Runners]] tables of LP2_NATIVE_RUNNERS"
+[ -z "$NATIVE_PAYERS" ] || log "native runners: apps the node lists at $PRICE USD $UNIT are served to $NATIVE_COUNT payer(s), paid for by their tickets only"
+[ -z "$RELAY" ] || started lp2-responder --listen "$RESPONDER" >>"$DATA/logs/responder.log" 2>&1
 log "starting the node: orchestrator on ${NODE_LISTEN#unsafe@} for $LP2_PUBLIC_URL"
 started livepeer-orchestrator --config= --network lp2-testnet --data-dir "$DATA/node" \
     --listen "$NODE_LISTEN" --service-url "$LP2_PUBLIC_URL" --metrics-listen "$METRICS" \
-    --runner-config "$DATA/node/runners.toml" --runner-grants 127.0.0.1 --health-grants "$HEALTH_GRANTS" \
+    "$@" --runner-grants "127.0.0.1${NATIVE_GRANTS:+,$NATIVE_GRANTS}" \
     --keystore-file "$KEYS/node.json" --keystore-password-file "$KEYS/password" \
     --rpc-url-file "$DATA/node/rpc-url" --chain-id "$CHAIN_ID" --controller-address "$CONTROLLER" \
     --redeemer-db "$DATA/node/payments.sqlite" --wei-per-usd "$WEI_PER_USD" --ticket-face-value "$FACE" \
@@ -726,17 +828,25 @@ started livepeer-orchestrator --config= --network lp2-testnet --data-dir "$DATA/
 if [ -n "$OBSERVE" ]; then
     set --
     [ -z "$RUNNERS" ] || set -- --runners "$DATA/runners.json"
+    [ -z "$NATIVE_PAYERS" ] || set -- "$@" --native-payers "$NATIVE_PAYERS" --native-price "$PRICE"
     started lp2-observe --listen "0.0.0.0:$PORT" --upstream "http://$NODE_LISTEN" --node "$N" \
         --activity "$DATA/activity.jsonl" "$@" >>"$DATA/logs/observe.log" 2>&1
     log "lp2-observe on 0.0.0.0:$PORT keeps the job log in $DATA/activity.jsonl"
 fi
+# Up: with the relay, once the node lists it; without, once it answers.
+UP='any(.[]; any(.runners[]?; .app == "light"))'
+[ -n "$RELAY" ] || UP='type == "array"'
 n=0
-until curl -fsS --max-time 5 "http://127.0.0.1:$PORT/discovery" 2>/dev/null | jq -e 'any(.[]; any(.runners[]?; .app == "light"))' >/dev/null; do
+until curl -fsS --max-time 5 "http://127.0.0.1:$PORT/discovery" 2>/dev/null | jq -e "$UP" >/dev/null; do
     n=$((n + 1))
-    [ "$n" -lt 60 ] || die "the node did not list its runner on port $PORT within 120 s; see $DATA/logs"
+    [ "$n" -lt 60 ] || die "the node did not answer its discovery on port $PORT within 120 s; see $DATA/logs"
     pause 2
 done
-log "the node is up: its discovery lists lp2-responder"
+if [ -n "$RELAY" ]; then
+    log "the node is up: its discovery lists lp2-responder"
+else
+    log "the node is up, with no light relay (LP2_RELAY=0): it does not join the testnet's sender"
+fi
 # Which of the operator's runners the node lists now: one whose sidecar
 # does not answer its health is listed once it does.
 if [ -n "$RUNNERS" ]; then
@@ -844,7 +954,9 @@ while :; do
     for p in $CHILDREN; do
         kill -0 "$p" 2>/dev/null || die "a program exited (see $DATA/logs); the container stops so that it is restarted"
     done
-    if [ -z "$joined" ]; then
+    if [ -z "$joined" ] && [ -z "$RELAY" ]; then
+        joined=1
+    elif [ -z "$joined" ]; then
         if out=$(stake node join "$SENDER" "$LP2_PUBLIC_URL" 2>&1); then
             joined=1
             log "$out"

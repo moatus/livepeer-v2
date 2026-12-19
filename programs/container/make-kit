@@ -34,7 +34,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
-FILES = ["compose.yml", "Caddyfile", "env.example", "README.md", "NOTICE", "runners.json", "compose.word-count.yml"]
+FILES = ["compose.yml", "Caddyfile", "env.example", "README.md", "NOTICE", "runners.json", "compose.word-count.yml",
+         "compose.native.yml", "native-runners.toml"]
 # The example runner's source, built by Compose from the kit's word-count/.
 WORD_COUNT = {f"word-count/{f}": HERE / "word-count" / f for f in (".dockerignore", "Dockerfile", "word_count.py")}
 # The license texts ship as they are: this repository's and the upstream node's.
