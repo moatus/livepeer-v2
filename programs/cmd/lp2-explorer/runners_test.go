@@ -209,7 +209,9 @@ func TestActivityHasRunners(t *testing.T) {
 	}
 }
 
+// runnerJobLine is a word-count job on a ticket of its own, which the
+// preview settles at block 171.
 func runnerJobLine() string {
 	return jobLine("runner-job", map[string]any{"source": "node", "via": "Orchestrator", "kind": "runner", "worker": "word-count",
-		"input": "", "output": "", "ticket": ticketOf(160)})
+		"input": "", "output": "", "ticket": ticketOf(171)})
 }

@@ -328,7 +328,7 @@ func TestPreviewOperator(t *testing.T) {
 	}
 	f := readyFake()
 	f.chainID = 421614
-	f.logs = scopeLogs()
+	f.logs = append(scopeLogs(), settled(171, 3, nodeAt, 1_000_000, 500_000, 500_000))
 	if os.Getenv("LP2_EXPLORER_PREVIEW_STATE") == "setup" {
 		f.operators = nil
 		f.uris = map[common.Address]string{nodeAt: ""}
