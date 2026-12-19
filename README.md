@@ -253,6 +253,14 @@ runs it for its own node. With `--activity FILE`, a log of the jobs an app
 finished, it also has an Activity page: each job, and the settlement the
 index holds for that job's ticket.
 
+The Activity page lists 12 jobs and totals the latest 100. By default,
+receipt links work for the newest 1,000 jobs. A public explorer can add
+`--activity-history` alongside `--activity FILE` to retain links to another
+20,000 jobs. These older receipts omit the request, response and image.
+The explorer rebuilds the history from the same log on restart. Keep the
+log intact. The flag does not change what the sender writes to disk.
+Operator mode keeps its usual 1,000-job limit.
+
 ## Deploy to a public test chain
 
 `demo/public-run` deploys to a chain it does not control, such as Arbitrum

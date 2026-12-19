@@ -370,6 +370,7 @@ type ActivityDoc struct {
 	Kind      string        `json:"kind"`
 	Paused    bool          `json:"paused"`
 	Pinned    bool          `json:"pinned"`
+	Archived  bool          `json:"archived,omitempty"` // the selected receipt no longer includes job content
 	Warning   string        `json:"warning"`
 	Window    int           `json:"window"`
 	Total     int           `json:"total"`
@@ -525,7 +526,7 @@ func (e *explorer) activityDoc(v served, q url.Values) (doc ActivityDoc, found b
 			if selected = e.activity.earlier(q.Get("id")); selected == nil {
 				return doc, false
 			}
-			doc.Warning = strings.TrimSpace(doc.Warning + fmt.Sprintf(" This job is older than the newest %d, so what it was sent and answered is no longer kept.", activityKeep))
+			doc.Archived = true
 		}
 	} else if len(recent) > 0 {
 		selected = recent[0]

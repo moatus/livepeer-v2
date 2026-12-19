@@ -75,7 +75,7 @@
     </section>
     <section class="activity-detail" id="request" aria-labelledby="request-title">
       <div class="activity-bar">
-        <h2 id="request-title">{{if .Doc.Pinned}}Selected request{{else}}Latest request{{end}}</h2>
+        <h2 id="request-title">{{if .Doc.Archived}}Archived receipt{{else if .Doc.Pinned}}Selected request{{else}}Latest request{{end}}</h2>
         {{if .Doc.Pinned}}<a class="activity-follow" href="/activity{{if .Doc.Kind}}?kind={{.Doc.Kind}}{{end}}">Follow latest <span aria-hidden="true">↗</span></a>{{end}}
       </div>
       {{with .Doc.Selected}}
@@ -87,6 +87,7 @@
           {{if or $.Operator (not .Output)}}<p class="activity-success">Completed · HTTP {{.Status}}</p>{{else}}
           <p class="activity-output">{{if eq .Kind "classification"}}<span>Predicted topic</span>{{else if eq .Kind "hello"}}<span>Runner response</span>{{end}}<strong>{{.Output}}</strong></p>{{end}}
           {{else}}<p class="warn">Request failed{{if .Status}} · HTTP {{.Status}}{{end}}</p>{{if not $.Operator}}{{with .Output}}<p>{{.}}</p>{{end}}{{end}}{{end}}
+          {{if $.Doc.Archived}}<p class="sub">This receipt omits the request and response content.</p>{{end}}
         </div>
         <dl class="activity-facts">
           <div><dt>App</dt><dd><a href="/apps/{{.Payer.Address.Hex}}">{{template "activity-name" .Payer}}</a></dd></div>

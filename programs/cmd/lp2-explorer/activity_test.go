@@ -361,6 +361,12 @@ func TestOlderJobsStayNameableWithHistory(t *testing.T) {
 	}
 	// The list and its figures are the same either way.
 	a, b := activityOf(t, plainE, ""), activityOf(t, e, "")
+	if a.Archived || b.Archived {
+		t.Error("a current request was marked as archived")
+	}
+	if first := activityOf(t, e, "id=first"); !first.Archived || first.Warning != "" {
+		t.Errorf("an older receipt should have a label without a warning: %q", first.Warning)
+	}
 	if a.Total != activityWindow || len(a.Rows) != activityRows || a.Total != b.Total || a.Settled != b.Settled || a.Pending != b.Pending ||
 		a.NoTicket != b.NoTicket || a.Warning != b.Warning || a.Rows[0].ID != "again" || b.Rows[0].ID != "again" || a.Settled != 0 {
 		t.Errorf("the newest jobs differ: %+v\n%+v", a, b)
@@ -381,7 +387,7 @@ func TestOlderJobsStayNameableWithHistory(t *testing.T) {
 		s := first.Selected
 		if s.ID != "first" || !s.Settled || s.Gross.big().Int64() != 1_000_000 || s.Block != 150 || s.Reused ||
 			s.Input != "" || s.Output != "" || s.Image != "" || s.Ticket != ticketOf(150) ||
-			!strings.Contains(first.Warning, "older than the newest 1000") || first.Total != activityWindow {
+			!first.Archived || first.Total != activityWindow {
 			t.Errorf("the old settled job: %+v %q", s, first.Warning)
 		}
 		if s := activityOf(t, e, "id=other-payer").Selected; s.Settled || s.Reused {
@@ -391,10 +397,11 @@ func TestOlderJobsStayNameableWithHistory(t *testing.T) {
 			t.Errorf("a later job with the old ticket: %+v", s)
 		}
 		page := serveOne(h, httptest.NewRequest("GET", "/activity?id=first", nil))
-		if page.Code != http.StatusOK || strings.Contains(page.Body.String(), "secret") || !strings.Contains(page.Body.String(), "1 USDC") {
+		if page.Code != http.StatusOK || strings.Contains(page.Body.String(), "secret") || !strings.Contains(page.Body.String(), "1 USDC") ||
+			!strings.Contains(page.Body.String(), "Archived receipt") || !strings.Contains(page.Body.String(), "omits the request and response") {
 			t.Errorf("the old job's page: %d", page.Code)
 		}
-		if m := getJSON(t, h, "/activity.json?id=first"); m["selected"].(map[string]any)["gross_usdc_micro"] != "1000000" {
+		if m := getJSON(t, h, "/activity.json?id=first"); m["archived"] != true || m["selected"].(map[string]any)["gross_usdc_micro"] != "1000000" {
 			t.Errorf("its JSON: %v", m)
 		}
 		if w := serveOne(h, httptest.NewRequest("GET", "/activity/image?id=first", nil)); w.Code != http.StatusNotFound {

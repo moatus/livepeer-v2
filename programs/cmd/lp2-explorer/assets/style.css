@@ -381,7 +381,7 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
 .activity-receipt > * { padding: 17px 20px; }
 .activity-receipt > * + * { border-top: 1px solid var(--hairline); }
 .activity-receipt p { margin: 10px 0 0; }
-.activity-result > .activity-pair span, .activity-settlement p, .activity-facts dt, .activity-proof dt {
+.activity-result > .activity-pair span, .activity-result .sub, .activity-settlement p, .activity-facts dt, .activity-proof dt {
   color: var(--muted-foreground);
 }
 .activity-result .activity-pair span { white-space: nowrap; }
