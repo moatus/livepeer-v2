@@ -18,6 +18,17 @@
 //	GET or HEAD /discovery
 //	POST /apps/light/app[/<path>]   kind relay, worker light
 //	POST /apps/media/app[/<path>]   kind media, worker media
+//	POST /apps/<app>/app[/]         kind runner, worker <app>, for each app
+//	                                the --runners file lists
+//
+// A listed app is paid for by its own payers only. Its paid request goes
+// on only when the one ticket is signed by a payer the file lists for it,
+// and is refused here otherwise. Its unpaid request, which asks the node
+// for a payment challenge (402), goes on with no body and only the payer
+// header; should the node answer it with anything but a 402 or its own
+// refusal, the app is unpriced and the answer is not passed on. The file
+// is read once, at start: a change takes a restart, and any fault in it
+// stops the program. --check-runners FILE checks a file and exits.
 //
 // The node's runner and session routes stay closed: behind this program
 // every caller reaches the node from loopback, which the node trusts for
@@ -45,6 +56,8 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -52,10 +65,15 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-// app is a runner app the observer passes paid jobs to.
-type app struct{ kind, worker string }
+// app is a runner app the observer passes paid jobs to. payers, set for an
+// app the runners file lists, are the only signers whose tickets it takes;
+// nil for a built-in app, which takes any.
+type app struct {
+	kind, worker string
+	payers       map[common.Address]bool
+}
 
-var apps = map[string]app{
+var builtin = map[string]app{
 	"light": {kind: "relay", worker: "light"},
 	"media": {kind: "media", worker: "media"},
 }
@@ -79,8 +97,17 @@ func main() {
 	upstream := flag.String("upstream", "", "the node's orchestrator on loopback, such as http://127.0.0.1:18935")
 	node := flag.String("node", "", "the node's address, 0x and 40 hex digits: the recipient a recorded ticket must name")
 	activity := flag.String("activity", "", "the file the lines are appended to")
+	runners := flag.String("runners", "", "optional: the operator's runners file, read once at start")
+	check := flag.String("check-runners", "", "check this runners file, print the result and exit")
 	flag.Parse()
-	o, err := setup(*listen, *upstream, *node, *activity)
+	if flag.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "lp2-observe: unexpected argument", flag.Arg(0))
+		os.Exit(64)
+	}
+	if *check != "" {
+		os.Exit(checkRunners(*check, *listen, *upstream))
+	}
+	o, err := setup(*listen, *upstream, *node, *activity, *runners)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "lp2-observe:", err)
 		os.Exit(64)
@@ -95,15 +122,16 @@ func main() {
 		defer cancel()
 		srv.Shutdown(shut)
 	}()
-	log.Printf("lp2-observe: serving on %s for node %s at %s; recording to %s", *listen, o.node.Hex(), o.upstream, *activity)
+	log.Printf("lp2-observe: serving on %s for node %s at %s; recording to %s; apps %s", *listen, o.node.Hex(), o.upstream, *activity, appList(o.apps))
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("lp2-observe: %v", err)
 	}
 }
 
-func setup(listen, upstream, node, activity string) (*observer, error) {
-	if _, _, err := net.SplitHostPort(listen); err != nil {
-		return nil, fmt.Errorf("--listen %q is not an address and port", listen)
+func setup(listen, upstream, node, activity, runners string) (*observer, error) {
+	lport, err := listenPort(listen)
+	if err != nil {
+		return nil, err
 	}
 	u, err := loopback(upstream)
 	if err != nil {
@@ -115,7 +143,67 @@ func setup(listen, upstream, node, activity string) (*observer, error) {
 	if activity == "" {
 		return nil, errors.New("--activity is required")
 	}
-	return newObserver(u, common.HexToAddress(node), &file{path: activity}), nil
+	var extra []runner
+	if runners != "" {
+		uport, _ := strconv.Atoi(u.Port())
+		if extra, err = readRunners(runners, lport, uport); err != nil {
+			return nil, err
+		}
+	}
+	return newObserver(u, common.HexToAddress(node), &file{path: activity}, extra), nil
+}
+
+// checkRunners is --check-runners: 0 the file is valid, 1 it is not, 64
+// --listen or --upstream, when given, is not one.
+func checkRunners(path, listen, upstream string) int {
+	var taken []int
+	if listen != "" {
+		p, err := listenPort(listen)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "lp2-observe:", err)
+			return 64
+		}
+		taken = append(taken, p)
+	}
+	if upstream != "" {
+		u, err := loopback(upstream)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "lp2-observe:", err)
+			return 64
+		}
+		p, _ := strconv.Atoi(u.Port())
+		taken = append(taken, p)
+	}
+	rs, err := readRunners(path, taken...)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "lp2-observe:", err)
+		return 1
+	}
+	names := make([]string, len(rs))
+	for i, r := range rs {
+		names[i] = r.app
+	}
+	fmt.Printf("runners: %d valid: %s\n", len(rs), strings.Join(names, ", "))
+	return 0
+}
+
+func listenPort(listen string) (int, error) {
+	_, p, err := net.SplitHostPort(listen)
+	n, perr := strconv.Atoi(p)
+	if err != nil || perr != nil || n < 0 || n > 65535 {
+		return 0, fmt.Errorf("--listen %q is not an address and port", listen)
+	}
+	return n, nil
+}
+
+// appList is the apps served, by name, for the start-up log.
+func appList(apps map[string]app) string {
+	names := make([]string, 0, len(apps))
+	for id := range apps {
+		names = append(names, id)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 // loopback is --upstream: http, a loopback IP and a port, and nothing else.
