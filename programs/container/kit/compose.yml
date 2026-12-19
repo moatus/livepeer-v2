@@ -21,9 +21,12 @@ services:
       LP2_CATCHUP_PAYERS: ${LP2_CATCHUP_PAYERS:-}
       LP2_CATCHUP_BROKER: ${LP2_CATCHUP_BROKER:-}
       LP2_EXPLORER_LISTEN: 0.0.0.0:8080
+      LP2_RUNNERS: /kit/runners.json
     volumes:
       - lp2-data:/data
       - ./deployment.json:/kit/deployment.json:ro
+      # Your own runners, read at each start (README.md, "Your own runners").
+      - ./runners.json:/kit/runners.json:ro
     # Both on the host's loopback only: the node for Caddy below or your own
     # reverse proxy, the explorer for you. The node's metrics and runners
     # listen inside the container and are never published.
@@ -49,6 +52,8 @@ services:
     depends_on: [node]
     environment:
       LP2_HOSTNAME: ${LP2_HOSTNAME:?set LP2_HOSTNAME in .env (copy env.example to .env)}
+      # Your own runners' routes pass only to lp2-observe (Caddyfile).
+      LP2_OBSERVE: ${LP2_OBSERVE:-1}
     ports:
       - ${LP2_HTTP_PORT:-80}:80
       - ${LP2_HTTPS_PORT:-443}:443

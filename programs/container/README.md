@@ -328,17 +328,72 @@ operator.
 | `LP2_ACTIVATE_URL` | Optional: where to ask for sponsored test ETH for both keys (`lp2-activate`). Asked only while a key holds no ETH and no grant is recorded in `/data/activation`; an outage, a spent budget or a grant still being sent is asked again after 1 minute, doubling to 30; a refusal, such as a key granted before, is not asked again until a restart. Funding the keys yourself works at any time. Unset, nothing is asked |
 | `LP2_OBSERVE` | Optional: `1` puts `lp2-observe` in front of the node on the public port, with the node on loopback port 18935. It keeps a log of the jobs served, with no request or response content, in `/data/activity.jsonl`, which the explorer shows, with the operator's view where the explorer has one. In an image without `lp2-observe` the container stops before it makes a key and says so; `0`, the same as unset, serves without it |
 | `LP2_MEDIA` | Optional: `1` lists a second runner, app `media`, at `127.0.0.1:19090`, capacity 1, at the same price as the light one. The media gate, sharing the container's network, serves it (`programs/media-gate/compose.media.yml`) |
+| `LP2_RUNNERS` | Optional: the operator's runners file, a path; the kit sets it to its `runners.json`. Read at each start and checked whole with `lp2-observe --check-runners`, plus the node's own ports; a valid file with runners is kept as `/data/runners.json`, and the node lists each runner at the light runner's price, `lp2-observe --runners` and the explorer read that copy. Unset, empty (`{"runners":[]}`) or refused, the node serves its built-in runners only, and the log says why a file was refused. Needs `LP2_OBSERVE=1`. See "Your own runners" |
 | `LP2_CATCHUP_PAYERS` | Optional, with `LP2_CATCHUP_BROKER`: 1 or 2 payer addresses, separated by one comma with no spaces. Both set, on chain 421614 only, each check runs `lp2-catchup` with H once, after claims and withdrawals, cut off after 180 s: it redeems at most one winning ticket of those payers that the node holds back behind an earlier mined one, with at most one transaction. Set alone, not an address, more than 2, or on another chain, the container stops before it makes a key. Empty, the same as unset, never runs it. See "Ticket catch-up" in `kit/README.md` |
 | `LP2_CATCHUP_BROKER` | Optional, with `LP2_CATCHUP_PAYERS`: the Broker's address the tickets are redeemed at |
 | `LP2_TEST_HOLD` | For tests only: `approved`, `started` or `claimed` stops the run after that step, so a test can kill it there |
 | `LP2_TEST_ACTIVATE_WAIT` | For tests only: seconds before sponsored test ETH is asked for again the first time, 60 unless set |
 
+## Your own runners
+
+`LP2_RUNNERS` names a file of the operator's own single-shot apps:
+
+```json
+{"runners":[{"app":"word-count","port":19120,"capacity":1,"payers":["0x<40 hex>"]}]}
+```
+
+At each start the container copies it into `/data/runners.new` and checks
+the copy with `lp2-observe --check-runners`, given the node's public and
+loopback ports; it also refuses a port of the explorer, the responder or
+the node's metrics. The rules are `lp2-observe`'s, so the two never
+disagree: at most 8 runners, an app name `^[a-z][a-z0-9-]{0,31}$` not
+ending in `-` and not reserved, a port from 19100 to 29999, capacity 1 to
+8, one or more payers, no other field. A valid file becomes
+`/data/runners.json`, and each runner is one more node runner:
+
+```toml
+[[Runners]]
+ID = "word-count"
+RunnerURL = "http://127.0.0.1:19120"
+App = "word-count"
+Mode = "single-shot"
+Status = "ready"
+Capacity = 1
+HealthURL = "http://127.0.0.1:19120/health"
+HealthCode = 200
+[Runners.PriceInfo]   # the light runner's price
+```
+
+with `127.0.0.1:<port>` added to the node's health grants. `lp2-observe`
+gets `--runners /data/runners.json`: it passes `POST /apps/<app>/app[/]`
+for a listed app only, and a paid one only when the ticket's signer is one
+of that app's payers. The explorer gets `--runner-port` and `--runners`
+where it takes them. Without `LP2_OBSERVE=1`, or with a refused file or an
+image whose `lp2-observe` cannot check one, nothing of the file is used:
+the node, the observer and the explorer start as they would without it,
+and the log says why. The file's text is never logged, only a valid
+file's apps and ports.
+
+`lp2-node check-runners` (in the kit, `docker compose run --rm --no-deps
+node check-runners`) runs the same check with the same settings, says
+what a start would list and exits 0 valid, 1 refused, 2 could not check.
+It touches no key and no data.
+
+`word-count/` is an example runner: `docker build -t lp2-word-count
+programs/container/word-count`, run with `network_mode: service:<node>`
+and `WORD_COUNT_LISTEN=127.0.0.1:<port>` (the kit's
+`compose.word-count.yml`). `./check` beside this file tests the
+entrypoint's handling of the file with stand-ins for the programs it
+starts, and the example runner.
+
 ## The Compose kit
 
 `kit/` holds the Compose kit an operator downloads: `compose.yml` runs this
 image from a named volume, with the deployment file inside the kit and its
-SHA-256 pinned, the node and the explorer on the host's loopback only, and
-optional automatic HTTPS from Caddy in front of the node. Its `README.md`
+SHA-256 pinned, the node and the explorer on the host's loopback only, the
+operator's `runners.json` (empty as shipped), and optional automatic HTTPS
+from Caddy in front of the node, which passes the operator's own apps'
+routes only while `LP2_OBSERVE` is 1. Its `README.md`
 is the operator's guide. `make-kit` releases both:
 
 ```sh

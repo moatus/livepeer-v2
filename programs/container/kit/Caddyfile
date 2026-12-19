@@ -6,6 +6,10 @@
 #	GET or HEAD /discovery
 #	POST /apps/light/app[/<path>]
 #	POST /apps/media/app[/<path>]
+#	POST /apps/<app>/app[/]   your own runners (runners.json), only while
+#	                          LP2_OBSERVE is 1: lp2-observe then answers
+#	                          an app it does not list with 404 and checks
+#	                          each payer, so no other app reaches the node
 #
 # Anything else is answered 404 here. The explorer, the node's metrics and
 # its runners are never reachable through it. No access log is kept: add
@@ -19,10 +23,18 @@
 		method POST
 		path_regexp ^/apps/(light|media)/app(/[A-Za-z0-9._~-]*[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*/?$
 	}
+	@runner {
+		method POST
+		path_regexp ^/apps/[a-z]([a-z0-9-]{0,30}[a-z0-9])?/app/?$
+		expression `"{$LP2_OBSERVE:1}" == "1"`
+	}
 	handle @discovery {
 		reverse_proxy node:8935
 	}
 	handle @job {
+		reverse_proxy node:8935
+	}
+	handle @runner {
 		reverse_proxy node:8935
 	}
 	handle {

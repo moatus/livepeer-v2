@@ -62,6 +62,10 @@ their query strings, and answer anything else with 404:
 
 - `GET` and `HEAD` `/discovery`
 - `POST` `/apps/light/app` and `/apps/media/app`, and any path below them
+- only with `LP2_OBSERVE=1`: `POST` `/apps/<app>/app` and `/apps/<app>/app/`,
+  where `<app>` is a lowercase name, for your own runners. Nothing below
+  them. With `LP2_OBSERVE=0`, never route these: they would reach the
+  node unchecked
 
 Leave those requests and responses unchanged, and keep no access log of
 their headers or bodies. The kit's `Caddyfile` is a working example. The
@@ -104,6 +108,79 @@ forwards only valid work to your private GPU worker at
 holding the shared secret, readable by uid 10002. Nothing of it is
 published.
 
+## Your own runners
+
+Besides the built-in light relay (and media), the node can serve apps of
+your own: small single-shot HTTP JSON services that you run beside it, at
+the same price per job as the light relay. You list them in `runners.json`
+beside `compose.yml`. The kit ships it empty, `{"runners":[]}`, which
+serves the built-in runners only. The file is yours: the container reads
+it at each start and never changes it.
+
+```json
+{"runners":[{"app":"word-count","port":19120,"capacity":1,"payers":["0x<40 hex>"]}]}
+```
+
+- `app`: the name apps call it by, `POST https://<LP2_HOSTNAME>/apps/<app>/app`.
+  Lowercase letters, digits and `-`, starting with a letter and not ending
+  with `-`, at most 32. These are reserved: light, media, chat,
+  hello-world, relay, runner, frame, metadata, classification, hello,
+  discovery.
+- `port`: where your runner listens on the node's loopback, 19100 to
+  29999, one port per runner.
+- `capacity`: jobs at once, 1 to 8.
+- `payers`: the only payer addresses whose tickets may run this app. Any
+  other payer may ask the price, and is refused before the node or your
+  runner sees the job. Not the zero address, none twice.
+
+At most 8 runners. Any other field, a wrong type or a duplicate refuses
+the whole file. A runner is a container that shares the node's network
+(`network_mode: "service:node"`), listens on `127.0.0.1:<port>` only,
+answers `GET /health` with 200 and a job at `POST /`, and publishes no
+port. Your own runners need the job log, `LP2_OBSERVE=1` (the default):
+it is what checks each payer, and Caddy passes your apps' routes to it
+only then.
+
+**The example: word-count.** `compose.word-count.yml` runs a small
+counter from `word-count/` (Python's standard library, on a pinned
+image). It answers `{"text":"Livepeer works now"}` with
+`{"words":3,"characters":18}`, keeps nothing, holds no key and has no
+volume. To serve it:
+
+1. In `.env`, uncomment `COMPOSE_FILE=compose.yml:compose.word-count.yml`
+   (with media too: `compose.yml:compose.media.yml:compose.word-count.yml`).
+2. List it in `runners.json` with your payers, at port 19120 (or the
+   `LP2_WORD_COUNT_PORT` you set).
+3. Check, then apply, as below. Compose builds it on the first `up`.
+
+**Change the file, check it, apply it.** Edit a copy and move it into
+place, so a half-written file is never read:
+
+```sh
+cp runners.json runners.json.new
+# edit runners.json.new
+mv runners.json.new runners.json
+docker compose run --rm --no-deps node check-runners
+docker compose up -d --force-recreate
+docker compose logs node | grep runner
+```
+
+`check-runners` reads `runners.json` with your current settings and says
+`valid: the node will list …` (exit 0) or `refused: <why>` (exit 1). It
+touches no key and no data. `--force-recreate` makes the node read the new
+file and makes every runner sharing its network again with it; a plain
+`docker compose restart` keeps reading the file as it was when the
+container was made. The log then says `your runner <app>: …` for each, and
+whether the node lists it yet: a runner is listed once its `GET /health`
+answers. A file refused at start is never served in part: the log says
+`your runners are NOT served` and why, and the node serves its built-in
+runners as before. To remove a runner, take it out of `runners.json` and
+of `COMPOSE_FILE`, and apply. Renaming one is a removal and an addition.
+
+Keys and data stay in the `lp2-data` volume through all of this. Never
+`docker compose down -v`. A new kit version comes in a new folder: copy
+your `.env` and `runners.json` into it.
+
 ## Ticket catch-up
 
 Off unless you set both `LP2_CATCHUP_PAYERS` and `LP2_CATCHUP_BROKER`.
@@ -145,7 +222,7 @@ the node it was made out to, whoever submits it, so nothing is paid twice.
 ## Checking this kit
 
 `SHA256SUMS` lists every file of the kit; `sha256sum -c SHA256SUMS` checks
-them. `kit.json` names the version, the image digest and the deployment
+them, as shipped: `runners.json` differs once you edit it. `kit.json` names the version, the image digest and the deployment
 the kit is for.
 
 ## Licenses

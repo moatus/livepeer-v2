@@ -37,7 +37,13 @@
 # sharing the container's network serves), and together
 # LP2_CATCHUP_PAYERS (1 or 2 payer addresses, comma-separated) and
 # LP2_CATCHUP_BROKER (the Broker's address), which on chain 421614 only run
-# lp2-catchup with H once per check (README.md, "Ticket catch-up").
+# lp2-catchup with H once per check (README.md, "Ticket catch-up"), and
+# LP2_RUNNERS (the operator's runners file, read at each start: README.md,
+# "Your own runners").
+#
+# `lp2-node check-runners` checks LP2_RUNNERS with these same settings,
+# says what a start would serve, and exits: 0 valid, 1 refused, 2 could not
+# check. It touches no key and no data.
 # LP2_TEST_HOLD=approved, started or
 # claimed stops the run after that step, for a test to kill it there, and
 # LP2_TEST_ACTIVATE_WAIT (seconds) shortens the first wait to ask for
@@ -79,6 +85,13 @@ stop() {
     exit 0
 }
 trap stop TERM INT
+
+CHECK=
+case ${1:-} in
+'') ;;
+check-runners) CHECK=1 ;;
+*) die "unknown command \"$1\": the only one is check-runners" ;;
+esac
 
 for v in LP2_DEPLOYMENT LP2_RPC_URL LP2_PUBLIC_URL; do
     eval "[ -n \"\${$v:-}\" ]" || die "$v is not set (see the instructions)"
@@ -238,6 +251,136 @@ else
 fi
 [ -z "$MEDIA" ] || log "media: the node lists the media runner at $MEDIA_RUNNER"
 
+# The operator's own runners (README.md, "Your own runners"). LP2_RUNNERS
+# names a file {"runners":[{"app","port","capacity","payers"}]}, which
+# lp2-observe --check-runners checks whole, by the rules lp2-observe serves
+# by; the node's own ports are refused here too. A refused file is never
+# served in part: the node then lists its built-in runners only. The
+# file's text is never logged, only the apps and ports of a valid one.
+# has_flag holds when program $1 takes flag -$2.
+has_flag() {
+    "$1" -h 2>&1 | grep -q -- "^ *-$2\( \|\$\)"
+}
+# paid_terms holds when the deployment's terms charge each job a positive
+# amount: the unit "fixed", a price that is at least 1 wei once scaled by
+# wei_per_usd, and a positive face value and winning probability. The
+# node runs a free runner's job for anyone who asks its price, before any
+# payer could be checked, so the operator's runners are served only then.
+paid_terms() {
+    [ "$UNIT" = fixed ] || return 1
+    case $PRICE in '' | .* | *. | *[!0-9.]* | *.*.*) return 1 ;; esac
+    for v in "$WEI_PER_USD" "$FACE" "$WIN_PROB"; do
+        case $v in '' | *[!0-9]*) return 1 ;; esac
+        case $v in *[1-9]*) ;; *) return 1 ;; esac
+    done
+    i=${PRICE%%.*}
+    f=
+    case $PRICE in *.*) f=${PRICE#*.} ;; esac
+    awk -v n="$i$f" -v d="${#f}" -v w="$WEI_PER_USD" 'BEGIN { exit !(n * w >= 10 ^ d) }'
+}
+# read_runners reads the runners file $1. It sets RUNNERS to one line
+# "app port capacity" per runner to serve (none for an empty list), or
+# returns 1 with RUNNERS_WHY saying why none is served, or 2 when this
+# image cannot check one.
+read_runners() {
+    RUNNERS=
+    RUNNERS_WHY=
+    [ -f "$1" ] || {
+        RUNNERS_WHY="LP2_RUNNERS names no file (a folder there means the file was missing when the container was made: write {\"runners\":[]} into runners.json)"
+        return 1
+    }
+    [ -r "$1" ] || {
+        RUNNERS_WHY="the runners file cannot be read by uid $(id -u): make it readable to all (chmod 644)"
+        return 1
+    }
+    [ "$(wc -c <"$1")" -le 65536 ] || {
+        RUNNERS_WHY="the runners file is larger than 64 KiB"
+        return 1
+    }
+    # The kit's own empty file needs no checker: the default behaviour.
+    [ "$(tr -d ' \t\r\n' <"$1")" != '{"runners":[]}' ] || return 0
+    [ -n "$OBSERVE" ] || {
+        RUNNERS_WHY="your own runners need lp2-observe in front of the node, which checks each payer: set LP2_OBSERVE=1"
+        return 1
+    }
+    paid_terms || {
+        RUNNERS_WHY="your own runners need a deployment whose jobs are paid: unit fixed, and a price, face value and winning probability that charge each job at least 1 wei"
+        return 1
+    }
+    command -v lp2-observe >/dev/null && has_flag lp2-observe check-runners || {
+        RUNNERS_WHY="this image's lp2-observe cannot check a runners file: use an image that can, or empty the file"
+        return 2
+    }
+    set -- "$1" --check-runners "$1" --listen "0.0.0.0:$PORT"
+    set -- "$@" --upstream "http://$NODE_LISTEN"
+    f=$1
+    shift
+    out=$(lp2-observe "$@" 2>&1 >/dev/null </dev/null) || {
+        RUNNERS_WHY=$(printf '%s' "$out" | head -n 1 | cut -c1-300)
+        RUNNERS_WHY=${RUNNERS_WHY:-lp2-observe refused it}
+        return 1
+    }
+    lines=$(jq -r '.runners[] | "\(.app) \(.port) \(.capacity)"' "$f" 2>/dev/null) || {
+        RUNNERS_WHY="the runners file could not be read again"
+        return 1
+    }
+    while read -r app rport cap; do
+        [ -n "$app" ] || continue
+        case " $TAKEN " in *" $rport "*)
+            RUNNERS_WHY="runner $app: port $rport is one of the node's own ($TAKEN): choose another from 19100 to 29999"
+            return 1
+            ;;
+        esac
+    done <<EOF
+$lines
+EOF
+    RUNNERS=$lines
+}
+# say_runners says what the node lists for RUNNERS, one line each.
+say_runners() {
+    while read -r app rport cap; do
+        [ -z "$app" ] || echo "$app: POST /apps/$app/app, served by the sidecar on 127.0.0.1:$rport, capacity $cap"
+    done <<EOF
+$RUNNERS
+EOF
+}
+if [ -n "$CHECK" ]; then
+    [ -n "${LP2_RUNNERS:-}" ] || {
+        echo "LP2_RUNNERS is not set: the node serves its built-in runners only"
+        exit 0
+    }
+    # The deployment's payment terms, as a start reads them.
+    case $LP2_DEPLOYMENT in
+    http://* | https://*)
+        dep=$(mktemp)
+        curl -fsS --max-time 60 -o "$dep" "$LP2_DEPLOYMENT" || die "could not fetch $LP2_DEPLOYMENT"
+        ;;
+    *) dep=$LP2_DEPLOYMENT ;;
+    esac
+    term() { jq -r "$1 | strings, numbers" "$dep" 2>/dev/null | head -n 1; }
+    PRICE=$(term .node.job_price_usd)
+    UNIT=$(term .node.price_unit)
+    WEI_PER_USD=$(term .node.wei_per_usd)
+    FACE=$(term .node.ticket_face_value)
+    WIN_PROB=$(term .node.ticket_win_prob)
+    code=0
+    read_runners "$LP2_RUNNERS" || code=$?
+    if [ "$code" != 0 ]; then
+        echo "refused: $RUNNERS_WHY"
+        echo "a start with this file serves the built-in runners only"
+        [ "$code" = 2 ] && exit 2
+        exit 1
+    fi
+    if [ -z "$RUNNERS" ]; then
+        echo "valid: no runners of your own; the node serves its built-in runners only"
+    else
+        echo "valid: the node will list, at the light runner's price:"
+        say_runners | sed 's/^/  /'
+        echo "apply it with: docker compose up -d --force-recreate"
+    fi
+    exit 0
+fi
+
 # The data directory: one container at a time. The lock is held as long as
 # this script or anything it started runs.
 [ -d "$DATA" ] && [ -w "$DATA" ] || die "$DATA is not a folder that user $(id -u) can write (see the instructions)"
@@ -284,6 +427,30 @@ if [ -f "$DATA/deployment.json" ]; then
     [ "$was" = "$CONTROLLER" ] || die "$DATA belongs to the deployment whose Controller is $was, not $CONTROLLER: use a new data folder for a new deployment"
 fi
 mv "$DATA/deployment.new" "$DATA/deployment.json"
+
+# The runners file, checked as a copy kept in the data folder, so that the
+# node, lp2-observe and the explorer read the same one, whatever happens to
+# the operator's file meanwhile. An empty or refused file leaves no copy,
+# and nothing is passed on: the node serves as without it.
+rm -f "$DATA/runners.json" "$DATA/runners.new"
+RUNNERS=
+if [ -n "${LP2_RUNNERS:-}" ]; then
+    if [ -f "$LP2_RUNNERS" ] && [ -r "$LP2_RUNNERS" ]; then
+        head -c 65537 "$LP2_RUNNERS" >"$DATA/runners.new"
+        f=$DATA/runners.new
+    else
+        f=$LP2_RUNNERS
+    fi
+    if read_runners "$f"; then
+        if [ -n "$RUNNERS" ]; then
+            mv "$DATA/runners.new" "$DATA/runners.json"
+            say_runners | while read -r line; do log "your runner $line"; done
+        fi
+    else
+        log "your runners are NOT served, the built-in ones are: $RUNNERS_WHY (check with: docker compose run --rm --no-deps node check-runners)"
+    fi
+    rm -f "$DATA/runners.new"
+fi
 
 # The labels file, optional: the names of accounts, and a scenario, that
 # the explorer shows. Read at each start and kept, once it is a labels file,
@@ -377,6 +544,12 @@ if [ -n "$OBSERVE" ]; then
     set -- "$@" --activity "$DATA/activity.jsonl"
     if lp2-explorer -h 2>&1 | grep -q -- '^ *-operator'; then
         set -- "$@" --operator "$H"
+        # The operator's view compares the apps lp2-observe's discovery
+        # offers with the operator's runners, read from the kept copy.
+        if has_flag lp2-explorer runner-port; then
+            set -- "$@" --runner-port "$PORT"
+            [ -z "$RUNNERS" ] || set -- "$@" --runners "$DATA/runners.json"
+        fi
     else
         log "this explorer has no operator view: it shows node $N"
     fi
@@ -518,6 +691,29 @@ Unit = "$UNIT"
 EOF
     HEALTH_GRANTS=$HEALTH_GRANTS,$MEDIA_RUNNER
 fi
+# The operator's runners, each at its sidecar's loopback port, at the light
+# runner's price.
+while read -r app rport cap; do
+    [ -n "$app" ] || continue
+    cat >>"$DATA/node/runners.toml" <<EOF
+[[Runners]]
+ID = "$app"
+RunnerURL = "http://127.0.0.1:$rport"
+App = "$app"
+Mode = "single-shot"
+Status = "ready"
+Capacity = $cap
+HealthURL = "http://127.0.0.1:$rport/health"
+HealthCode = 200
+[Runners.PriceInfo]
+Price = $PRICE
+Currency = "USD"
+Unit = "$UNIT"
+EOF
+    HEALTH_GRANTS=$HEALTH_GRANTS,127.0.0.1:$rport
+done <<EOF
+$RUNNERS
+EOF
 started lp2-responder --listen "$RESPONDER" >>"$DATA/logs/responder.log" 2>&1
 log "starting the node: orchestrator on ${NODE_LISTEN#unsafe@} for $LP2_PUBLIC_URL"
 started livepeer-orchestrator --config= --network lp2-testnet --data-dir "$DATA/node" \
@@ -528,8 +724,10 @@ started livepeer-orchestrator --config= --network lp2-testnet --data-dir "$DATA/
     --redeemer-db "$DATA/node/payments.sqlite" --wei-per-usd "$WEI_PER_USD" --ticket-face-value "$FACE" \
     --ticket-win-prob "$WIN_PROB" >>"$DATA/logs/orchestrator.log" 2>&1
 if [ -n "$OBSERVE" ]; then
+    set --
+    [ -z "$RUNNERS" ] || set -- --runners "$DATA/runners.json"
     started lp2-observe --listen "0.0.0.0:$PORT" --upstream "http://$NODE_LISTEN" --node "$N" \
-        --activity "$DATA/activity.jsonl" >>"$DATA/logs/observe.log" 2>&1
+        --activity "$DATA/activity.jsonl" "$@" >>"$DATA/logs/observe.log" 2>&1
     log "lp2-observe on 0.0.0.0:$PORT keeps the job log in $DATA/activity.jsonl"
 fi
 n=0
@@ -539,6 +737,25 @@ until curl -fsS --max-time 5 "http://127.0.0.1:$PORT/discovery" 2>/dev/null | jq
     pause 2
 done
 log "the node is up: its discovery lists lp2-responder"
+# Which of the operator's runners the node lists now: one whose sidecar
+# does not answer its health is listed once it does.
+if [ -n "$RUNNERS" ]; then
+    found=$(curl -fsS --max-time 5 "http://127.0.0.1:$PORT/discovery" 2>/dev/null) || found='[]'
+    listed=
+    missing=
+    while read -r app rport cap; do
+        [ -n "$app" ] || continue
+        if printf '%s' "$found" | jq -e --arg a "$app" 'any(.[]; any(.runners[]?; .app == $a))' >/dev/null 2>&1; then
+            listed="$listed $app"
+        else
+            missing="$missing $app (127.0.0.1:$rport)"
+        fi
+    done <<EOF
+$RUNNERS
+EOF
+    [ -z "$listed" ] || log "your runners listed:$listed"
+    [ -z "$missing" ] || log "your runners not listed yet, until their sidecar answers GET /health:$missing"
+fi
 hold started
 
 # set_fee_share sets N's fee share to LP2_FEE_SHARE once (R-24): the value

@@ -1,0 +1,27 @@
+# The example word-count runner beside the node, an app of your own
+# (README.md, "Your own runners"). Add it in .env:
+#
+#   COMPOSE_FILE=compose.yml:compose.word-count.yml
+#
+# and list it in runners.json with the port below and your payers. Compose
+# builds it from ./word-count on the first `up`. It joins the node
+# service's network namespace and listens on its loopback only, where the
+# node's runner entry points; it publishes no port, holds no key, keeps
+# nothing and has no volume.
+services:
+  word-count:
+    build: ./word-count
+    image: lp2-word-count:local
+    network_mode: "service:node"
+    depends_on: [node]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 64m
+    environment:
+      WORD_COUNT_LISTEN: 127.0.0.1:${LP2_WORD_COUNT_PORT:-19120}
+    logging:
+      driver: json-file
+      options: {max-size: 1m, max-file: "2"}

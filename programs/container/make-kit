@@ -11,8 +11,9 @@
                  [--chain-id 421614] [--allow-partial] [--out DIR]
         Writes DIR/lp2-node-kit-VERSION/ (kit/ beside this file with the
         image, the deployment file and its SHA-256 filled in, the media
-        gate's compose.media.yml, NOTICE, the two license texts, kit.json
-        and SHA256SUMS), the same folder as a reproducible
+        gate's compose.media.yml, the word-count runner's source in
+        word-count/, NOTICE, the two license texts, kit.json and
+        SHA256SUMS), the same folder as a reproducible
         DIR/lp2-node-kit-VERSION.tar.gz and its .sha256. It checks first
         that the image runs and holds every program the entrypoint uses,
         lp2-activate, lp2-observe, lp2-catchup and sqlite3 included unless
@@ -33,7 +34,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
-FILES = ["compose.yml", "Caddyfile", "env.example", "README.md", "NOTICE"]
+FILES = ["compose.yml", "Caddyfile", "env.example", "README.md", "NOTICE", "runners.json", "compose.word-count.yml"]
+# The example runner's source, built by Compose from the kit's word-count/.
+WORD_COUNT = {f"word-count/{f}": HERE / "word-count" / f for f in ("Dockerfile", "word_count.py")}
 # The license texts ship as they are: this repository's and the upstream node's.
 LICENSES = {"LICENSE": HERE.parent.parent / "LICENSE", "LICENSE.livepeer-node": KIT / "LICENSE.livepeer-node"}
 # The media gate's overlay ships beside them as it is (programs/media-gate).
@@ -130,7 +133,7 @@ def kit(a: argparse.Namespace) -> None:
     if not MEDIA_OVERLAY.is_file():
         fail(f"{MEDIA_OVERLAY} is missing")
     files["compose.media.yml"] = MEDIA_OVERLAY.read_bytes()
-    for f, src in LICENSES.items():
+    for f, src in {**LICENSES, **WORD_COUNT}.items():
         files[f] = src.read_bytes()
     files["deployment.json"] = raw
     files["kit.json"] = (json.dumps({
@@ -148,12 +151,17 @@ def kit(a: argparse.Namespace) -> None:
         fail(f"{folder} exists: a version is made once")
     folder.mkdir(parents=True)
     for f, b in files.items():
+        (folder / f).parent.mkdir(exist_ok=True)
         (folder / f).write_bytes(b)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as t:
         top = tarfile.TarInfo(name)
         top.type, top.mode, top.mtime = tarfile.DIRTYPE, 0o755, 0
         t.addfile(top)
+        for d in sorted({f.rsplit("/", 1)[0] for f in files if "/" in f}):
+            sub = tarfile.TarInfo(f"{name}/{d}")
+            sub.type, sub.mode, sub.mtime = tarfile.DIRTYPE, 0o755, 0
+            t.addfile(sub)
         for f in sorted(files):
             info = tarfile.TarInfo(f"{name}/{f}")
             info.size, info.mode, info.mtime = len(files[f]), 0o644, 0
