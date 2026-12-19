@@ -36,7 +36,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
 FILES = ["compose.yml", "Caddyfile", "env.example", "README.md", "NOTICE", "runners.json", "compose.word-count.yml"]
 # The example runner's source, built by Compose from the kit's word-count/.
-WORD_COUNT = {f"word-count/{f}": HERE / "word-count" / f for f in ("Dockerfile", "word_count.py")}
+WORD_COUNT = {f"word-count/{f}": HERE / "word-count" / f for f in (".dockerignore", "Dockerfile", "word_count.py")}
 # The license texts ship as they are: this repository's and the upstream node's.
 LICENSES = {"LICENSE": HERE.parent.parent / "LICENSE", "LICENSE.livepeer-node": KIT / "LICENSE.livepeer-node"}
 # The media gate's overlay ships beside them as it is (programs/media-gate).
@@ -83,6 +83,14 @@ def image(a: argparse.Namespace) -> None:
 def check_image(ref: str, allow_partial: bool) -> list[str]:
     """The helpers the image lacks; fails when it does not run or lacks more."""
     script = "for p in " + " ".join(PROGRAMS + HELPERS) + "; do command -v $p >/dev/null || echo $p; done"
+    # An older image can have all the same binaries and still ignore the
+    # operator's file. Check the interface before advertising this feature.
+    script += """
+    if command -v lp2-observe >/dev/null; then
+        lp2-observe -help 2>&1 | grep -q -- '-check-runners ' || echo lp2-observe:check-runners
+    fi
+    lp2-explorer -help 2>&1 | grep -q -- '-runner-port ' || echo lp2-explorer:runner-port
+    """
     out = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", ref, "-c", script],
               capture_output=True)
     if out.returncode:

@@ -375,6 +375,8 @@ class Kit(unittest.TestCase):
         self.assertIn("LP2_RUNNERS: /kit/runners.json", compose)
         overlay = (HERE / "kit" / "compose.word-count.yml").read_text()
         self.assertIn('network_mode: "service:node"', overlay)
+        self.assertIn("build: ./word-count", overlay)
+        self.assertNotIn("image:", overlay)
         self.assertNotIn("volumes", overlay)
         self.assertNotIn("ports", overlay)
 

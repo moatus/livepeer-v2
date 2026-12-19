@@ -19,7 +19,9 @@ test LPT with no value. Never send real funds to the addresses it prints.
 ## Start
 
 ```sh
+chmod 644 deployment.json Caddyfile runners.json
 cp env.example .env
+chmod 600 .env
 # edit .env: set LP2_HOSTNAME, then make the two choices below
 docker compose up -d
 docker compose logs -f node
@@ -141,6 +143,14 @@ port. Your own runners need the job log, `LP2_OBSERVE=1` (the default):
 it is what checks each payer, and Caddy passes your apps' routes to it
 only then.
 
+Use only services you trust in the node's network. They can reach its
+private ports. For a model you already host elsewhere, run a small adapter
+on this loopback port and keep its credentials separate. Only the adapter
+should know how to reach the model. Keep private keys, access tokens and
+worker URLs out of `runners.json`. Listing a service on your node does not
+oblige any gateway to pay for it. Each gateway chooses the apps, nodes and
+capacities it accepts.
+
 **The example: word-count.** `compose.word-count.yml` runs a small
 counter from `word-count/` (Python's standard library, on a pinned
 image). It answers `{"text":"Livepeer works now"}` with
@@ -159,9 +169,10 @@ place, so a half-written file is never read:
 ```sh
 cp runners.json runners.json.new
 # edit runners.json.new
+chmod 644 runners.json.new
 mv runners.json.new runners.json
-docker compose run --rm --no-deps node check-runners
-docker compose up -d --force-recreate
+docker compose run --rm --no-deps node check-runners &&
+  docker compose up -d --force-recreate
 docker compose logs node | grep runner
 ```
 
@@ -174,8 +185,12 @@ container was made. The log then says `your runner <app>: …` for each, and
 whether the node lists it yet: a runner is listed once its `GET /health`
 answers. A file refused at start is never served in part: the log says
 `your runners are NOT served` and why, and the node serves its built-in
-runners as before. To remove a runner, take it out of `runners.json` and
-of `COMPOSE_FILE`, and apply. Renaming one is a removal and an addition.
+runners as before. To remove the example, first run
+`docker compose rm -sf word-count` while its Compose file is still selected.
+Remove the entry from `runners.json`, take `compose.word-count.yml` out of
+`COMPOSE_FILE`, then check and apply. Use the same steps for other sidecars.
+To rename a runner that still uses the same service, edit its app name,
+check and apply. Gateways need to approve the new name.
 
 Keys and data stay in the `lp2-data` volume through all of this. Never
 `docker compose down -v`. A new kit version comes in a new folder: copy

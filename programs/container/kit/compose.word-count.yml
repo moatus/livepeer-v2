@@ -10,8 +10,9 @@
 # nothing and has no volume.
 services:
   word-count:
+    # Build only from the files shipped in this kit. Let Compose name the
+    # local image so it never looks for a public word-count image.
     build: ./word-count
-    image: lp2-word-count:local
     network_mode: "service:node"
     depends_on: [node]
     restart: unless-stopped
