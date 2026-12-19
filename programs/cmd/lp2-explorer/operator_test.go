@@ -314,7 +314,10 @@ func TestTxLinksFollowTheChain(t *testing.T) {
 
 // TestPreviewOperator serves the operator pages from fixtures, for working
 // on the templates: LP2_EXPLORER_PREVIEW=127.0.0.1:PORT, and
-// LP2_EXPLORER_PREVIEW_STATE=setup for a node mid-setup. Skipped without.
+// LP2_EXPLORER_PREVIEW_STATE=setup for a node mid-setup. The node's
+// runners come from a fake discovery (runners_test.go), or
+// LP2_EXPLORER_PREVIEW_RUNNERS=failed for a node that does not answer.
+// Skipped without.
 func TestPreviewOperator(t *testing.T) {
 	listen := os.Getenv("LP2_EXPLORER_PREVIEW")
 	if listen == "" {
@@ -335,9 +338,14 @@ func TestPreviewOperator(t *testing.T) {
 	}
 	cfg := operatorConfig()
 	cfg.activity = filepath.Join(t.TempDir(), "activity.jsonl")
-	appendTo(t, cfg.activity, strings.Join(scopeLines(), ""))
+	appendTo(t, cfg.activity, strings.Join(scopeLines(), "")+runnerJobLine())
+	cfg.runnerPort, cfg.runners = fakeDiscovery(t, serveDiscovery(discoveryBody)), previewRunners
+	if os.Getenv("LP2_EXPLORER_PREVIEW_RUNNERS") == "failed" {
+		cfg.runnerPort = fakeDiscovery(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	}
 	e := newTestExplorer(t, f, cfg)
 	e.cycle(context.Background())
+	e.runners.read(context.Background())
 	log.Printf("preview: http://%s/ , /activity , /status.json (Ctrl-C stops)", listen)
 	t.Fatal(serve(listen, handler(e)))
 }

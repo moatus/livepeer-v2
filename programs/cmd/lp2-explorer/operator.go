@@ -33,6 +33,7 @@ type OperatorStatus struct {
 	Gas        []KeyGas        `json:"gas"`               // the node key, then the operator key
 	Steps      []SetupStep     `json:"steps"`
 	LowGasWei  *Int            `json:"low_gas_below_wei"`
+	Runners    *RunnerStatus   `json:"runners,omitempty"` // with --runner-port (runners.go); never part of State
 }
 
 // KeyGas is one key's test ETH: the exact address to send it to.
@@ -303,10 +304,15 @@ func (e *explorer) operatorStatus(v served) *OperatorStatus {
 	if e.cfg.operator == nil || e.cfg.node == nil {
 		return nil
 	}
+	st := blankStatus(*e.cfg.node, *e.cfg.operator, v.ChainID)
 	if v.snap != nil && v.snap.operator != nil {
-		return v.snap.operator
+		c := *v.snap.operator
+		st = &c
 	}
-	return blankStatus(*e.cfg.node, *e.cfg.operator, v.ChainID)
+	if e.runners != nil {
+		st.Runners = e.runners.status()
+	}
+	return st
 }
 
 func (e *explorer) handleStatus(mux *http.ServeMux, writeJSON func(http.ResponseWriter, int, any)) {

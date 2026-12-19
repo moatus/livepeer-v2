@@ -394,6 +394,8 @@ type ActivityDoc struct {
 	Failed    int             `json:"failed"`
 	NodeFees  *Int            `json:"node_usdc_micro"`
 	Unmatched *Unmatched      `json:"unmatched"`
+	// HasRunners is true when any job kept, of any kind, is a runner's.
+	HasRunners bool `json:"has_runners"`
 }
 
 // Unmatched is every FeeSettled to the node whose ticket no job of the
@@ -513,6 +515,12 @@ func (e *explorer) activityDoc(v served, q url.Values) (doc ActivityDoc, found b
 	}
 	if !doc.Read {
 		doc.Warning = strings.TrimSpace(warning + " The chain has not been read yet, so no payment is known.")
+	}
+	for _, j := range jobs {
+		if j.kind == "runner" {
+			doc.HasRunners = true
+			break
+		}
 	}
 	var recent []*job // newest first
 	for i := len(jobs) - 1; i >= 0 && len(recent) < activityWindow; i-- {
