@@ -23,11 +23,20 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-// The dry run's ports, kept apart from every standing service.
-const (
-	anvilPort = 35210
-	gasPort   = 35211
-)
+// Pick a free loopback port immediately before starting each child. Fixed
+// ports can belong to another rehearsal or to an outbound connection.
+func testPort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
 
 // syncBuffer is a log the service writes while the test reads it.
 type syncBuffer struct {
@@ -96,7 +105,9 @@ func TestAnvilDryRun(t *testing.T) {
 			t.Fatalf("build %s: %v\n%s", p, err, out)
 		}
 	}
-	chainCmd := exec.Command(anvil, "--port", fmt.Sprint(anvilPort), "--chain-id", "31337", "--silent")
+	anvilPort := testPort(t)
+	chainCmd := exec.Command(anvil, "--host", "127.0.0.1", "--port", fmt.Sprint(anvilPort), "--chain-id", "31337", "--silent")
+	chainCmd.Stderr = os.Stderr
 	if err := chainCmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -135,9 +146,11 @@ func TestAnvilDryRun(t *testing.T) {
 	state := filepath.Join(dir, "state")
 
 	var svc *exec.Cmd
+	var gasPort int
 	logs := &syncBuffer{}
 	start := func() {
 		t.Helper()
+		gasPort = testPort(t)
 		svc = exec.Command(filepath.Join(bin, "lp2-gas"), "--listen", fmt.Sprintf("127.0.0.1:%d", gasPort), "--rpc-url", rpcURL,
 			"--chain-id", "31337", "--controller-address", ctrl.Hex(), "--deployment", manifest,
 			"--keystore-file", gasFile, "--keystore-password-file", password, "--state-dir", state,
