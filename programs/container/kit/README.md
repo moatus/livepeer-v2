@@ -247,7 +247,8 @@ and the node's other routes are never public. Each paid job and session
 is a line in the job log, kind `runner`, by app name and route ID, with no
 content.
 
-The node's `Proxy` option works too. A single-shot app with it is listed
+Use the default routes above for the hosted gateway. Other clients may
+also support the node's `Proxy` option. A single-shot app with it is listed
 at `/run/<id>`, which is served as its job route. A persistent app's paid
 reservation then answers with an `app_url` at `/run/<proxy>`, which is
 served as that session's requests. Two other features of the node are not
@@ -304,8 +305,10 @@ the node it was made out to, whoever submits it, so nothing is paid twice.
 ## Checking this kit
 
 `SHA256SUMS` lists every file of the kit; `sha256sum -c SHA256SUMS` checks
-them, as shipped: `runners.json` differs once you edit it. `kit.json` names the version, the image digest and the deployment
-the kit is for.
+them, as shipped: `runners.json` differs once you edit it. `kit.json` names the version,
+image digest, deployment and upstream `node_commit`. When the publisher
+supplies the build's `core_commit`, `NOTICE` links to that source. A null
+value means the build commit was not supplied.
 
 ## Licenses
 

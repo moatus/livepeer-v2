@@ -5,6 +5,7 @@ by its digest in kit.json.
 
 - The Livepeer 2.0 testnet programs by the livepeer-v2 contributors.
   See LICENSE.
+  @CORE_SOURCE@
 
 - The node, livepeer/node, unmodified, built from commit
   @NODE_COMMIT@. See LICENSE.livepeer-node.

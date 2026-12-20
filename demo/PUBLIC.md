@@ -354,11 +354,10 @@ for days, with no lifetime cap and no time at which they stop. Without it,
   explorer pairs a line with its settlement by the ticket's hash, payer
   and node, so a request whose node never answered still shows the
   ticket it paid if the node redeemed it.
-- **Running low.** At each round, `serve` says which of P and the faucet
-  can pay for fewer than 100 more transactions, and when the faucet holds
-  test LPT for fewer than 100 grants, as it does for the keeper. Each
-  waits, logs why, and resumes once its address is sent more. Pending
-  redemptions are the nodes' and are not affected.
+- **Running low.** Each round `serve` reports when the sender, faucet or
+  keeper has gas for fewer than 100 more transactions. It also reports
+  when the faucet holds test LPT for fewer than 100 grants. Pending
+  redemptions belong to the nodes and are unaffected.
 - **N's join.** A refused join of N is said and the services keep
   running, so the other nodes are still paid. Without `LP2_NODE_URL`, N
   does not join on a public chain, as above.
@@ -371,7 +370,10 @@ listens on loopback, and it refuses node URLs that are not public on a
 public chain whatever the proxy passes. Run `serve` under a supervisor
 that starts it again when it exits: each service resumes from the state
 directory, and the sender pays no node twice in a round.
-It runs until it gets SIGTERM or Ctrl-C, then stops its programs and exits
+
+### Stopping and restarting the services
+
+In either mode, `serve` runs until SIGTERM or Ctrl-C, then stops its programs and exits
 0, or 1 if a check of the explorer's figures failed. If a program exits, `serve` exits 1 and names that program and its log,
 so a supervisor such as systemd can start it again. It holds the state
 directory's lock as the run does, so the run and the services never run at

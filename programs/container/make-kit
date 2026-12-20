@@ -8,7 +8,7 @@
 
     make-kit kit --version VERSION --image REPO@sha256:... --deployment FILE
                  [--activate-url URL] [--labels-url URL] [--rpc-url URL]
-                 [--chain-id 421614] [--allow-partial] [--out DIR]
+                 [--chain-id 421614] [--core-commit SHA] [--allow-partial] [--out DIR]
         Writes DIR/lp2-node-kit-VERSION/ (kit/ beside this file with the
         image, the deployment file and its SHA-256 filled in, the media
         gate's compose.media.yml, the word-count runner's source in
@@ -122,6 +122,8 @@ def kit(a: argparse.Namespace) -> None:
         fail("--version takes letters, digits, '.', '_' and '-'")
     if not re.fullmatch(r"[a-z0-9][a-z0-9.:/_-]*@sha256:[0-9a-f]{64}", a.image):
         fail("--image must be pinned by digest: REPO@sha256:<64 hex>")
+    if a.core_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", a.core_commit):
+        fail("--core-commit must be the full 40-character lowercase Git commit of the build")
     for name in ("activate_url", "labels_url", "rpc_url"):
         v = getattr(a, name)
         if v and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?", v):
@@ -140,7 +142,10 @@ def kit(a: argparse.Namespace) -> None:
         fail("the Dockerfile names no NODE_COMMIT")
     missing = check_image(a.image, a.allow_partial)
 
-    fill = {"@VERSION@": a.version, "@IMAGE@": a.image, "@DEPLOYMENT_SHA256@": sha256(raw),
+    source = "https://github.com/moatus/livepeer-v2"
+    if a.core_commit:
+        source += "/tree/" + a.core_commit
+    fill = {"@CORE_SOURCE@": source, "@VERSION@": a.version, "@IMAGE@": a.image, "@DEPLOYMENT_SHA256@": sha256(raw),
             "@RPC_URL@": a.rpc_url, "@LABELS_URL@": a.labels_url, "@ACTIVATE_URL@": a.activate_url,
             "@CADDY_IMAGE@": CADDY_IMAGE, "@NODE_COMMIT@": node_commit()}
     files: dict[str, bytes] = {}
@@ -160,6 +165,7 @@ def kit(a: argparse.Namespace) -> None:
     files["deployment.json"] = raw
     files["kit.json"] = (json.dumps({
         "version": a.version, "image": a.image, "caddy_image": CADDY_IMAGE, "node_commit": node_commit(),
+        "core_commit": a.core_commit,
         "testnet": d["testnet"], "chain_id": d["chain_id"], "controller": d["contracts"]["Controller"],
         "first_block": d["first_block"], "deployment_sha256": sha256(raw), "sender_url": d["sender_url"],
         "activate_url": a.activate_url, "labels_url": a.labels_url, "rpc_url": a.rpc_url,
@@ -213,6 +219,7 @@ def main() -> None:
     k.add_argument("--activate-url", default="")
     k.add_argument("--labels-url", default="")
     k.add_argument("--rpc-url", default=PUBLIC_RPC)
+    k.add_argument("--core-commit", help="full Git commit used to build the operator image and kit")
     k.add_argument("--chain-id", type=int, default=421614)
     k.add_argument("--allow-partial", action="store_true")
     k.add_argument("--out", default="kit-release")
