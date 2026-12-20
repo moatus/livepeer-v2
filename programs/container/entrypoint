@@ -826,8 +826,12 @@ started livepeer-orchestrator --config= --network lp2-testnet --data-dir "$DATA/
     --redeemer-db "$DATA/node/payments.sqlite" --wei-per-usd "$WEI_PER_USD" --ticket-face-value "$FACE" \
     --ticket-win-prob "$WIN_PROB" >>"$DATA/logs/orchestrator.log" 2>&1
 if [ -n "$OBSERVE" ]; then
-    set --
-    [ -z "$RUNNERS" ] || set -- --runners "$DATA/runners.json"
+    # The built-in apps the node is given, and no others: an ID the node is
+    # not given is a native app's like any other, served to its payers.
+    builtin=${RELAY:+light}
+    [ -z "$MEDIA" ] || builtin=${builtin:+$builtin,}media
+    set -- --builtin "$builtin"
+    [ -z "$RUNNERS" ] || set -- "$@" --runners "$DATA/runners.json"
     [ -z "$NATIVE_PAYERS" ] || set -- "$@" --native-payers "$NATIVE_PAYERS" --native-price "$PRICE"
     started lp2-observe --listen "0.0.0.0:$PORT" --upstream "http://$NODE_LISTEN" --node "$N" \
         --activity "$DATA/activity.jsonl" "$@" >>"$DATA/logs/observe.log" 2>&1

@@ -9,9 +9,19 @@ package main
 // price (--native-price, in USD); any other price, or none, is not served.
 //
 //	POST|GET /apps/<id>/app[/<path>]                   a single-shot app's job
+//	POST|GET /run/<id>[/<path>]                        the same, for an app the node
+//	                                                   lists there (its Proxy option)
 //	POST     /apps/<id>/session                        a persistent app's reservation
 //	POST|GET /apps/<id>/session/<sid>/app[/<path>]     that session's requests
+//	POST|GET /run/<proxy>[/<path>]                     the same, where the paid
+//	                                                   reservation's app_url names it
 //	POST     /apps/<id>/session/<sid>/stop             its stop
+//
+// The node's Proxy option moves an app's URL to /run/: a single-shot app is
+// listed there, and a persistent one's reservation answers with a proxy of
+// its own there. Such a proxy is served only once a reservation paid here
+// named it. A proxy a runner makes later through its callback, and the
+// node's trickle channels (/ai/trickle/), are not served.
 //
 // A job and a reservation are paid: each goes on only when its one ticket is
 // signed by a --native-payers payer and names --node as its recipient, and
@@ -23,6 +33,7 @@ package main
 // which a paid reservation made.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +67,7 @@ var (
 
 type nativeApp struct {
 	name, mode string // mode "single-shot" or "persistent"
+	run        bool   // a single-shot app the node lists at /run/<id>
 }
 
 // natives is the native apps the node lists, read from its discovery.
@@ -69,8 +81,11 @@ type natives struct {
 	mu      sync.Mutex
 	read    time.Time
 	listed  map[string]nativeApp // listed at the last read
+	ids     map[string]bool      // every app ID the node listed at the last read
 	known   map[string]nativeApp // listed at any read, for a session's later requests
 	ordered []string             // known, oldest first
+	proxies map[string]string    // a paid session's proxy ID, to its app's ID
+	pending []string             // proxies, oldest first
 }
 
 // parsePayers reads --native-payers: 1 to 8 addresses separated by commas.
@@ -108,7 +123,8 @@ func (o *observer) enableNative(payers, price string) error {
 		taken[id] = true
 	}
 	o.native = &natives{payers: ps, price: p, taken: taken, disc: o.upstream.String() + "/discovery",
-		client: &http.Client{Timeout: 5 * time.Second}, listed: map[string]nativeApp{}, known: map[string]nativeApp{}}
+		client: &http.Client{Timeout: 5 * time.Second}, listed: map[string]nativeApp{}, known: map[string]nativeApp{},
+		proxies: map[string]string{}}
 	return nil
 }
 
@@ -119,8 +135,8 @@ func (n *natives) lookup(id string, listed bool) (nativeApp, bool) {
 	defer n.mu.Unlock()
 	if time.Since(n.read) >= nativeRefresh {
 		n.read = time.Now()
-		if apps, err := n.fetch(); err == nil {
-			n.listed = apps
+		if apps, ids, err := n.fetch(); err == nil {
+			n.listed, n.ids = apps, ids
 			for id, a := range apps {
 				if _, ok := n.known[id]; !ok {
 					log.Printf("lp2-observe: native app %s (%s, %s) is served", id, a.name, a.mode)
@@ -158,36 +174,45 @@ type discoveryEntry struct {
 }
 
 // fetch reads the native apps from the node's discovery: each runner whose
-// URL is /apps/<id>/app (single-shot) or /apps/<id>/session (persistent),
-// whose ID is not a built-in or listed app's, at the fixed price.
-func (n *natives) fetch() (map[string]nativeApp, error) {
+// URL is /apps/<id>/app or /run/<id> (single-shot) or /apps/<id>/session
+// (persistent), whose ID is not a built-in or listed app's, at the fixed
+// price. ids are the IDs of every app listed, served or not.
+func (n *natives) fetch() (map[string]nativeApp, map[string]bool, error) {
 	resp, err := n.client.Get(n.disc)
 	if err != nil {
-		return nil, errors.New("no answer")
+		return nil, nil, errors.New("no answer")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var entries []discoveryEntry
 	dec := json.NewDecoder(io.LimitReader(resp.Body, 4<<20))
 	dec.UseNumber()
 	if err := dec.Decode(&entries); err != nil {
-		return nil, errors.New("not the discovery's JSON")
+		return nil, nil, errors.New("not the discovery's JSON")
 	}
-	apps := map[string]nativeApp{}
+	apps, ids := map[string]nativeApp{}, map[string]bool{}
 	for _, e := range entries {
 		for _, r := range e.Runners {
 			u, err := url.Parse(r.URL)
 			if err != nil {
 				continue
 			}
-			rest, ok := strings.CutPrefix(u.EscapedPath(), "/apps/")
-			if !ok {
-				continue
+			var id, want string
+			run := false
+			if rest, ok := strings.CutPrefix(u.EscapedPath(), "/apps/"); ok {
+				var tail string
+				id, tail, _ = strings.Cut(rest, "/")
+				want = map[string]string{"app": "single-shot", "session": "persistent"}[tail]
+			} else if rest, ok := strings.CutPrefix(u.EscapedPath(), "/run/"); ok && !strings.Contains(rest, "/") {
+				// A single-shot app with the node's Proxy option is listed
+				// at its generated proxy URL, which is its ID.
+				id, want, run = rest, "single-shot", true
 			}
-			id, tail, _ := strings.Cut(rest, "/")
-			want := map[string]string{"app": "single-shot", "session": "persistent"}[tail]
+			if routeID.MatchString(id) && len(ids) < 4*nativeMaxApps {
+				ids[id] = true
+			}
 			if want == "" || r.Mode != want || !routeID.MatchString(id) || n.taken[id] || r.App == "" {
 				continue
 			}
@@ -196,11 +221,55 @@ func (n *natives) fetch() (map[string]nativeApp, error) {
 				continue
 			}
 			if len(apps) < nativeMaxApps {
-				apps[id] = nativeApp{name: r.App, mode: want}
+				apps[id] = nativeApp{name: r.App, mode: want, run: run}
 			}
 		}
 	}
-	return apps, nil
+	return apps, ids, nil
+}
+
+// learnProxy keeps the proxy a paid reservation of app id answers with:
+// its app_url, when the node's Proxy option made it /run/<proxy>. The
+// answer is kept whole for the caller.
+func (n *natives) learnProxy(id string, resp *http.Response) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(body), resp.Body), resp.Body}
+	var answer struct {
+		AppURL string `json:"app_url"`
+	}
+	if err != nil || json.Unmarshal(body, &answer) != nil {
+		return
+	}
+	u, err := url.Parse(answer.AppURL)
+	if err != nil {
+		return
+	}
+	pid, ok := strings.CutPrefix(u.EscapedPath(), "/run/")
+	if !ok || !routeID.MatchString(pid) || n.taken[pid] {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, ok := n.proxies[pid]; !ok {
+		n.pending = append(n.pending, pid)
+	}
+	n.proxies[pid] = id
+	for len(n.pending) > 4*nativeMaxApps {
+		delete(n.proxies, n.pending[0])
+		n.pending = n.pending[1:]
+	}
+}
+
+// proxy is the app whose paid session made proxy pid, when it is not also
+// an app's ID the node lists now.
+func (n *natives) proxy(pid string) (string, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	id, ok := n.proxies[pid]
+	return id, ok && !n.ids[pid]
 }
 
 // nativeRoute is what a request to a native app is: its ID and app, and
@@ -213,6 +282,10 @@ func (o *observer) nativeRoute(r *http.Request) (id string, a nativeApp, part st
 	if len(p) > maxPath || len(r.URL.RawQuery) > maxQuery {
 		return "", a, "", false
 	}
+	get, post := r.Method == http.MethodGet, r.Method == http.MethodPost
+	if rest, found := strings.CutPrefix(p, "/run/"); found {
+		return o.runRoute(rest, get || post)
+	}
 	rest, found := strings.CutPrefix(p, "/apps/")
 	if !found {
 		return "", a, "", false
@@ -221,7 +294,6 @@ func (o *observer) nativeRoute(r *http.Request) (id string, a nativeApp, part st
 	if !routeID.MatchString(id) || o.native.taken[id] {
 		return "", a, "", false
 	}
-	get, post := r.Method == http.MethodGet, r.Method == http.MethodPost
 	var mode string
 	switch {
 	case rest == "app" || strings.HasPrefix(rest, "app/"):
@@ -250,6 +322,28 @@ func (o *observer) nativeRoute(r *http.Request) (id string, a nativeApp, part st
 		return "", a, "", false
 	}
 	return id, a, part, true
+}
+
+// runRoute is a request to /run/<rest>: a job for a single-shot app the
+// node lists there, or a request of a session whose paid reservation named
+// that proxy.
+func (o *observer) runRoute(rest string, method bool) (string, nativeApp, string, bool) {
+	pid, sub, slash := strings.Cut(rest, "/")
+	if slash {
+		sub = "/" + sub
+	}
+	if !method || !routeID.MatchString(pid) || o.native.taken[pid] || !safeSubpath(sub) {
+		return "", nativeApp{}, "", false
+	}
+	if a, ok := o.native.lookup(pid, true); ok {
+		return pid, a, "job", a.mode == "single-shot" && a.run
+	}
+	id, ok := o.native.proxy(pid)
+	if !ok {
+		return "", nativeApp{}, "", false
+	}
+	a, ok := o.native.lookup(id, false)
+	return id, a, "session", ok && a.mode == "persistent"
 }
 
 // safeSubpath is "", "/" or "/<segment>[/<segment>…][/]" of unreserved

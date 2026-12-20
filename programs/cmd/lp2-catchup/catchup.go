@@ -28,7 +28,8 @@ const ticketValidity = 2
 // arbitrum is the chains whose blocks must report l1BlockNumber.
 var arbitrum = map[uint64]bool{42161: true, 421614: true}
 
-// maxScan bounds the rows of one payer a pass checks on the chain.
+// maxScan bounds the Broker reads of whether a ticket is used, per payer
+// and pass. The other checks need only what the pass read once.
 const maxScan = 32
 
 // Exit codes.
@@ -211,37 +212,83 @@ func (p *pass) pick(ctx context.Context, v view, payer common.Address, rows []st
 		p.say("payer %s: nothing held back (no earlier ticket used on chain and awaiting finality)", payer.Hex())
 		return nil, nil, nil
 	}
-	scanned := 0
+	// Every check but "unused": the row's own, the pass's view, and the
+	// hash of a still-redeemable round, read once per round.
+	var ready []*ticket
+	hashes := map[int64]common.Hash{}
 	for _, r := range mine {
 		if r.Seq <= blocker.Seq || r.phase() != "" || r.Txs != 0 || r.HasTx != 0 || r.Redeemed != 0 {
 			continue
-		}
-		if scanned++; scanned > maxScan {
-			p.say("payer %s: stopped after %d rows; the next pass goes on", payer.Hex(), maxScan)
-			break
 		}
 		tk, why := p.decode(r, payer)
 		if tk == nil {
 			p.say("payer %s row %d: refused, %s", payer.Hex(), r.Seq, why)
 			continue
 		}
-		isUsed, err := used(ctx, p.chain, v.latest.Hash, p.cfg.broker, tk.hash)
-		if err != nil {
-			return nil, nil, err
-		}
-		if isUsed {
-			p.say("payer %s row %d ticket %s: already used on chain; the node settles it", payer.Hex(), r.Seq, tk.hash.Hex())
-			continue
-		}
-		if why, err := p.onChain(ctx, v, tk); err != nil {
+		if why, err := p.onChain(ctx, v, tk, hashes); err != nil {
 			return nil, nil, err
 		} else if why != "" {
 			p.say("payer %s row %d ticket %s: refused, %s", payer.Hex(), r.Seq, tk.hash.Hex(), why)
 			continue
 		}
-		return tk, blocker, nil
+		ready = append(ready, tk)
 	}
-	return nil, nil, nil
+	tk, err := p.firstUnused(ctx, v, payer, ready)
+	if err != nil || tk == nil {
+		return nil, nil, err
+	}
+	return tk, blocker, nil
+}
+
+// firstUnused is the earliest of ready that the Broker has not used, read
+// at most maxScan times. A ticket this program redeemed stays unmarked in
+// the node's store, and it redeems the earliest first, so used tickets
+// lead the list: it reads at 0, 1, 3, 7, … until one is unused, then
+// halves the gap back to the last used one. What it returns is always
+// read unused, so a pass sends one whenever this finds one.
+func (p *pass) firstUnused(ctx context.Context, v view, payer common.Address, ready []*ticket) (*ticket, error) {
+	reads := 0
+	known := map[int]bool{}
+	isUsed := func(i int) (bool, error) {
+		if u, ok := known[i]; ok {
+			return u, nil
+		}
+		reads++
+		u, err := used(ctx, p.chain, v.latest.Hash, p.cfg.broker, ready[i].hash)
+		if err == nil && u {
+			p.say("payer %s row %d ticket %s: already used on chain; the node settles it", payer.Hex(), ready[i].row.Seq, ready[i].hash.Hex())
+		}
+		known[i] = u
+		return u, err
+	}
+	last := -1 // the last index read used
+	for i, step := 0, 1; i < len(ready) && reads < maxScan; i, step = min(i+step, len(ready)-1), step*2 {
+		u, err := isUsed(i)
+		if err != nil {
+			return nil, err
+		}
+		if !u {
+			for i-last > 1 && reads < maxScan {
+				mid := (last + i) / 2
+				if u, err := isUsed(mid); err != nil {
+					return nil, err
+				} else if u {
+					last = mid
+				} else {
+					i = mid
+				}
+			}
+			return ready[i], nil
+		}
+		last = i
+		if i == len(ready)-1 {
+			return nil, nil
+		}
+	}
+	if len(ready) > 0 && reads >= maxScan {
+		p.say("payer %s: stopped after %d reads of the Broker, among %d tickets", payer.Hex(), maxScan, len(ready))
+	}
+	return nil, nil
 }
 
 // unfinal is true when the ticket is used at the newest block and not at
@@ -257,8 +304,10 @@ func (p *pass) unfinal(ctx context.Context, v view, h common.Hash) (bool, error)
 
 // onChain checks what only the chain can say: the ticket's parameters have
 // expired (so no new ticket can use its recipient random), and its
-// creation round is real and still redeemable. "" means it passes.
-func (p *pass) onChain(ctx context.Context, v view, tk *ticket) (string, error) {
+// creation round is real and still redeemable. "" means it passes. A
+// round's hash is read once into hashes; only the rounds still
+// redeemable, at most ticketValidity + 1, are read.
+func (p *pass) onChain(ctx context.Context, v view, tk *ticket, hashes map[int64]common.Hash) (string, error) {
 	if tk.expiry.Cmp(v.latest.L1) > 0 {
 		return fmt.Sprintf("its parameters expire at L1 block %s, now %s", tk.expiry, v.latest.L1), nil
 	}
@@ -266,11 +315,19 @@ func (p *pass) onChain(ctx context.Context, v view, tk *ticket) (string, error) 
 	if v.round.Cmp(new(big.Int).Add(created, big.NewInt(ticketValidity))) > 0 {
 		return fmt.Sprintf("its creation round %d has expired (round %s)", tk.t.CreationRound, v.round), nil
 	}
-	out, err := p.chain.Call(ctx, v.latest.Hash, v.rounds, "blockHashForRound", created)
-	if err != nil {
-		return "", err
+	if created.Cmp(v.round) > 0 {
+		return fmt.Sprintf("its creation round %d has not begun (round %s)", tk.t.CreationRound, v.round), nil
 	}
-	if common.Hash(out[0].([32]byte)) != tk.t.CreationRoundBlockHash || tk.t.CreationRoundBlockHash == (common.Hash{}) {
+	h, ok := hashes[tk.t.CreationRound]
+	if !ok {
+		out, err := p.chain.Call(ctx, v.latest.Hash, v.rounds, "blockHashForRound", created)
+		if err != nil {
+			return "", err
+		}
+		h = common.Hash(out[0].([32]byte))
+		hashes[tk.t.CreationRound] = h
+	}
+	if h != tk.t.CreationRoundBlockHash || tk.t.CreationRoundBlockHash == (common.Hash{}) {
 		return fmt.Sprintf("its creation round %d hash is not the chain's", tk.t.CreationRound), nil
 	}
 	return "", nil

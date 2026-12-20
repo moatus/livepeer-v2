@@ -71,7 +71,8 @@ their query strings, and answer anything else with 404:
 - only with `LP2_NATIVE_PAYERS` set: `GET` and `POST`
   `/apps/<id>/app` and paths below it, `POST` `/apps/<id>/session`, `GET`
   and `POST` `/apps/<id>/session/<session>/app` and paths below it, and
-  `POST` `/apps/<id>/session/<session>/stop`, for native runners
+  `POST` `/apps/<id>/session/<session>/stop`, and `GET` and `POST`
+  `/run/<id>` and paths below it, for native runners
 
 Leave those requests and responses unchanged, and keep no access log of
 their headers or bodies. The kit's `Caddyfile` is a working example. The
@@ -245,6 +246,18 @@ for a persistent one `POST /apps/<id>/session` (paid), its requests at
 and the node's other routes are never public. Each paid job and session
 is a line in the job log, kind `runner`, by app name and route ID, with no
 content.
+
+The node's `Proxy` option works too. A single-shot app with it is listed
+at `/run/<id>`, which is served as its job route. A persistent app's paid
+reservation then answers with an `app_url` at `/run/<proxy>`, which is
+served as that session's requests. Two other features of the node are not
+served: a proxy a runner makes later through its callback, and trickle
+channels (`/ai/trickle/`). A runner that hands a caller either URL has it
+refused with 404 after the reservation was paid, so use neither here.
+
+With `LP2_RELAY=0` the node has no app `light`, and without `LP2_MEDIA`
+none `media`. A native runner may then take either ID, and it is served as
+any native app, to `LP2_NATIVE_PAYERS` only.
 
 `LP2_RELAY=0` turns off the built-in light relay and the join to the
 testnet's sender, so the node serves native runners alone. It still

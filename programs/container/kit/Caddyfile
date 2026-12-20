@@ -14,6 +14,7 @@
 #	POST /apps/<id>/session
 #	GET or POST /apps/<id>/session/<sid>/app[/<path>]
 #	POST /apps/<id>/session/<sid>/stop
+#	GET or POST /run/<id>[/<path>]
 #	                          native runners, only while LP2_NATIVE_PAYERS
 #	                          is set (which needs LP2_OBSERVE=1): lp2-observe
 #	                          passes only apps the node lists at the
@@ -38,7 +39,7 @@
 	}
 	@native {
 		method GET POST
-		path_regexp ^/apps/[A-Za-z0-9_-]{1,128}/(app(/[A-Za-z0-9._~/-]*)?|session|session/[A-Za-z0-9_-]{1,128}/(stop|app(/[A-Za-z0-9._~/-]*)?))$
+		path_regexp ^(/apps/[A-Za-z0-9_-]{1,128}/(app(/[A-Za-z0-9._~/-]*)?|session|session/[A-Za-z0-9_-]{1,128}/(stop|app(/[A-Za-z0-9._~/-]*)?))|/run/[A-Za-z0-9_-]{1,128}(/[A-Za-z0-9._~/-]*)?)$
 		expression `"{$LP2_NATIVE:}" == "1"`
 	}
 	handle @discovery {

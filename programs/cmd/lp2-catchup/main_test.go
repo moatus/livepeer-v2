@@ -180,6 +180,7 @@ type fakeChain struct {
 	sent          []*types.Transaction
 	receipts      map[common.Hash]*types.Receipt
 	brokerNamed   common.Address
+	usedReads     int // usedTickets reads at the newest block
 }
 
 func newChain() *fakeChain {
@@ -227,6 +228,7 @@ func (c *fakeChain) Call(_ context.Context, at common.Hash, to common.Address, m
 		if at == c.final.Hash {
 			return []any{c.usedFinal[h]}, nil
 		}
+		c.usedReads++
 		return []any{c.usedLatest[h]}, nil
 	}
 	return nil, fmt.Errorf("unexpected %s", method)
@@ -424,6 +426,72 @@ func TestWhileTheNodeIsSendingNothingIsSent(t *testing.T) {
 	p.run(context.Background())
 	if len(c.sent) != 0 || !strings.Contains(out.String(), "the node is sending row 2") {
 		t.Fatalf("sent %d:\n%s", len(c.sent), out)
+	}
+}
+
+// The tickets this program redeems stay unmarked in the node's store,
+// ahead of the rest. A pass still finds the first unused one behind any
+// number of them, within its bound of Broker reads, and each pass sends
+// the next.
+func TestEachPassGoesOnPastTicketsAlreadyRedeemed(t *testing.T) {
+	w := newWorld()
+	first := good(w.payer, 1)
+	first.phase = "mined"
+	rows := []row{first}
+	c := newChain()
+	c.mined(first)
+	for seq := int64(2); seq <= 241; seq++ {
+		r := good(w.payer, seq)
+		rows = append(rows, r)
+		if seq <= 201 {
+			c.mined(r) // redeemed by an earlier pass
+		}
+	}
+	db := fixture(t, rows...)
+	for seq := int64(202); seq <= 241; seq++ {
+		c.usedReads = 0
+		p, out := w.pass(t, c, db, true)
+		if code := p.run(context.Background()); code != exitOK || len(c.sent) != int(seq-201) {
+			t.Fatalf("pass for row %d: exit %d, sent %d:\n%s", seq, code, len(c.sent), out)
+		}
+		want, _, _ := rows[seq-1].fields()
+		if got := brokerHash(c.sent[len(c.sent)-1].Data()); got != want {
+			t.Fatalf("pass for row %d sent another ticket:\n%s", seq, out)
+		}
+		// Two passes over the list (the pick and its recheck), each within
+		// the bound, plus the blocker's read.
+		if c.usedReads > 2*maxScan+2 {
+			t.Fatalf("pass for row %d read the Broker %d times", seq, c.usedReads)
+		}
+	}
+	p, out := w.pass(t, c, db, true)
+	if code := p.run(context.Background()); code != exitOK || len(c.sent) != 40 || !strings.Contains(out.String(), "nothing to do") {
+		t.Fatalf("after the last: exit %d, sent %d:\n%s", code, len(c.sent), out)
+	}
+}
+
+// Rows refused on what the pass already read cost no Broker read, however
+// many there are.
+func TestRowsRefusedWithoutTheChainDoNotSpendTheBound(t *testing.T) {
+	w := newWorld()
+	first := good(w.payer, 1)
+	first.phase = "mined"
+	rows := []row{first}
+	for seq := int64(2); seq <= 100; seq++ {
+		r := good(w.payer, seq)
+		r.round = 8 // expired
+		rows = append(rows, r)
+	}
+	rows = append(rows, good(w.payer, 101))
+	c := newChain()
+	c.mined(first)
+	p, out := w.pass(t, c, fixture(t, rows...), false)
+	if code := p.run(context.Background()); code != exitOK || !strings.Contains(out.String(), "row 101 ticket") ||
+		!strings.Contains(out.String(), "would-send") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if c.usedReads != 2 {
+		t.Fatalf("%d Broker reads, want the blocker's and row 101's", c.usedReads)
 	}
 }
 

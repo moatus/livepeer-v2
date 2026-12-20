@@ -8,8 +8,11 @@ the real jq and sh. The stand-in lp2-observe checks a runners file the way
 the agreed one is called (--check-runners FILE --listen --upstream) and
 refuses one holding "refuse-me"; the real rules are lp2-observe's own tests.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -282,6 +285,7 @@ class Entrypoint(unittest.TestCase):
         observe = self.args("lp2-observe")
         self.assertEqual(observe[observe.index("--native-payers") + 1], f"{PAYER},{SECRET_LOOKING}")
         self.assertEqual(observe[observe.index("--native-price") + 1], "0.999999")
+        self.assertEqual(observe[observe.index("--builtin") + 1], "light")
         self.assertIn("served to 2 payer(s)", said)
         self.assertNotIn("s" * 32, said)
 
@@ -295,6 +299,20 @@ class Entrypoint(unittest.TestCase):
         node = self.args("livepeer-orchestrator")
         self.assertNotIn("--runner-config", node)
         self.assertIn("--bootstrap-secret-file", node)
+        # lp2-observe gives the IDs light and media no route of their own:
+        # a native app the node lists with one is paid for by its payers.
+        observe = self.args("lp2-observe")
+        self.assertEqual(observe[observe.index("--builtin") + 1], "")
+
+    def test_the_observer_is_told_the_built_in_apps_the_node_has(self):
+        for env, want in ((dict(), "light"), (dict(LP2_MEDIA="1"), "light,media"),
+                          (dict(LP2_MEDIA="1", LP2_RELAY="0"), "media")):
+            with self.subTest(**env):
+                if env.get("LP2_RELAY") == "0":
+                    self.discovery.write_text("[]")
+                self.start(**env)
+                observe = self.args("lp2-observe")
+                self.assertEqual(observe[observe.index("--builtin") + 1], want)
 
     def test_native_settings_that_are_refused(self):
         secret = self.dir / "native.secret"
@@ -437,10 +455,64 @@ class Kit(unittest.TestCase):
         self.assertNotIn("volumes", overlay)
         self.assertNotIn("ports", overlay)
 
+    def test_caddy_passes_the_nodes_proxy_routes_to_native_runners_only(self):
+        caddy = (HERE / "kit" / "Caddyfile").read_text()
+        block = caddy[caddy.index("@native {"):]
+        self.assertIn('expression `"{$LP2_NATIVE:}" == "1"`', block[:block.index("\n\t}")])
+        native = re.compile(re.search(r"path_regexp (\S+)", block).group(1))
+        for path in ("/run/abcdefgh234567qr", "/run/r-px/hello/x.json", "/apps/r_1/session/s1/app/a"):
+            self.assertTrue(native.match(path), path)
+        for path in ("/runners/heartbeat", "/runner/r1/session/s1/proxy", "/run/", "/ai/trickle/c1",
+                     "/proxy/abc", "/apps/r1/session/s1/payment", "/refresh-payment"):
+            self.assertFalse(native.match(path), path)
+
     def test_caddy_passes_own_runners_only_with_the_observer(self):
         caddy = (HERE / "kit" / "Caddyfile").read_text()
         self.assertIn('expression `"{$LP2_OBSERVE:1}" == "1"`', caddy)
         self.assertIn("path_regexp ^/apps/[a-z]([a-z0-9-]{0,30}[a-z0-9])?/app/?$", caddy)
+
+
+def make_kit():
+    loader = importlib.machinery.SourceFileLoader("make_kit", str(HERE / "make-kit"))
+    spec = importlib.util.spec_from_loader("make_kit", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class ImageCheck(unittest.TestCase):
+    """make-kit's check, run against stand-ins for an image's programs."""
+
+    def lacks(self, observer_flags: str, entrypoint: str) -> list[str]:
+        mk = make_kit()
+        with tempfile.TemporaryDirectory() as d:
+            for p in mk.PROGRAMS + mk.HELPERS:
+                (Path(d) / p).write_text("#!/bin/sh\n")
+            (Path(d) / "lp2-observe").write_text(
+                "#!/bin/sh\nfor f in " + observer_flags + "; do printf '  -%s string\\n' $f; done >&2\n")
+            (Path(d) / "lp2-explorer").write_text("#!/bin/sh\necho '  -runner-port string' >&2\n")
+            (Path(d) / "lp2-node").write_text(entrypoint)
+            for p in Path(d).iterdir():
+                p.chmod(0o755)
+            done = subprocess.run(["sh", "-c", mk.image_check()], env={"PATH": f"{d}:/usr/bin:/bin"},
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.split()
+
+    def test_an_image_from_before_native_support_is_refused(self):
+        # As the image before native support: the runners file is checked,
+        # but neither program knows the native overlay's settings.
+        self.assertEqual(self.lacks("activity check-runners runners", "#!/bin/sh\nLP2_RUNNERS=x\n"),
+                         ["lp2-observe:native", "lp2-node:native"])
+        # Native payers without the built-in list: the observer still routes
+        # a disabled built-in ID to any payer.
+        self.assertEqual(self.lacks("check-runners runners native-payers native-price",
+                                    "#!/bin/sh\nLP2_NATIVE_PAYERS=x\n"),
+                         ["lp2-observe:native", "lp2-node:native"])
+
+    def test_this_trees_programs_pass(self):
+        self.assertEqual(self.lacks("activity builtin check-runners native-payers native-price runners",
+                                    ENTRYPOINT.read_text()), [])
 
 
 if __name__ == "__main__":
