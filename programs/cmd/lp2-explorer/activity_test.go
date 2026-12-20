@@ -293,6 +293,27 @@ func TestAnOldTicketWithNoSettlement(t *testing.T) {
 	}
 }
 
+func TestActivityLinksOnlyToTheGatewayForItsDeployment(t *testing.T) {
+	const gateway = "https://v2.dopenodes.com/testnet"
+	cfg := testConfig
+	cfg.activity = filepath.Join(t.TempDir(), "activity.jsonl")
+	e := newTestExplorer(t, sepoliaFake(), cfg)
+	e.cycle(context.Background())
+	h := handler(e)
+	if strings.Contains(get(t, h, "/activity"), gateway) {
+		t.Fatal("a different deployment on the same chain linked to the hosted gateway")
+	}
+	e.cfg.controller = common.HexToAddress("0x74671f36CA307674F7f02Da53a127Eb6408FfD62")
+	if !strings.Contains(get(t, h, "/activity"), gateway) {
+		t.Fatal("the hosted deployment lost its request link")
+	}
+	e.cfg.senderPort = 28716
+	page := get(t, h, "/activity")
+	if strings.Contains(page, gateway) || !strings.Contains(page, "http://127.0.0.1:28716/") {
+		t.Fatal("a local sender should have the only request link")
+	}
+}
+
 // --sender-port is a TCP port, or the start is refused.
 func TestTheSenderPort(t *testing.T) {
 	for s, want := range map[string]int{"": 0, "1": 1, "28716": 28716, "65535": 65535} {

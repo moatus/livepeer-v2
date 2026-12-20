@@ -596,8 +596,9 @@ func (e *explorer) activityDoc(v served, q url.Values) (doc ActivityDoc, found b
 
 type activityPage struct {
 	frame
-	Doc        ActivityDoc
-	SenderPort int // the loopback port of the page that sends a job (--sender-port); 0 when unset
+	Doc           ActivityDoc
+	SenderPort    int  // the loopback port of the page that sends a job (--sender-port); 0 when unset
+	PublicGateway bool // this deployment has a hosted request page
 }
 
 // The local sender normally sees a payment within a minute. The age can
@@ -622,7 +623,11 @@ func (e *explorer) handleActivity(mux *http.ServeMux, writeJSON func(http.Respon
 			return
 		}
 		w.Header().Set("Content-Security-Policy", policy)
-		writePage(w, http.StatusOK, "activity", activityPage{frame: f, Doc: doc, SenderPort: e.cfg.senderPort})
+		// Other deployments share Arbitrum Sepolia. The hosted gateway buys
+		// work only on the deployment with this Controller.
+		hosted := e.cfg.controller == common.HexToAddress("0x74671f36CA307674F7f02Da53a127Eb6408FfD62")
+		writePage(w, http.StatusOK, "activity", activityPage{frame: f, Doc: doc, SenderPort: e.cfg.senderPort,
+			PublicGateway: hosted && e.cfg.senderPort == 0})
 	})
 	mux.HandleFunc("GET /activity.json", func(w http.ResponseWriter, r *http.Request) {
 		doc, found := e.activityDoc(e.served(), r.URL.Query())
