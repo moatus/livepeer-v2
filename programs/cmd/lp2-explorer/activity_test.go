@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"net/http"
@@ -318,4 +319,148 @@ func TestNoActivityPageUnlessAsked(t *testing.T) {
 	if strings.Contains(get(t, h, "/network"), "/activity") {
 		t.Error("the navigation links to it")
 	}
+}
+
+// historyOf is an explorer that has read the chain and keeps older jobs of
+// the log at path nameable (--activity-history).
+func historyOf(t *testing.T, path string, history bool) (http.Handler, *explorer) {
+	t.Helper()
+	f := newFake()
+	f.logs = deployment()
+	cfg := testConfig
+	cfg.activity, cfg.activityHistory = path, history
+	e := newTestExplorer(t, f, cfg)
+	e.cycle(context.Background())
+	return handler(e), e
+}
+
+// fillers are n jobs with no ticket, each its own id.
+func fillers(prefix string, n int) string {
+	var b strings.Builder
+	for i := range n {
+		b.WriteString(jobLine(fmt.Sprintf("%s-%d", prefix, i), map[string]any{"ticket": "", "input": "", "output": ""}))
+	}
+	return b.String()
+}
+
+// With --activity-history a job older than the newest activityKeep is
+// still found by its link, with its own payment and nothing it was sent
+// or answered, across a restart, until the file is replaced. Without it,
+// nothing changes.
+func TestOlderJobsStayNameableWithHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "activity.jsonl")
+	appendTo(t, path, jobLine("first", map[string]any{"input": "secret words", "output": "secret answer", "image": jpegOf(t, 8, 8)})+
+		jobLine("other-payer", map[string]any{"payer": traderAt.Hex()})+
+		fillers("f", activityKeep)+
+		jobLine("again", nil))
+
+	plainH, plainE := historyOf(t, path, false)
+	h, e := historyOf(t, path, true)
+	if w := serveOne(plainH, httptest.NewRequest("GET", "/activity?id=first", nil)); w.Code != http.StatusNotFound {
+		t.Errorf("without the flag an old job is gone: %d", w.Code)
+	}
+	// The list and its figures are the same either way.
+	a, b := activityOf(t, plainE, ""), activityOf(t, e, "")
+	if a.Archived || b.Archived {
+		t.Error("a current request was marked as archived")
+	}
+	if first := activityOf(t, e, "id=first"); !first.Archived || first.Warning != "" {
+		t.Errorf("an older receipt should have a label without a warning: %q", first.Warning)
+	}
+	if a.Total != activityWindow || len(a.Rows) != activityRows || a.Total != b.Total || a.Settled != b.Settled || a.Pending != b.Pending ||
+		a.NoTicket != b.NoTicket || a.Warning != b.Warning || a.Rows[0].ID != "again" || b.Rows[0].ID != "again" || a.Settled != 0 {
+		t.Errorf("the newest jobs differ: %+v\n%+v", a, b)
+	}
+	// An id used again once its job is no longer kept: without the flag it
+	// is a new job; with it, it is refused and the link keeps its job.
+	appendTo(t, path, jobLine("first", map[string]any{"output": "replaced", "ticket": ticketOf(151)}))
+	if s := activityOf(t, plainE, "id=first").Selected; s.Output != "replaced" {
+		t.Errorf("without the flag: %+v", s)
+	}
+	if doc := activityOf(t, e, ""); !strings.HasPrefix(doc.Warning, "1 unreadable or repeated") || doc.Rows[0].ID != "again" {
+		t.Errorf("a remembered id used again is not refused: %q", doc.Warning)
+	}
+
+	check := func(h http.Handler, e *explorer) {
+		t.Helper()
+		first := activityOf(t, e, "id=first")
+		s := first.Selected
+		if s.ID != "first" || !s.Settled || s.Gross.big().Int64() != 1_000_000 || s.Block != 150 || s.Reused ||
+			s.Input != "" || s.Output != "" || s.Image != "" || s.Ticket != ticketOf(150) ||
+			!first.Archived || first.Total != activityWindow {
+			t.Errorf("the old settled job: %+v %q", s, first.Warning)
+		}
+		if s := activityOf(t, e, "id=other-payer").Selected; s.Settled || s.Reused {
+			t.Errorf("another payer's line with the same ticket: %+v", s)
+		}
+		if s := activityOf(t, e, "id=again").Selected; s.Settled || !s.Reused {
+			t.Errorf("a later job with the old ticket: %+v", s)
+		}
+		page := serveOne(h, httptest.NewRequest("GET", "/activity?id=first", nil))
+		if page.Code != http.StatusOK || strings.Contains(page.Body.String(), "secret") || !strings.Contains(page.Body.String(), "1 USDC") ||
+			!strings.Contains(page.Body.String(), "Archived receipt") || !strings.Contains(page.Body.String(), "omits the request and response") {
+			t.Errorf("the old job's page: %d", page.Code)
+		}
+		if m := getJSON(t, h, "/activity.json?id=first"); m["archived"] != true || m["selected"].(map[string]any)["gross_usdc_micro"] != "1000000" {
+			t.Errorf("its JSON: %v", m)
+		}
+		if w := serveOne(h, httptest.NewRequest("GET", "/activity/image?id=first", nil)); w.Code != http.StatusNotFound {
+			t.Errorf("its image is served: %d", w.Code)
+		}
+	}
+	check(h, e)
+	// Read again from the start, as after a restart.
+	h2, e2 := historyOf(t, path, true)
+	check(h2, e2)
+	appendTo(t, path, fillers("g", 10))
+	check(h2, e2)
+
+	// A file put in its place is a new log.
+	if err := os.WriteFile(path, []byte(jobLine("new", nil)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if w := serveOne(h2, httptest.NewRequest("GET", "/activity.json?id=first", nil)); w.Code != http.StatusNotFound {
+		t.Errorf("a job of the replaced file: %d", w.Code)
+	}
+	if doc := activityOf(t, e2, "id=new"); !doc.Selected.Settled || doc.Warning != "" {
+		t.Errorf("the new file's job: %+v", doc)
+	}
+}
+
+// The older jobs kept are the newest activityHistory of them.
+func TestTheHistoryIsBounded(t *testing.T) {
+	a := &activityLog{history: true, paid: map[ticketKey]bool{}, older: map[string]*job{}}
+	for i := range activityKeep + activityHistory + 1 {
+		a.add([]byte(jobLine(fmt.Sprintf("j-%d", i), map[string]any{"ticket": ""})))
+	}
+	if len(a.older) != activityHistory || len(a.olderIDs) != activityHistory || a.earlier("j-0") != nil || a.earlier("j-1") == nil ||
+		a.earlier(fmt.Sprintf("j-%d", activityHistory)) == nil || a.earlier(fmt.Sprintf("j-%d", activityHistory+1)) != nil {
+		t.Errorf("%d kept", len(a.older))
+	}
+}
+
+// How long the oldest of a 10,000-job log takes to find: cold, reading the
+// whole file first as after a restart, and hot.
+func BenchmarkActivityHistory(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "activity.jsonl")
+	if err := os.WriteFile(path, []byte(fillers("j", 10_000)), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	lookup := func(a *activityLog) {
+		if jobs, _ := a.read(); len(jobs) != activityKeep || a.earlier("j-0") == nil {
+			b.Fatal("not found")
+		}
+	}
+	b.Run("cold", func(b *testing.B) {
+		for b.Loop() {
+			lookup(&activityLog{path: path, history: true})
+		}
+	})
+	b.Run("hot", func(b *testing.B) {
+		a := &activityLog{path: path, history: true}
+		lookup(a)
+		for b.Loop() {
+			lookup(a)
+		}
+	})
 }

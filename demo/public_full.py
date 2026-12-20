@@ -807,11 +807,15 @@ ACTIVITY = "activity.jsonl"    # the sender's paid requests, for the explorer's 
 # default, about an hour on Arbitrum Sepolia), checks at most four joins at
 # once, records each paid request with its ticket in activity.jsonl, and
 # funds each earmark for ten requests at a time, so its gas pays for a
-# funding about every ten rounds a node rather than every two; the faucet
+# funding about every ten rounds a node rather than every two. It reads the
+# round and the redemptions every 10 s rather than 2 (a join is still tried
+# at once), and gives a node's whole attempt 75 s, funding and signing
+# included, while each request to the node keeps its 30 s; the faucet
 # grants every registered node once, at most LP2_FAUCET_GRANTS_PER_HOUR (20
 # by default) in any hour, counted across restarts. Each round serve says
 # which account is running low.
-STANDING_SENDER = ("--retry", "60s", "--node-timeout", "30s", "--join-concurrency", "4",
+STANDING_SENDER = ("--retry", "60s", "--poll", "10s", "--node-timeout", "30s", "--attempt-timeout", "75s",
+                   "--join-concurrency", "4",
                    "--deposit-low", "10000000", "--deposit-add", "50000000", "--earmark-add", "10000000",
                    "--mint", "1000000000")
 LOW_TXS = 100   # an account that can pay for fewer transactions or grants than this is said to be running low

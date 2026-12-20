@@ -1,0 +1,9 @@
+#!/bin/sh
+# The operator container's fast check: its entrypoint's runners file, run
+# with stand-ins for the programs it starts, and the example word-count
+# runner. Exit 0 passed, 1 failed, 2 could not run.
+set -u
+cd "$(dirname "$0")"
+command -v python3 >/dev/null 2>&1 || { echo "python3 is not installed"; exit 2; }
+command -v jq >/dev/null 2>&1 || { echo "jq is not installed: the entrypoint reads its files with it"; exit 2; }
+python3 -m unittest test_container || exit 1

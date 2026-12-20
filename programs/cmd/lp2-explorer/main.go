@@ -7,7 +7,7 @@
 //	  --parameters-address ADDR --stake-ledger-address ADDR \
 //	  --claims-address ADDR --usdc-address ADDR --first-block N \
 //	  --index-dir DIR [--node ADDR [--operator ADDR]] [--lpt-address ADDR] [--labels FILE] \
-//	  [--activity FILE] [--sender-port PORT] [--log-page-blocks 5000] [--requests-per-second 5] \
+//	  [--activity FILE [--activity-history]] [--sender-port PORT] [--runner-port PORT [--runners FILE]] [--log-page-blocks 5000] [--requests-per-second 5] \
 //	  [--listen 127.0.0.1:8080]
 //	lp2-explorer --simulator DIR [--studies DIR]... [--listen 127.0.0.1:8080]
 //
@@ -69,6 +69,9 @@
 // With --activity FILE there is also /activity, its .json beside it: the
 // jobs an app finished, as the app wrote them to FILE, each with the
 // payment the index holds for its ticket (activity.go). FILE is only read.
+// It links to the newest 1000 jobs; --activity-history, for an explorer
+// that is not the operator's, keeps 20000 older ones nameable as well,
+// without what they were sent and answered.
 // --sender-port PORT is the loopback port of a page that sends a job, which
 // /activity can link to; the explorer itself never asks it for anything.
 //
@@ -77,6 +80,9 @@
 // and its one next step, both keys' test ETH and the round; /status.json is
 // that status alone; and /activity keeps only the jobs the node itself
 // observed, with the node's settled tickets no job carried listed apart.
+// With --runner-port PORT as well, the status adds the apps the node's
+// discovery at 127.0.0.1:PORT advertises, beside those --runners FILE
+// configures (runners.go).
 //
 // The figures. Each payer and fee figure is a sum of events or one view at
 // the snapshot's block, as its type in docs.go says; a node's fees in a
@@ -155,6 +161,9 @@ func main() {
 	operator := flag.String("operator", "", "the node's operator key: every page shows the node's setup, and Activity only its jobs (optional; needs --node)")
 	labelsFile := flag.String("labels", "", "a labels file naming accounts and the scenario (optional)")
 	activity := flag.String("activity", "", "a JSON-lines log of finished jobs, for the Activity page (optional)")
+	activityHistory := flag.Bool("activity-history", false, "keep older jobs of --activity nameable by their link, without their input, output or image (optional; not with --operator)")
+	runnerPort := flag.String("runner-port", "", "the node's loopback port, whose /discovery says which apps it advertises (optional; needs --operator)")
+	runnersFile := flag.String("runners", "", "the operator's runners file, to compare its apps with what the node advertises (optional; needs --runner-port)")
 	sender := flag.String("sender-port", "", "the loopback port of the page that sends a job, for the Activity page to link to (optional)")
 	checkLabels := flag.String("check-labels", "", "only check that FILE is a labels file the explorer takes, and exit")
 	pageBlocks := flag.Uint64("log-page-blocks", 5000, "the most blocks one eth_getLogs asks for")
@@ -185,6 +194,10 @@ func main() {
 			fail(fmt.Errorf("%s is not a labels file: %w", *checkLabels, err))
 		}
 		return
+	}
+
+	if *activityHistory && (*activity == "" || *operator != "") {
+		fail(errors.New("--activity-history needs --activity, and is not for an operator's explorer (--operator)"))
 	}
 
 	addresses := map[string]string{"--controller-address": *controller, "--parameters-address": *params,
@@ -219,6 +232,22 @@ func main() {
 	if err != nil {
 		fail(fmt.Errorf("--sender-port %w", err))
 	}
+	nodePort, err := tcpPort(*runnerPort)
+	if err != nil {
+		fail(fmt.Errorf("--runner-port %w", err))
+	}
+	if nodePort != 0 && *operator == "" {
+		fail(errors.New("--runner-port is for an operator's explorer: it needs --operator"))
+	}
+	if *runnersFile != "" && nodePort == 0 {
+		fail(errors.New("--runners needs --runner-port: it is compared with what the node advertises"))
+	}
+	var configured []configuredRunner
+	if *runnersFile != "" {
+		if configured, err = readRunnersFile(*runnersFile); err != nil {
+			fail(fmt.Errorf("--runners: %w", err))
+		}
+	}
 	firstBlock, err := strconv.ParseUint(*first, 10, 64)
 	if err != nil {
 		fail(fmt.Errorf("--first-block %q is not a block number", *first))
@@ -226,7 +255,7 @@ func main() {
 	cfg := config{controller: common.HexToAddress(*controller), params: common.HexToAddress(*params),
 		ledger: common.HexToAddress(*ledger), claims: common.HexToAddress(*claims),
 		usdc: common.HexToAddress(*usdc), first: firstBlock, rpcURL: *rpcURL, labels: *labelsFile, activity: *activity,
-		senderPort: senderPort}
+		activityHistory: *activityHistory, senderPort: senderPort, runnerPort: nodePort, runners: configured}
 	if *node != "" {
 		n := common.HexToAddress(*node)
 		cfg.node = &n

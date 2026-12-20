@@ -22,6 +22,13 @@ package main
 // the node whose ticket no job carried is listed apart, never counted as a
 // job. A job's ticket waiting for its FeeSettled is pending; how much it
 // will pay is not in the file, so pending is a count.
+//
+// With --activity-history (never in operator mode) a job that leaves the
+// newest activityKeep stays nameable by its id: the explorer keeps what
+// the line said of it but its input, output and image, for the newest
+// activityHistory such jobs, so its link still shows it and its payment.
+// The file is read from its start again after a restart or when it is
+// replaced, so the jobs are again those of the file.
 
 import (
 	"bufio"
@@ -54,6 +61,7 @@ const (
 	activityRows    = 12        // the jobs the page lists
 	activityWindow  = 100       // the newest jobs its figures are of
 	activityKeep    = 1000      // the newest jobs a link can name
+	activityHistory = 20000     // with --activity-history, the older jobs a link can still name
 	activityRefresh = 5         // seconds between loads of the page
 	activityLineMax = 512 << 10 // a longer line is skipped
 	activityReadMax = 32 << 20  // the most one request reads of the file
@@ -100,11 +108,21 @@ type job struct {
 }
 
 var (
-	kindForm   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	sourceForm = regexp.MustCompile(`^(form|script|api|node)$`)
-	viaForm    = regexp.MustCompile(`^(Inference Gateway|Builder Core|Orchestrator)$`)
-	workerForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) // a name, which no URL is
+	kindForm    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	sourceForm  = regexp.MustCompile(`^(form|script|api|node)$`)
+	viaForm     = regexp.MustCompile(`^(Inference Gateway|Builder Core|Orchestrator)$`)
+	workerForm  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	appNameForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
 )
+
+// Native apps can have a namespace. Keep a name from discovery or a
+// runner's job, never a service URL, query string or session path.
+func appName(v any) string {
+	if s, ok := v.(string); ok && len(s) <= 160 && appNameForm.MatchString(s) {
+		return s
+	}
+	return ""
+}
 
 // origin is v when it is text of that form, and empty otherwise.
 func origin(v any, form *regexp.Regexp) string {
@@ -175,6 +193,9 @@ func readJob(line []byte) (*job, error) {
 		image: smallJPEG(l.Image), latency: l.Latency, status: l.Status,
 		source: origin(l.Source, sourceForm), via: origin(l.Via, viaForm), worker: origin(l.Worker, workerForm),
 		key: ticketKey{payer: common.HexToAddress(l.Payer), node: common.HexToAddress(l.Node)}}
+	if l.Kind == "runner" {
+		j.worker = appName(l.Worker)
+	}
 	if l.Ticket != "" {
 		h, err := hexutil.Decode(l.Ticket)
 		if err != nil || len(h) != common.HashLength {
@@ -188,8 +209,9 @@ func readJob(line []byte) (*job, error) {
 // activityLog reads the file as it grows: each request reads what was
 // appended since the last, up to the last whole line.
 type activityLog struct {
-	path  string
-	scope *common.Address // operator mode: only this node's own observed jobs
+	path    string
+	scope   *common.Address // operator mode: only this node's own observed jobs
+	history bool            // --activity-history: older jobs stay nameable
 
 	mu       sync.Mutex
 	info     os.FileInfo
@@ -199,8 +221,12 @@ type activityLog struct {
 	// paid is every ticket a line has carried, so that one no longer kept
 	// still holds its payment.
 	paid    map[ticketKey]bool
-	refused int // lines that are no job, or repeat a kept job's id
+	refused int // lines that are no job, or repeat the id of a job kept or remembered
 	other   int // jobs outside the scope, left out
+	// With history: the jobs no longer kept, by id, with no input, output
+	// or image, and their ids oldest first, the newest activityHistory.
+	older    map[string]*job
+	olderIDs []string
 }
 
 // read is the jobs kept, oldest first, and what a reader should know of
@@ -256,6 +282,7 @@ func (a *activityLog) catchUp() (behind bool, err error) {
 	}
 	if a.info == nil || !os.SameFile(a.info, info) || info.Size() < a.offset {
 		a.offset, a.skipping, a.jobs, a.paid, a.refused, a.other = 0, false, nil, map[ticketKey]bool{}, 0, 0
+		a.older, a.olderIDs = map[string]*job{}, nil
 	}
 	a.info = info
 	if info.Size() == a.offset {
@@ -295,7 +322,7 @@ func (a *activityLog) add(line []byte) {
 		return
 	}
 	j, err := readJob(line)
-	if err != nil || find(a.jobs, j.id) != nil {
+	if err != nil || find(a.jobs, j.id) != nil || a.older[j.id] != nil {
 		a.refused++
 		return
 	}
@@ -309,8 +336,32 @@ func (a *activityLog) add(line []byte) {
 	}
 	a.jobs = append(a.jobs, j)
 	if len(a.jobs) > activityKeep {
+		if a.history {
+			a.remember(a.jobs[0])
+		}
 		a.jobs = append([]*job(nil), a.jobs[1:]...)
 	}
+}
+
+// remember keeps a job leaving the newest activityKeep as a copy without
+// what the app sent and answered, forgetting the oldest beyond
+// activityHistory.
+func (a *activityLog) remember(j *job) {
+	old := *j
+	old.input, old.output, old.image = "", "", nil
+	a.older[old.id] = &old
+	a.olderIDs = append(a.olderIDs, old.id)
+	if len(a.olderIDs) > activityHistory {
+		delete(a.older, a.olderIDs[0])
+		a.olderIDs = a.olderIDs[1:]
+	}
+}
+
+// earlier is the job of id among those no longer kept, or nil.
+func (a *activityLog) earlier(id string) *job {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.older[id]
 }
 
 func find(jobs []*job, id string) *job {
@@ -332,6 +383,7 @@ type ActivityDoc struct {
 	Kind      string        `json:"kind"`
 	Paused    bool          `json:"paused"`
 	Pinned    bool          `json:"pinned"`
+	Archived  bool          `json:"archived,omitempty"` // the selected receipt no longer includes job content
 	Warning   string        `json:"warning"`
 	Window    int           `json:"window"`
 	Total     int           `json:"total"`
@@ -355,6 +407,8 @@ type ActivityDoc struct {
 	Failed    int             `json:"failed"`
 	NodeFees  *Int            `json:"node_usdc_micro"`
 	Unmatched *Unmatched      `json:"unmatched"`
+	// HasRunners is true when any job kept, of any kind, is a runner's.
+	HasRunners bool `json:"has_runners"`
 }
 
 // Unmatched is every FeeSettled to the node whose ticket no job of the
@@ -475,6 +529,12 @@ func (e *explorer) activityDoc(v served, q url.Values) (doc ActivityDoc, found b
 	if !doc.Read {
 		doc.Warning = strings.TrimSpace(warning + " The chain has not been read yet, so no payment is known.")
 	}
+	for _, j := range jobs {
+		if j.kind == "runner" {
+			doc.HasRunners = true
+			break
+		}
+	}
 	var recent []*job // newest first
 	for i := len(jobs) - 1; i >= 0 && len(recent) < activityWindow; i-- {
 		if doc.Kind == "" || jobs[i].kind == doc.Kind {
@@ -484,7 +544,10 @@ func (e *explorer) activityDoc(v served, q url.Values) (doc ActivityDoc, found b
 	var selected *job
 	if doc.Pinned {
 		if selected = find(jobs, q.Get("id")); selected == nil {
-			return doc, false
+			if selected = e.activity.earlier(q.Get("id")); selected == nil {
+				return doc, false
+			}
+			doc.Archived = true
 		}
 	} else if len(recent) > 0 {
 		selected = recent[0]

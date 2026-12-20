@@ -9,6 +9,31 @@
 <div><span class="k">LPT paid by claims</span><span class="v">{{$.LPT $.LPTPaid}}</span><span class="s">{{if $.Read}}Claims: {{$.ClaimCount}}{{end}}</span></div>
 </div>
 </section>
+{{if and $.Operator (eq $.Nav "node")}}{{with $.Operator.Runners}}
+<section class="runner-list" id="runners" aria-labelledby="runners-title">
+  <div class="head">
+    <div class="runner-heading"><h2 id="runners-title">Local runners</h2>
+      <a class="runner-open" href="#runners">How to edit <span aria-hidden="true">⌄</span></a>
+      <a class="runner-close" href="#runners-title">Hide instructions <span aria-hidden="true">⌃</span></a>
+    </div>
+    <p>{{if eq .Read "ok"}}Listings come from your node. Each gateway chooses which services to offer.{{else if eq .Read "pending"}}Waiting for your node’s first service list.{{else}}Couldn’t read local discovery{{with .Failure}} ({{.}}){{end}}. The explorer will try again.{{end}}</p>
+  </div>
+  <div class="card">
+    <div class="runner-help">
+      <p>Edit <code>runners.json</code> beside <code>compose.yml</code>. Each service needs a private port and a list of allowed payers. The kit README includes a working example.</p>
+      <p>Check the file with <code>docker compose run --rm --no-deps node check-runners</code>. If it passes, run <code>docker compose up -d --force-recreate</code> from the same folder. Keep the data volume.</p>
+      <p>Look here for the app name, then open <a href="/activity?kind=runner">Jobs &amp; tickets</a> after a request.</p>
+    </div>
+    {{range .Apps}}
+    <div class="runner-row">
+      <div class="runner-name">{{if eq .App "light"}}CPU relay <code>light</code>{{else if eq .App "media"}}Video <code>media</code>{{else}}{{.App}}{{end}}</div>
+      <span class="runner-slots">{{if and .Free .Capacity}}{{.Free}} of {{.Capacity}} free{{else if .ConfiguredCapacity}}Capacity {{.ConfiguredCapacity}}{{else}}—{{end}}</span>
+      <span class="runner-state runner-{{.State}}">{{if eq .State "listed"}}Listed{{else if eq .State "full"}}Busy{{else if eq .State "not_advertised"}}Not listed{{else}}Unknown{{end}}</span>
+    </div>
+    {{else}}<p class="empty">{{if eq .Read "ok"}}No runners listed yet. Check the services and their health checks.{{else}}Waiting for the node{{end}}</p>{{end}}
+  </div>
+</section>
+{{end}}{{end}}
 <section><div class="head"><h2>Latest claim</h2><p>The node keeps its cut and the remaining reward goes to its holders. The total includes newly minted LPT and any LPT from buybacks.</p></div>
 <div class="card">{{with $.Doc.LatestClaim}}{{$w := .Whole}}<div class="pad">{{$.Split .}}</div><dl class="facts">
 <dt>Round claimed</dt><dd><a href="/rounds/{{.Round}}">round {{.Round}}</a>, claimed in round {{.InRound}} at score {{$.Score .Score}}</dd>

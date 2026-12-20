@@ -34,6 +34,7 @@ type line struct {
 	Source  string `json:"source"`
 	Via     string `json:"via"`
 	Worker  string `json:"worker"`
+	AppID   string `json:"app_id,omitempty"` // a native app's route ID
 }
 
 // sink is where lines go.
@@ -43,6 +44,8 @@ type observer struct {
 	upstream *url.URL
 	node     common.Address
 	lines    sink
+	apps     map[string]app // fixed for the process's lifetime
+	native   *natives       // nil unless native apps are served
 	proxy    *httputil.ReverseProxy
 	slots    chan struct{}
 
@@ -58,20 +61,39 @@ const seenKeep = 4096
 
 // call is one request passed on, as the proxy's hooks see it.
 type call struct {
-	status  int  // the node's answer, 0 until it came
-	refused bool // the node refused the payment before taking it
+	status    int    // the node's answer, 0 until it came
+	refused   bool   // the node refused the payment before taking it
+	negotiate string // a listed app's unpaid request for its 402, by app
+	mark      bool   // a native app's 402 to a listed payer is marked
 }
+
+// errUnpaidAnswer ends an unpaid request whose answer is not a payment
+// request or the node's own refusal: the app is not priced, and its answer
+// is not passed on.
+var errUnpaidAnswer = errors.New("the app answered without payment")
 
 type callKey struct{}
 
-func newObserver(upstream *url.URL, node common.Address, lines sink) *observer {
+func newObserver(upstream *url.URL, node common.Address, lines sink, extra []runner) *observer {
 	o := &observer{upstream: upstream, node: node, lines: lines, slots: make(chan struct{}, maxInFlight),
-		seen: map[common.Hash]bool{}}
+		seen: map[common.Hash]bool{}, apps: map[string]app{}}
+	for id, a := range builtin {
+		o.apps[id] = a
+	}
+	for _, r := range extra {
+		a := app{kind: "runner", worker: r.app, payers: map[common.Address]bool{}}
+		for _, p := range r.payers {
+			a.payers[p] = true
+		}
+		o.apps[r.app] = a
+	}
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
-		ResponseHeaderTimeout: jobTimeout,
-		MaxIdleConnsPerHost:   64,
-		IdleConnTimeout:       idleTimeout,
+		ResponseHeaderTimeout: nativeTimeout,
+		// The node can keep a connection open after a reservation's
+		// read deadline cancels its context. Give each request its own
+		// loopback connection so later quotes can still read the chain.
+		DisableKeepAlives: true,
 	}
 	o.proxy = &httputil.ReverseProxy{
 		Transport:     transport,
@@ -86,8 +108,18 @@ func newObserver(upstream *url.URL, node common.Address, lines sink) *observer {
 			if c == nil {
 				return nil
 			}
+			if c.negotiate != "" {
+				if _, own := ownError(resp); resp.StatusCode != http.StatusPaymentRequired && !own {
+					log.Printf("lp2-observe: app %s answered an unpaid request with HTTP %d; it must be priced", c.negotiate, resp.StatusCode)
+					resp.Body.Close()
+					return errUnpaidAnswer
+				}
+			}
 			c.status = resp.StatusCode
 			c.refused = refusedPayment(resp)
+			if c.mark && resp.StatusCode == http.StatusPaymentRequired {
+				resp.Header.Set("X-Livepeer-Native", "1")
+			}
 			resp.Body = &capped{ReadCloser: resp.Body, left: maxAnswer}
 			return nil
 		},
@@ -95,6 +127,10 @@ func newObserver(upstream *url.URL, node common.Address, lines sink) *observer {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
 				fail(w, http.StatusRequestEntityTooLarge, "request body too large")
+				return
+			}
+			if errors.Is(err, errUnpaidAnswer) {
+				fail(w, http.StatusBadGateway, "the app is not priced")
 				return
 			}
 			fail(w, http.StatusBadGateway, "node unavailable")
@@ -112,7 +148,7 @@ func fail(w http.ResponseWriter, status int, message string) {
 
 // route is the app a request is a job for, "" for discovery, or ok false
 // when the request is not one passed on.
-func route(r *http.Request) (appID string, ok bool) {
+func (o *observer) route(r *http.Request) (appID string, ok bool) {
 	p := r.URL.EscapedPath()
 	if len(p) > maxPath || len(r.URL.RawQuery) > maxQuery {
 		return "", false
@@ -128,11 +164,16 @@ func route(r *http.Request) (appID string, ok bool) {
 		return "", false
 	}
 	appID, rest, _ = strings.Cut(rest, "/")
-	if _, known := apps[appID]; !known {
+	a, known := o.apps[appID]
+	if !known {
 		return "", false
 	}
 	if rest == "app" || rest == "app/" {
-		return appID, true
+		// A listed app takes its root alone, with no query.
+		return appID, a.payers == nil || (r.URL.RawQuery == "" && !r.URL.ForceQuery)
+	}
+	if a.payers != nil {
+		return "", false
 	}
 	sub, found := strings.CutPrefix(rest, "app/")
 	if !found {
@@ -150,10 +191,14 @@ func route(r *http.Request) (appID string, ok bool) {
 }
 
 func (o *observer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	appID, ok := route(r)
+	appID, ok := o.route(r)
+	var nid, part string
+	var na nativeApp
 	if !ok {
-		fail(w, http.StatusNotFound, "route not found")
-		return
+		if nid, na, part, ok = o.nativeRoute(r); !ok {
+			fail(w, http.StatusNotFound, "route not found")
+			return
+		}
 	}
 	select {
 	case o.slots <- struct{}{}:
@@ -167,17 +212,68 @@ func (o *observer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-	ctx, cancel := context.WithTimeout(r.Context(), jobTimeout)
+	timeout := jobTimeout
+	if nid != "" {
+		timeout = nativeTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	start := time.Now()
-	paid := o.paid(appID, r)
 	c := &call{}
+	if nid != "" {
+		if part == "session" || part == "stop" {
+			// The node passes these only to a session a paid reservation made.
+			o.proxy.ServeHTTP(w, r.WithContext(context.WithValue(ctx, callKey{}, c)))
+			return
+		}
+		paid := o.paid(nid, r)
+		if r.Header.Get("Livepeer-Payment") == "" || r.Header.Get("Livepeer-Segment") == "" {
+			c.negotiate = nid
+			c.mark = hexAddr.MatchString(r.Header.Get("Livepeer-Payer-Address")) &&
+				o.native.payers[common.HexToAddress(r.Header.Get("Livepeer-Payer-Address"))]
+			r = negotiation(r)
+		} else if paid == nil || !o.native.payers[paid.Payer] {
+			fail(w, http.StatusForbidden, "payment not accepted for this app")
+			return
+		} else {
+			defer func() { o.record("runner", title(nid, na), nid, paid, c, start) }()
+		}
+		o.proxy.ServeHTTP(w, r.WithContext(context.WithValue(ctx, callKey{}, c)))
+		return
+	}
+	paid := o.paid(appID, r)
+	if a := o.apps[appID]; a.payers != nil {
+		if r.Header.Get("Livepeer-Payment") == "" || r.Header.Get("Livepeer-Segment") == "" {
+			// The unpaid request a payer sends for the node's 402: passed
+			// on with no body and none of the caller's other headers, so
+			// the app sees nothing of it.
+			c.negotiate = appID
+			r = negotiation(r)
+		} else if paid == nil || !a.payers[paid.Payer] {
+			fail(w, http.StatusForbidden, "payment not accepted for this app")
+			return
+		}
+	}
 	if paid != nil {
 		// Written even when copying the answer is cut off, which the proxy
 		// ends with a panic.
-		defer func() { o.record(appID, paid, c, start) }()
+		a := o.apps[appID]
+		defer func() { o.record(a.kind, a.worker, "", paid, c, start) }()
 	}
 	o.proxy.ServeHTTP(w, r.WithContext(context.WithValue(ctx, callKey{}, c)))
+}
+
+// negotiation is r with no body and only the headers the node's 402 reads.
+func negotiation(r *http.Request) *http.Request {
+	n := r.Clone(r.Context())
+	n.Header = http.Header{}
+	for _, k := range []string{"Livepeer-Payer-Address", "Content-Type", "Accept", "User-Agent"} {
+		if v := r.Header.Values(k); len(v) > 0 {
+			n.Header[k] = v
+		}
+	}
+	n.Body, n.ContentLength, n.TransferEncoding = http.NoBody, 0, nil
+	return n
 }
 
 // paid is the ticket of a paid job for this node, or nil.
@@ -196,7 +292,7 @@ func (o *observer) paid(appID string, r *http.Request) *ticket.Ticket {
 	return t
 }
 
-func (o *observer) record(appID string, t *ticket.Ticket, c *call, start time.Time) {
+func (o *observer) record(kind, worker, appID string, t *ticket.Ticket, c *call, start time.Time) {
 	if c.status == 0 || c.refused {
 		return // no answer came from the node, or it refused the payment
 	}
@@ -212,10 +308,9 @@ func (o *observer) record(appID string, t *ticket.Ticket, c *call, start time.Ti
 		o.kept = o.kept[1:]
 	}
 	o.mu.Unlock()
-	a := apps[appID]
-	err := o.lines.add(line{ID: newID(), At: start.UTC().Format(time.RFC3339), Kind: a.kind, Node: lower(o.node),
+	err := o.lines.add(line{ID: newID(), At: start.UTC().Format(time.RFC3339), Kind: kind, Node: lower(o.node),
 		Payer: lower(t.Payer), Ticket: strings.ToLower(t.Hash.Hex()), Latency: time.Since(start).Milliseconds(),
-		Status: c.status, Source: "node", Via: "Orchestrator", Worker: a.worker})
+		Status: c.status, Source: "node", Via: "Orchestrator", Worker: worker, AppID: appID})
 	if err != nil {
 		log.Printf("lp2-observe: could not append to the activity file: %v", err)
 	}
@@ -235,13 +330,20 @@ func refusedPayment(resp *http.Response) bool {
 	default:
 		return false
 	}
+	msg, own := ownError(resp)
+	return own && msg != "insufficient payment balance" && msg != "session ended during payment"
+}
+
+// ownError is the message of an answer that is exactly the node's own
+// error answer, and whether it is one. The body is kept for the caller.
+func ownError(resp *http.Response) (string, bool) {
 	for k := range resp.Header {
 		if k != "Content-Type" && k != "Content-Length" && k != "Date" {
-			return false
+			return "", false
 		}
 	}
 	if resp.Header.Get("Content-Type") != "application/json" || resp.ContentLength < 0 || resp.ContentLength > 2048 {
-		return false
+		return "", false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, resp.ContentLength))
 	resp.Body = struct {
@@ -249,17 +351,17 @@ func refusedPayment(resp *http.Response) bool {
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(body), resp.Body), resp.Body}
 	if err != nil || int64(len(body)) != resp.ContentLength {
-		return false
+		return "", false
 	}
 	var e map[string]string
 	if json.Unmarshal(body, &e) != nil || len(e) != 1 {
-		return false
+		return "", false
 	}
 	msg, ok := e["error"]
 	if again, _ := json.Marshal(map[string]string{"error": msg}); !ok || !bytes.Equal(again, body) {
-		return false
+		return "", false
 	}
-	return msg != "insufficient payment balance" && msg != "session ended during payment"
+	return msg, true
 }
 
 // capped ends an answer longer than maxAnswer.

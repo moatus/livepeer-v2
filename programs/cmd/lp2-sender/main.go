@@ -92,9 +92,13 @@
 // Every connection to a node is dialled through the node's destination
 // policy, which refuses a name that resolves to any address that is not
 // public at the time, and the sender follows no redirect and uses no
-// proxy. Each node is paid on its own, and its whole attempt is bounded
-// by --node-timeout, so a node that accepts a connection and never answers
-// delays no other node. Until the round is written down, a failed attempt
+// proxy. Each node is paid on its own, and its whole attempt, from the
+// discovery to the paid request's answer, is bounded by --attempt-timeout
+// (by default --node-timeout), so a node that accepts a connection and
+// never answers delays no other node. Each request to a node or the
+// signer is still bounded by --node-timeout on its own, so a slow
+// funding leaves the paid request its full --node-timeout when the
+// attempt's bound is longer. Until the round is written down, a failed attempt
 // is tried again after --retry; once the paid request is sent, the node is
 // not sent another in that round, whatever the outcome.
 //
@@ -175,7 +179,8 @@ func main() {
 	app := flag.String("app", "light", "the app a node's runner serves, as its /discovery names it")
 	job := flag.String("path", "echo", "the path to request under the runner's app URL")
 	poll := flag.Duration("poll", 2*time.Second, "how often to read the round and look for nodes due")
-	nodeTimeout := flag.Duration("node-timeout", 20*time.Second, "the most one node's attempt, or a join's checks, may take")
+	nodeTimeout := flag.Duration("node-timeout", 20*time.Second, "the most one request to a node or the signer, or a join's checks, may take, and one node's whole attempt unless --attempt-timeout is set")
+	attemptTimeout := flag.Duration("attempt-timeout", 0, "the most one node's whole attempt in a round may take, funding and signing included (0: --node-timeout)")
 	retry := flag.Duration("retry", 10*time.Second, "how long to wait before trying a node again after a failure before its paid request")
 	maxNodes := flag.Int("max-nodes", 100, "the most nodes the list holds")
 	allowPrivate := flag.Bool("allow-private-urls", false, "accept node URLs on loopback, private and link-local addresses (the local demo only)")
@@ -197,6 +202,10 @@ func main() {
 	}
 	if *maxNodes < 1 || *nodeTimeout <= 0 || *poll <= 0 || *retry < 0 || *joinConcurrency < 0 {
 		fail(errors.New("--max-nodes, --node-timeout and --poll must be above 0, and --retry and --join-concurrency not below it"))
+	}
+	bound, err := attemptBound(*nodeTimeout, *attemptTimeout)
+	if err != nil {
+		fail(err)
 	}
 	var amounts []*big.Int
 	for _, v := range []string{*depositLow, *depositAdd, *earmarkLow, *earmarkAdd, *mintAdd} {
@@ -274,10 +283,11 @@ func main() {
 	go srv.Serve(ln)
 	defer srv.Close()
 	log.Printf("payer %s, chain %s, Registry %s, Broker %s; list %s holds %d nodes of at most %d; joins on %s; "+
-		"private URLs allowed: %t; a gone node makes room after %d rounds (0: never); activity file %q",
+		"private URLs allowed: %t; a gone node makes room after %d rounds (0: never); activity file %q; "+
+		"each attempt bounded by %s, each request by %s",
 		s.From, chainID, snd.registry, snd.broker, *nodesFile, len(b.list()), *maxNodes, ln.Addr(), *allowPrivate,
-		*evictAfter, *activityFile)
-	snd.run(ctx, b, kick, *poll, *nodeTimeout, *retry, rec)
+		*evictAfter, *activityFile, bound, *nodeTimeout)
+	snd.run(ctx, b, kick, *poll, bound, *retry, rec)
 }
 
 // loopback refuses a signer URL whose host is not a loopback address.
@@ -291,13 +301,26 @@ func loopback(raw string) error {
 	return fmt.Errorf("--signer-url %q: the signer must listen on a loopback address, such as http://127.0.0.1:8937", raw)
 }
 
+// attemptBound is the bound on one node's whole attempt: --attempt-timeout,
+// or --node-timeout when it is 0. It never changes the bound on a single
+// request or a join's checks, which stay --node-timeout.
+func attemptBound(nodeTimeout, attemptTimeout time.Duration) (time.Duration, error) {
+	switch {
+	case attemptTimeout < 0:
+		return 0, errors.New("--attempt-timeout must not be below 0 (0: --node-timeout)")
+	case attemptTimeout == 0:
+		return nodeTimeout, nil
+	}
+	return attemptTimeout, nil
+}
+
 // run is the sender's loop against the chain, the signer and the nodes.
-func (snd *sender) run(ctx context.Context, b *book, kick <-chan struct{}, poll, nodeTimeout, retry time.Duration, rec *activity) {
+func (snd *sender) run(ctx context.Context, b *book, kick <-chan struct{}, poll, attemptTimeout, retry time.Duration, rec *activity) {
 	var from uint64
 	if head, err := snd.s.Client.BlockNumber(ctx); err == nil {
 		from = head + 1
 	}
-	payLoop{b: b, st: live{snd}, poll: poll, nodeTimeout: nodeTimeout, retry: retry, rec: rec,
+	payLoop{b: b, st: live{snd}, poll: poll, attemptTimeout: attemptTimeout, retry: retry, rec: rec,
 		readRound: func(ctx context.Context) (uint64, error) {
 			r, err := snd.s.Uint(ctx, snd.clock, "currentRound")
 			if err != nil {
@@ -314,13 +337,13 @@ func (snd *sender) run(ctx context.Context, b *book, kick <-chan struct{}, poll,
 // reads the round and starts an attempt for each node due, then calls
 // after (which logs the payer's redemptions since it last looked).
 type payLoop struct {
-	b                        *book
-	st                       steps
-	readRound                func(context.Context) (uint64, error)
-	after                    func(context.Context)
-	spawn                    func(func()) // starts an attempt: go f(), or a test's queue
-	poll, nodeTimeout, retry time.Duration
-	rec                      *activity // nil: no activity file
+	b                           *book
+	st                          steps
+	readRound                   func(context.Context) (uint64, error)
+	after                       func(context.Context)
+	spawn                       func(func()) // starts an attempt: go f(), or a test's queue
+	poll, attemptTimeout, retry time.Duration
+	rec                         *activity // nil: no activity file
 }
 
 func (l payLoop) run(ctx context.Context, kick <-chan struct{}) {
@@ -362,7 +385,7 @@ func (l payLoop) run(ctx context.Context, kick <-chan struct{}) {
 func (l payLoop) job(ctx context.Context, wg *sync.WaitGroup, e entry, round uint64, seen time.Time) func() {
 	return func() {
 		defer wg.Done()
-		actx, cancel := context.WithTimeout(ctx, l.nodeTimeout)
+		actx, cancel := context.WithTimeout(ctx, l.attemptTimeout)
 		defer cancel()
 		attempt(actx, l.st, l.b, e, round, seen, l.retry, l.rec)
 	}

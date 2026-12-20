@@ -11,10 +11,13 @@
                  [--chain-id 421614] [--allow-partial] [--out DIR]
         Writes DIR/lp2-node-kit-VERSION/ (kit/ beside this file with the
         image, the deployment file and its SHA-256 filled in, the media
-        gate's compose.media.yml, kit.json and SHA256SUMS), the same folder as a reproducible
+        gate's compose.media.yml, the word-count runner's source in
+        word-count/, NOTICE, the two license texts, kit.json and
+        SHA256SUMS), the same folder as a reproducible
         DIR/lp2-node-kit-VERSION.tar.gz and its .sha256. It checks first
         that the image runs and holds every program the entrypoint uses,
-        lp2-activate and lp2-observe included unless --allow-partial.
+        lp2-activate, lp2-observe, lp2-catchup and sqlite3 included unless
+        --allow-partial.
 """
 from __future__ import annotations
 
@@ -31,13 +34,18 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
-FILES = ["compose.yml", "Caddyfile", "env.example", "README.md"]
+FILES = ["compose.yml", "Caddyfile", "env.example", "README.md", "NOTICE", "runners.json", "compose.word-count.yml",
+         "compose.native.yml", "native-runners.toml"]
+# The example runner's source, built by Compose from the kit's word-count/.
+WORD_COUNT = {f"word-count/{f}": HERE / "word-count" / f for f in (".dockerignore", "Dockerfile", "word_count.py")}
+# The license texts ship as they are: this repository's and the upstream node's.
+LICENSES = {"LICENSE": HERE.parent.parent / "LICENSE", "LICENSE.livepeer-node": KIT / "LICENSE.livepeer-node"}
 # The media gate's overlay ships beside them as it is (programs/media-gate).
 MEDIA_OVERLAY = HERE.parent / "media-gate" / "compose.media.yml"
 CADDY_IMAGE = "caddy:2.11@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
 PUBLIC_RPC = "https://sepolia-rollup.arbitrum.io/rpc"
 PROGRAMS = ["lp2-node", "livepeer-orchestrator", "lp2-stake", "lp2-responder", "lp2-explorer"]
-HELPERS = ["lp2-activate", "lp2-observe"]
+HELPERS = ["lp2-activate", "lp2-observe", "lp2-catchup", "sqlite3"]
 
 
 def fail(msg: str) -> None:
@@ -76,6 +84,14 @@ def image(a: argparse.Namespace) -> None:
 def check_image(ref: str, allow_partial: bool) -> list[str]:
     """The helpers the image lacks; fails when it does not run or lacks more."""
     script = "for p in " + " ".join(PROGRAMS + HELPERS) + "; do command -v $p >/dev/null || echo $p; done"
+    # An older image can have all the same binaries and still ignore the
+    # operator's file. Check the interface before advertising this feature.
+    script += """
+    if command -v lp2-observe >/dev/null; then
+        lp2-observe -help 2>&1 | grep -q -- '-check-runners ' || echo lp2-observe:check-runners
+    fi
+    lp2-explorer -help 2>&1 | grep -q -- '-runner-port ' || echo lp2-explorer:runner-port
+    """
     out = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", ref, "-c", script],
               capture_output=True)
     if out.returncode:
@@ -107,11 +123,13 @@ def kit(a: argparse.Namespace) -> None:
             fail(f"the deployment file has no contracts.{k} address")
     if int(d["chain_id"]) != a.chain_id:
         fail(f"the deployment is on chain {d['chain_id']}, not {a.chain_id}")
+    if not node_commit():
+        fail("the Dockerfile names no NODE_COMMIT")
     missing = check_image(a.image, a.allow_partial)
 
     fill = {"@VERSION@": a.version, "@IMAGE@": a.image, "@DEPLOYMENT_SHA256@": sha256(raw),
             "@RPC_URL@": a.rpc_url, "@LABELS_URL@": a.labels_url, "@ACTIVATE_URL@": a.activate_url,
-            "@CADDY_IMAGE@": CADDY_IMAGE}
+            "@CADDY_IMAGE@": CADDY_IMAGE, "@NODE_COMMIT@": node_commit()}
     files: dict[str, bytes] = {}
     for f in FILES:
         text = (KIT / f).read_text()
@@ -124,6 +142,8 @@ def kit(a: argparse.Namespace) -> None:
     if not MEDIA_OVERLAY.is_file():
         fail(f"{MEDIA_OVERLAY} is missing")
     files["compose.media.yml"] = MEDIA_OVERLAY.read_bytes()
+    for f, src in {**LICENSES, **WORD_COUNT}.items():
+        files[f] = src.read_bytes()
     files["deployment.json"] = raw
     files["kit.json"] = (json.dumps({
         "version": a.version, "image": a.image, "caddy_image": CADDY_IMAGE, "node_commit": node_commit(),
@@ -140,12 +160,17 @@ def kit(a: argparse.Namespace) -> None:
         fail(f"{folder} exists: a version is made once")
     folder.mkdir(parents=True)
     for f, b in files.items():
+        (folder / f).parent.mkdir(exist_ok=True)
         (folder / f).write_bytes(b)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as t:
         top = tarfile.TarInfo(name)
         top.type, top.mode, top.mtime = tarfile.DIRTYPE, 0o755, 0
         t.addfile(top)
+        for d in sorted({f.rsplit("/", 1)[0] for f in files if "/" in f}):
+            sub = tarfile.TarInfo(f"{name}/{d}")
+            sub.type, sub.mode, sub.mtime = tarfile.DIRTYPE, 0o755, 0
+            t.addfile(sub)
         for f in sorted(files):
             info = tarfile.TarInfo(f"{name}/{f}")
             info.size, info.mode, info.mtime = len(files[f]), 0o644, 0

@@ -102,7 +102,7 @@ func front(t *testing.T, upstream string) (*httptest.Server, *lines) {
 		t.Fatal(err)
 	}
 	l := &lines{}
-	srv := httptest.NewServer(newObserver(u, node, l))
+	srv := httptest.NewServer(newObserver(u, node, l, nil))
 	t.Cleanup(srv.Close)
 	return srv, l
 }
@@ -309,20 +309,20 @@ func TestATooLargeBodyIsRefused(t *testing.T) {
 
 func TestSetup(t *testing.T) {
 	act := filepath.Join(t.TempDir(), "activity.jsonl")
-	if _, err := setup("0.0.0.0:8935", "http://127.0.0.1:18935", node.Hex(), act); err != nil {
+	if _, err := setup("0.0.0.0:8935", "http://127.0.0.1:18935", node.Hex(), act, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := setup("0.0.0.0:8935", "http://[::1]:18935/", node.Hex(), act); err != nil {
+	if _, err := setup("0.0.0.0:8935", "http://[::1]:18935/", node.Hex(), act, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, up := range []string{"http://10.0.0.1:18935", "http://localhost:18935", "https://127.0.0.1:18935", "http://127.0.0.1",
 		"http://127.0.0.1:18935/x", "http://u:p@127.0.0.1:18935", "http://127.0.0.1:18935?x=1", "127.0.0.1:18935"} {
-		if _, err := setup("0.0.0.0:8935", up, node.Hex(), act); err == nil {
+		if _, err := setup("0.0.0.0:8935", up, node.Hex(), act, ""); err == nil {
 			t.Errorf("--upstream %s was taken", up)
 		}
 	}
 	for _, n := range []string{"", "0x12", "a1" + strings.Repeat("0", 38)} {
-		if _, err := setup("0.0.0.0:8935", "http://127.0.0.1:18935", n, act); err == nil {
+		if _, err := setup("0.0.0.0:8935", "http://127.0.0.1:18935", n, act, ""); err == nil {
 			t.Errorf("--node %q was taken", n)
 		}
 	}

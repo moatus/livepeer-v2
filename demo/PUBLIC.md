@@ -338,9 +338,12 @@ for days, with no lifetime cap and no time at which they stop. Without it,
   removed node may join again with a new join. It is never paid twice in
   a round. The sender checks at most four joins at once, and answers more
   with 503 `SENDER_UNAVAILABLE` and `Retry-After`. It tries a node that
-  failed again after 60 s, not 10, and gives each attempt 30 s. It funds
-  each earmark with 10 test USDC, ten requests, so P pays gas for a
-  funding about every ten rounds a node.
+  failed again after 60 s, not 10. It gives a node's whole attempt 75 s,
+  funding and signing included, and each request to the node 30 s, so a
+  slow funding still leaves the paid request its 30 s. It reads the round
+  and the payer's redemptions every 10 s, not 2; a node that joins is
+  still tried at once. It funds each earmark with 10 test USDC, ten
+  requests, so P pays gas for a funding about every ten rounds a node.
 - **Each paid request** is a line in `activity.jsonl` in the state
   directory, which the explorer beside `serve` reads for its Activity
   page: the node, the payer P, the hash of the ticket the request carried

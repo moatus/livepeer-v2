@@ -39,8 +39,11 @@ type config struct {
 	first                                    uint64
 	rpcURL                                   string // only to tell its failure by scheme and host (chain.Describe)
 	labels                                   string
-	activity                                 string // the log of finished jobs the Activity page shows; empty: no such page
-	senderPort                               int    // the port of the page that sends a job, for a link to it; 0: none
+	activity                                 string             // the log of finished jobs the Activity page shows; empty: no such page
+	activityHistory                          bool               // older jobs of that log stay nameable (--activity-history)
+	senderPort                               int                // the port of the page that sends a job, for a link to it; 0: none
+	runnerPort                               int                // the node's loopback port, for its discovery (runners.go); 0: none
+	runners                                  []configuredRunner // the extra apps --runners configures
 }
 
 // The steps of a cycle, by which a failure is told until the step next
@@ -78,6 +81,7 @@ type explorer struct {
 	times     map[uint64]blockFact // block times and L1 numbers read
 	labels    labels
 	activity  *activityLog // nil without --activity
+	runners   *runnerWatch // nil without --runner-port
 	rollbacks int          // the index's rollbacks this loop has seen
 	// lines are the lines of rounds.jsonl the snapshot reads, kept while
 	// their rounds are recent; checks each ended round's check.
@@ -105,10 +109,13 @@ func newExplorer(cfg config, src *index.Source, ix *index.Index) *explorer {
 		e.progress.Through = &through
 	}
 	if cfg.activity != "" {
-		e.activity = &activityLog{path: cfg.activity}
+		e.activity = &activityLog{path: cfg.activity, history: cfg.activityHistory && cfg.operator == nil}
 		if cfg.operator != nil {
 			e.activity.scope = cfg.node
 		}
+	}
+	if cfg.runnerPort != 0 {
+		e.runners = newRunnerWatch(cfg.runnerPort, cfg.runners)
 	}
 	src.Seen = e.seen
 	e.readLabels()
@@ -170,6 +177,9 @@ func (e *explorer) run(ctx context.Context) {
 		}
 	}()
 	defer func() { <-done }()
+	if e.runners != nil {
+		go e.runners.loop(ctx, e.every)
+	}
 	for {
 		start := time.Now()
 		e.cycle(ctx)

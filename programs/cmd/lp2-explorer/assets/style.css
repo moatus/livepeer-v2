@@ -381,7 +381,7 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
 .activity-receipt > * { padding: 17px 20px; }
 .activity-receipt > * + * { border-top: 1px solid var(--hairline); }
 .activity-receipt p { margin: 10px 0 0; }
-.activity-result > .activity-pair span, .activity-settlement p, .activity-facts dt, .activity-proof dt {
+.activity-result > .activity-pair span, .activity-result .sub, .activity-settlement p, .activity-facts dt, .activity-proof dt {
   color: var(--muted-foreground);
 }
 .activity-result .activity-pair span { white-space: nowrap; }
@@ -440,6 +440,10 @@ p.empty { color: var(--muted-foreground); text-align: center; padding: 16px; }
   .activity-summary > span { white-space: normal; overflow-wrap: anywhere; }
   .activity-tabs { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; text-align: center; }
   .activity-tabs a { padding: 6px; }
+  .activity-tabs:has(a:nth-child(4):last-child) { grid-template-columns: repeat(4,1fr); }
+  .activity-tabs:has(a:nth-child(5):last-child) { grid-template-columns: repeat(6,1fr); }
+  .activity-tabs:has(a:nth-child(5):last-child) a { grid-column: span 2; }
+  .activity-tabs:has(a:nth-child(5):last-child) a:nth-last-child(-n+2) { grid-column: span 3; }
   .activity-symbol, .activity-thumb { width: 36px; height: 28px; }
 }
 @media (min-width: 64rem) and (max-width: 74rem) {
@@ -788,4 +792,38 @@ form.stop { display: flex; align-items: center; gap: 12px; margin: 0; }
   body:has(.operator-strip) .topbar { flex-wrap: wrap; gap: 0; padding-block: 7px; }
   body:has(.operator-strip) .topbar .crumbs { display: none; }
   body:has(.operator-strip) .topbar .read { width: 100%; justify-content: space-between; gap: 4px; }
+}
+
+/* The local node's discovery snapshot belongs on its private dashboard. */
+.runner-heading, .runner-state { display: flex; align-items: center; gap: 7px; }
+.runner-heading { justify-content: space-between; }
+.runner-heading a { font-size: 12px; color: var(--muted-foreground); }
+.runner-heading a:hover { color: var(--green-bright); text-decoration: none; }
+.runner-list:not(:target) :is(.runner-help,.runner-close), .runner-list:target .runner-open { display: none; }
+.runner-help { color: var(--muted-foreground); background: var(--hover); font-size: 13px; padding: 14px 18px; }
+.runner-help p + p { margin-top: 6px; }
+.runner-help code { color: var(--foreground); }
+.runner-row {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto 100px;
+  align-items: center;
+  gap: 6px 26px;
+  padding: 13px 18px;
+  font-size: 13px;
+}
+.runner-row + .runner-row, .runner-list:target .runner-row { border-top: 1px solid var(--hairline); }
+.runner-name { font-weight: 550; overflow-wrap: anywhere; }
+.runner-name code, .runner-slots, .runner-state { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
+.runner-name code { margin-left: 5px; }
+.runner-slots { font-variant-numeric: tabular-nums; }
+.runner-state { justify-self: end; font-weight: 500; }
+.runner-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.runner-listed { color: var(--green-bright); }
+.runner-not_advertised { color: var(--warm); }
+.activity-summary strong, .activity-pair h3 { overflow-wrap: anywhere; }
+@container (max-width: 455px) {
+  .runner-row { grid-template-columns: minmax(0,1fr) auto; gap: 0 10px; padding: 10px 13px; }
+  .runner-state { grid-column: 2; grid-row: 1 / span 2; }
+  .runner-heading { flex-wrap: wrap; }
+  .runner-help { padding: 12px 13px; }
 }

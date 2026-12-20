@@ -3,14 +3,15 @@
 This folder runs one node on the Livepeer 2.0 testnet on Arbitrum Sepolia
 with Docker Compose. The node makes its own two keys, registers, receives
 the testnet's grant of test LPT, bonds it, serves paid requests and claims
-its rewards, with nobody acting once its keys hold test ETH.
+its rewards. Both keys need Arbitrum Sepolia ETH while the node runs.
 
 Everything is a test network: test ETH, a mock USDC anyone can mint and
 test LPT with no value. Never send real funds to the addresses it prints.
 
 ## What you need
 
-- A machine with Docker and Docker Compose, where the node can run for days.
+- A Linux x86-64 machine with Docker and Docker Compose v2. The included
+  relay runs on a CPU.
 - A public host name for the node whose DNS points at the machine, and
   either ports 80 and 443 free on it (the kit's Caddy then holds the
   certificate) or a reverse proxy of your own that ends HTTPS.
@@ -18,7 +19,9 @@ test LPT with no value. Never send real funds to the addresses it prints.
 ## Start
 
 ```sh
+chmod 644 deployment.json Caddyfile runners.json
 cp env.example .env
+chmod 600 .env
 # edit .env: set LP2_HOSTNAME, then make the two choices below
 docker compose up -d
 docker compose logs -f node
@@ -26,16 +29,17 @@ docker compose logs -f node
 
 Two things are off until you turn them on in `.env`:
 
-- **Sponsored test ETH** (`LP2_ACTIVATE_URL`, commented out). Uncommented,
-  the node asks once for a limited grant of test ETH for both its keys;
-  while the service is down or its budget is spent it asks again, from
-  every minute up to every 30, and a refusal (such as a key granted
-  before) is not asked again until the next restart. Left commented out,
-  fund both addresses the log prints yourself from any Arbitrum Sepolia
-  faucet, which also always works with the grant.
-- **Publishing your address** (`LP2_PUBLISH_SERVICE_URI=0`). Until you set
-  it to `1`, no app can find your node, so it serves no paid jobs even
-  once it is up. See "Publishing your address" below.
+- **Sponsored test ETH** — uncomment `LP2_ACTIVATE_URL` to request a
+  one-time grant for both keys. If the service is down or its budget is
+  spent, the node retries at intervals of one to 30 minutes. A refusal
+  such as a previous grant stops retries until the next restart. You can
+  also fund both addresses in the log yourself with Arbitrum Sepolia ETH.
+  The grant is for startup. Check both balances in the local explorer
+  and top up before they run out.
+- **Publishing your address** — set `LP2_PUBLISH_SERVICE_URI=1` to let
+  visitors find you in the gateway. The hostname stays in public chain
+  history. With the default `0`, the node still shares its HTTPS address
+  with the testnet sender when it joins and can receive automatic relays.
 
 On first start the log prints the node key N and the operator key H. Once
 both hold test ETH the node registers, receives its test LPT and bonds it,
@@ -45,11 +49,12 @@ before it serves. The log says what it is waiting for at each step, and
 
 ## Seeing the jobs you serve
 
-With `LP2_PUBLISH_SERVICE_URI=1` and the node up, apps send it paid
-requests, and each job it serves appears in your explorer (below) with the
-ticket that paid it. The job log keeps no request or response content. It
-is on unless you set `LP2_OBSERVE=0`; the image the kit names always holds
-it, and an image without it stops at start rather than serve without it.
+Open **Jobs & tickets** in the local explorer to follow each paid request
+from its ticket to its settlement transaction. The job result and payment
+are separate. A failed request can still settle. The job log keeps no
+request or response content. Logging is on unless you set `LP2_OBSERVE=0`.
+The image in this kit includes the recorder. If logging is enabled and
+the recorder is missing, the container stops at startup.
 
 ## Your own reverse proxy
 
@@ -59,6 +64,14 @@ their query strings, and answer anything else with 404:
 
 - `GET` and `HEAD` `/discovery`
 - `POST` `/apps/light/app` and `/apps/media/app`, and any path below them
+- only with `LP2_OBSERVE=1`: `POST` `/apps/<app>/app` and `/apps/<app>/app/`,
+  where `<app>` is a lowercase name, for your own runners. Nothing below
+  them. With `LP2_OBSERVE=0`, never route these: they would reach the
+  node unchecked
+- only with `LP2_NATIVE_PAYERS` set: `GET` and `POST`
+  `/apps/<id>/app` and paths below it, `POST` `/apps/<id>/session`, `GET`
+  and `POST` `/apps/<id>/session/<session>/app` and paths below it, and
+  `POST` `/apps/<id>/session/<session>/stop`, for native runners
 
 Leave those requests and responses unchanged, and keep no access log of
 their headers or bodies. The kit's `Caddyfile` is a working example. The
@@ -101,8 +114,189 @@ forwards only valid work to your private GPU worker at
 holding the shared secret, readable by uid 10002. Nothing of it is
 published.
 
+## Your own runners
+
+Besides the built-in light relay (and media), the node can serve apps of
+your own: small single-shot HTTP JSON services that you run beside it, at
+the same price per job as the light relay. You list them in `runners.json`
+beside `compose.yml`. The kit ships it empty, `{"runners":[]}`, which
+serves the built-in runners only. The file is yours: the container reads
+it at each start and never changes it.
+
+```json
+{"runners":[{"app":"word-count","port":19120,"capacity":1,"payers":["0x<40 hex>"]}]}
+```
+
+- `app`: the name apps call it by, `POST https://<LP2_HOSTNAME>/apps/<app>/app`.
+  Lowercase letters, digits and `-`, starting with a letter and not ending
+  with `-`, at most 32. These are reserved: light, media, chat,
+  hello-world, relay, runner, frame, metadata, classification, hello,
+  discovery.
+- `port`: where your runner listens on the node's loopback, 19100 to
+  29999, one port per runner.
+- `capacity`: jobs at once, 1 to 8.
+- `payers`: the only payer addresses whose tickets may run this app. Any
+  other payer may ask the price, and is refused before the node or your
+  runner sees the job. Not the zero address, none twice.
+
+At most 8 runners. Any other field, a wrong type or a duplicate refuses
+the whole file. A runner is a container that shares the node's network
+(`network_mode: "service:node"`), listens on `127.0.0.1:<port>` only,
+answers `GET /health` with 200 and a job at `POST /`, and publishes no
+port. Your own runners need the job log, `LP2_OBSERVE=1` (the default):
+it is what checks each payer, and Caddy passes your apps' routes to it
+only then.
+
+Use only services you trust in the node's network. They can reach its
+private ports. For a model you already host elsewhere, run a small adapter
+on this loopback port and keep its credentials separate. Only the adapter
+should know how to reach the model. Keep private keys, access tokens and
+worker URLs out of `runners.json`. Listing a service on your node does not
+oblige any gateway to pay for it. Each gateway chooses the apps, nodes and
+capacities it accepts.
+
+**The example: word-count.** `compose.word-count.yml` runs a small
+counter from `word-count/` (Python's standard library, on a pinned
+image). It answers `{"text":"Livepeer works now"}` with
+`{"words":3,"characters":18}`, keeps nothing, holds no key and has no
+volume. To serve it:
+
+1. In `.env`, uncomment `COMPOSE_FILE=compose.yml:compose.word-count.yml`
+   (with media too: `compose.yml:compose.media.yml:compose.word-count.yml`).
+2. List it in `runners.json` with your payers, at port 19120 (or the
+   `LP2_WORD_COUNT_PORT` you set).
+3. Check, then apply, as below. Compose builds it on the first `up`.
+
+**Change the file, check it, apply it.** Edit a copy and move it into
+place, so a half-written file is never read:
+
+```sh
+cp runners.json runners.json.new
+# edit runners.json.new
+chmod 644 runners.json.new
+mv runners.json.new runners.json
+docker compose run --rm --no-deps node check-runners &&
+  docker compose up -d --force-recreate
+docker compose logs node | grep runner
+```
+
+`check-runners` reads `runners.json` with your current settings and says
+`valid: the node will list …` (exit 0) or `refused: <why>` (exit 1). It
+touches no key and no data. `--force-recreate` makes the node read the new
+file and makes every runner sharing its network again with it; a plain
+`docker compose restart` keeps reading the file as it was when the
+container was made. The log then says `your runner <app>: …` for each, and
+whether the node lists it yet: a runner is listed once its `GET /health`
+answers. A file refused at start is never served in part: the log says
+`your runners are NOT served` and why, and the node serves its built-in
+runners as before. To remove the example, first run
+`docker compose rm -sf word-count` while its Compose file is still selected.
+Remove the entry from `runners.json`, take `compose.word-count.yml` out of
+`COMPOSE_FILE`, then check and apply. Use the same steps for other sidecars.
+To rename a runner that still uses the same service, edit its app name,
+check and apply. Gateways need to approve the new name.
+
+Keys and data stay in the `lp2-data` volume through all of this. Never
+`docker compose down -v`. A new kit version comes in a new folder: copy
+your `.env` and `runners.json` into it.
+
+## Native runners
+
+Off unless you set `LP2_NATIVE_PAYERS`. Native runners are unchanged
+Livepeer runners: they register with the node the way the node's own
+documentation describes, through its heartbeat with the node's runner
+registration secret, or as `[[Runners]]` tables in a standard
+`runners.toml`. They need no entry in `runners.json`. A runner's route ID
+(such as `r-a_2`) and its app name (such as `media/ffmpeg-info`) are the
+node's, as its discovery lists them.
+
+1. Make the registration secret once, in this folder, which stays yours
+   alone: `(umask 077; openssl rand -hex 32 | tr -d '\n' >native-runner.secret)`,
+   then `chmod 644 native-runner.secret` and `chmod 700 .`.
+2. In `.env`: `COMPOSE_FILE=compose.yml:compose.native.yml` (add the
+   media and word-count files when you use them),
+   `LP2_NATIVE_SECRET_FILE=./native-runner.secret`, and
+   `LP2_NATIVE_PAYERS=0x…`, the payer addresses whose tickets may pay for
+   native work, separated by commas.
+3. Attach runners:
+   - **Through the heartbeat.** A runner container with
+     `network_mode: "service:node"` mounts the `lp2-native-runner` secret
+     and registers at `http://127.0.0.1:18935` (the node's loopback; the
+     log's `ports:` line names it). `compose.native.yml` shows the
+     agent-apps tool-app this way: `ORCH_URL=http://127.0.0.1:18935`,
+     `ORCH_SECRET` read from the secret, `ADAPTER_URL` on loopback.
+   - **In `native-runners.toml`.** `[[Runners]]` tables as in the node's
+     `runners.example.toml`, with `RunnerURL` and `HealthURL` on
+     `127.0.0.1` or on a private address you grant.
+   - **On another Docker network or host.** Set `LP2_NATIVE_GRANTS` to
+     their private IPs, `IP:port` or CIDRs (at least /8), and list them in
+     `native-runners.toml`. The heartbeat stays on the node's loopback:
+     a runner elsewhere is listed by its table, not by its heartbeat.
+4. Price each app at the deployment's price, `0.999999` USD, unit `fixed`.
+   An app the node lists at any other price, or free, is not served.
+
+Paid requests reach the node only when their one ticket is signed by a
+payer in `LP2_NATIVE_PAYERS` and made out to your node; the price request
+(402) is answered to anyone, with nothing of the request passed on. Public
+routes are `GET|POST /apps/<id>/app[/<path>]` for a single-shot app, and
+for a persistent one `POST /apps/<id>/session` (paid), its requests at
+`GET|POST /apps/<id>/session/<session>/app[/<path>]` and
+`POST /apps/<id>/session/<session>/stop`. Registration, runner callbacks
+and the node's other routes are never public. Each paid job and session
+is a line in the job log, kind `runner`, by app name and route ID, with no
+content.
+
+`LP2_RELAY=0` turns off the built-in light relay and the join to the
+testnet's sender, so the node serves native runners alone. It still
+registers, publishes its address when asked and claims.
+
+## Ticket catch-up
+
+Off unless you set both `LP2_CATCHUP_PAYERS` and `LP2_CATCHUP_BROKER`.
+
+**Why it exists.** The upstream node redeems a payer's winning tickets one
+at a time: it holds a payer's next winning ticket until the previous one,
+already mined, is final. On Arbitrum Sepolia that can take longer than a
+ticket stays valid, so a held ticket can expire unpaid. With catch-up on,
+the operator key H checks, once per check, whether one of those held
+tickets can still be redeemed, and if so redeems it itself.
+
+**How to turn it on.** In `.env`, set `LP2_CATCHUP_PAYERS` to the one or
+two payer addresses whose tickets may be caught up, separated by one comma
+with no spaces, and `LP2_CATCHUP_BROKER` to the Broker's address. Choose
+the payers yourself: they are never taken from labels or any other
+source. Setting only one of the two, or a value that is not an address,
+stops the node at start, before it touches its keys, and says which. It
+runs only on Arbitrum Sepolia (chain 421614) and the image must include
+`lp2-catchup` (this kit's image does).
+
+**Gas.** Each check reads the node's payment database (read-only) and the
+chain, and sends nothing unless a ticket qualifies: a winning ticket of a
+listed payer, held behind a mined one, at least 40 blocks old, with every
+on-chain identity, term and limit matching. Then it sends at most one
+transaction, from H with a capped gas limit, so H's test ETH pays for it.
+A check that takes over 3 minutes is cut off, logged and tried again at
+the next one; claims and withdrawals go on as before.
+
+**Privacy.** The payer addresses stay in your `.env`; the log names only
+how many there are. A redemption is a public transaction from H, like the
+node's own, naming the ticket and its payer. The payment database is only
+read, never changed, and the node itself is not touched.
+
+**A race.** If the node's earlier ticket becomes final at the same moment,
+the node and H can both submit the same ticket. The second transaction
+reverts and its gas is spent. The Broker pays a ticket once, and only to
+the node it was made out to, whoever submits it, so nothing is paid twice.
+
 ## Checking this kit
 
 `SHA256SUMS` lists every file of the kit; `sha256sum -c SHA256SUMS` checks
-them. `kit.json` names the version, the image digest and the deployment
+them, as shipped: `runners.json` differs once you edit it. `kit.json` names the version, the image digest and the deployment
 the kit is for.
+
+## Licenses
+
+The image runs the Livepeer 2.0 testnet programs and the unmodified
+upstream node, both under the MIT License. `NOTICE` names the source of
+each and the node's commit; `LICENSE` and `LICENSE.livepeer-node` are
+their license texts.
