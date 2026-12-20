@@ -488,10 +488,8 @@ func TestRestartMidTransferSendsOnce(t *testing.T) {
 	}
 }
 
-// A signed transfer whose save fails is never sent: not on the retries
-// while the state file cannot be written, nor after a restart, whether the
-// failed save left the old file or, failing after the rename, the new one.
-// Once saves work the grant is sent once.
+// Even after a restart sees a renamed file, no grant may leave the
+// service until the signed transaction is durable.
 func TestAFailedSaveSendsNothingAndGrantsOnce(t *testing.T) {
 	for _, renamed := range []bool{false, true} {
 		for _, restart := range []bool{false, true} {
@@ -520,10 +518,15 @@ func TestAFailedSaveSendsNothingAndGrantsOnce(t *testing.T) {
 			if n := m.sends(); n != 0 {
 				t.Fatalf("renamed %v: %d transfers mined while saves fail", renamed, n)
 			}
-			failing = false
 			if restart {
+				write := s.write
 				s = newService(t, m, dir, c)
+				s.write = write
+				if err := s.settle(context.Background()); err == nil || m.sends() != 0 {
+					t.Fatalf("renamed %v: restart with failed saves: %v, %d sends", renamed, err, m.sends())
+				}
 			}
+			failing = false
 			if code, a := postReq(t, s, request(t, p, c.t.Unix())); code != 200 || a.Status != "granted" {
 				t.Fatalf("renamed %v restart %v: %d %+v", renamed, restart, code, a)
 			}
