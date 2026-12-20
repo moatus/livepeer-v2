@@ -527,6 +527,11 @@ def check_gateway_join(_: scenario.Scenario) -> None:
     expect("a call that never reached the gateway reads no job, not the call before's", app.call(2, "atlas", 1),
            (None, None))
 
+    text = (FORMATS / "gateway-app.toml").read_text()
+    ports = live.layout(scenario.parse(text.replace('name = "assistant"', 'name = "no-batteries"')), 24500)
+    expect("an app named no-batteries: as many ports, each its own, as an app of any other name",
+           (len(ports), len(set(ports.values()))), (len(live.layout(scenario.parse(text), 24500)),) * 2)
+
     pages = {"": {"data": [{"id": f"r{i}"} for i in range(1000)], "has_more": True, "next_page": "two"},
              "two": {"data": [{"id": "r1000"}], "has_more": False, "next_page": None}}
     app.fetch = lambda url, headers=None, body=None, timeout=10: (200, pages[url.partition("&page=")[2]])
