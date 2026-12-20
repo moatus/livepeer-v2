@@ -249,6 +249,8 @@ node's, as its discovery lists them.
    decimal places. One paid session covers all requests in that session.
    Existing `0.999999` settings still pay one test USDC. Test funds have
    no cash value. The amount shown is the total before the network split.
+   Higher prices are possible with your own payer. The hosted gateway
+   and the optional ticket catch-up helper both stop at 10 test USDC.
 5. After a price change, restart the adapter or, for a runners file,
    run `docker compose restart node`. Check the new offer in the gateway
    once discovery refreshes. Keep the same app name across nodes so

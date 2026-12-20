@@ -1,7 +1,9 @@
 # Changes to the Livepeer node
 
 The operator image builds [livepeer/node at 4662540](https://github.com/livepeer/node/tree/46625403286b54c032c49c27ef1cc31aaf100fba)
-with one [patch](../programs/container/fixed-tickets.patch). The other
+with one [patch](../programs/container/fixed-tickets.patch). It changes
+`orchestrator/registry.go` to quote the fee and
+`orchestrator/payment_engine.go` to issue the matching ticket. The other
 builds, including the signer and discovery service, use the upstream source.
 
 ## One ticket per fixed call or session

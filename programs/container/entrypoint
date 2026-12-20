@@ -4,7 +4,7 @@
 # waits for them to be funded with test ETH, registers the node, waits for
 # the faucet's grant of test LPT, makes the operator key the node's
 # operator, bonds the grant to the node, waits until the bond counts, then
-# starts the unmodified node serving lp2-responder, joins the testnet's
+# starts the node with the selected runners, optionally joins the testnet's
 # sender, and from then on claims and withdraws each round's reward when it
 # is due, with H's share of N's fees and the release of N's fee pots of
 # rounds with no stake. Given LP2_FEE_SHARE, it sets N's fee share to it

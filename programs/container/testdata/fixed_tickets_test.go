@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/livepeer/node/pm"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,7 +31,14 @@ func TestKitFixedTickets(t *testing.T) {
 		require.NoError(t, err)
 		info, err := e.ChallengeInfo(usd)
 		require.NoError(t, err)
-		require.Equal(t, face, new(big.Int).SetBytes(info.TicketParams.FaceValue).Int64())
+		params := pm.TicketParams{
+			FaceValue: new(big.Int).SetBytes(info.TicketParams.FaceValue),
+			WinProb:   new(big.Int).SetBytes(info.TicketParams.WinProb),
+		}
+		require.Equal(t, face, params.FaceValue.Int64())
+		count, err := pm.RemoteBatchSize(params, big.NewRat(info.Price.PricePerUnit, 1), new(big.Rat))
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
 	}
 	for _, usd := range []string{"0", "0.000001", "1.0000001"} {
 		require.Error(t, normalizePriceAt(&priceInfo{Price: json.Number(usd), Unit: "fixed"}, rate))

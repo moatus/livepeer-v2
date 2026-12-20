@@ -1,4 +1,4 @@
 # Standard native runners on the node's loopback or a granted private
 # address (README.md, "Native runners"): [[Runners]] tables only, as in the
-# node's runners.example.toml, priced at the deployment's 0.999999 USD fixed.
+# node's runners.example.toml, with a fixed USD price per app.
 # Empty serves none. Read at each start.

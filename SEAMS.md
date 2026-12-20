@@ -46,7 +46,7 @@ a row here.
 | money | Minting LPT, and holding or moving USDC | `contracts/src/money/` | owner | no | in force |
 | authority | Who may act for a node, who may change a parameter, and who may replace a contract's code or stop a side | `contracts/src/authority/` | owner | no | in force |
 | maths | Reward calculation inside the contracts | `contracts/src/math/` | agent | no | in force |
-| node | Where the node meets the contracts, and every change we carry against upstream | `nodefork/` | owner | no | in force |
+| node | Where the node meets the contracts, and every change we carry against upstream | `nodefork/` `programs/container/fixed-tickets.patch` `programs/container/testdata/fixed_tickets_test.go` | owner | no | in force |
 | deployment | What one testnet version contains | `deployments/` | owner | no | in force |
 | factory | The checks, this map and the guides agents work from | `dev` `tools/` `SEAMS.md` `AGENTS.md` `CLAUDE.md` `LICENSE` `.t3code/` `.github/` `.gitignore` | owner | no | in force |
 | contracts | Contract code and tests outside the seams above | `contracts/` | agent | no | in force |
@@ -88,12 +88,11 @@ itself is correct.
 | money | The token accepts mint calls from one address fixed at deployment. One contract holds the USDC. The door rules above. | The chain refuses. The door rules run on every change. |
 | authority | Authority is checked again at the moment of execution, in one place. | Review against the money-path checklist |
 | maths | Reward maths is written as functions the compiler forbids from reading or changing state, so the calculation cannot mint or pay. | The compiler refuses |
-| node | The node reads the chain through one narrow interface. Our changes sit in their own directories of the fork, and every changed upstream file has a ledger entry in `nodefork/`. | A check fails when an upstream file differs without an entry, once the fork exists |
+| node | The operator image applies the change recorded in [the node ledger](nodefork/README.md) to the pinned source. | The image build applies the patch and checks the resulting price and ticket count |
 | deployment | One manifest per testnet version lists the rulebook version, addresses, node commit and every stand-in in use. | A file, read by people |
 | factory | A change to a check, to this map or to a guide is reviewed by an agent, or is one the owner asked for or approved, and is reported to the owner either way, so a check cannot be weakened quietly. | Read from git on every change |
 
-"Once the fork exists" is literal: the node runs unmodified, so `nodefork/`
-does not exist yet. The door rules and the coverage rule are shown to fail
+The door rules and the coverage rule are shown to fail
 on a seeded violation by `tools/check`, and the ABI comparison by the seeded
 errors `contracts/qualify` runs.
 
