@@ -488,6 +488,59 @@ func TestRestartMidTransferSendsOnce(t *testing.T) {
 	}
 }
 
+// A signed transfer whose save fails is never sent: not on the retries
+// while the state file cannot be written, nor after a restart, whether the
+// failed save left the old file or, failing after the rename, the new one.
+// Once saves work the grant is sent once.
+func TestAFailedSaveSendsNothingAndGrantsOnce(t *testing.T) {
+	for _, renamed := range []bool{false, true} {
+		for _, restart := range []bool{false, true} {
+			m, c, dir := newMemChain(t), &clock{t0}, t.TempDir()
+			s := newService(t, m, dir, c)
+			failing := true
+			s.write = func(path string, st *state) error {
+				if !failing || !bytes.Contains(must(json.Marshal(st)), []byte(`"outcome":"signed"`)) {
+					return writeState(path, st)
+				}
+				if renamed {
+					if err := writeState(path, st); err != nil {
+						return err
+					}
+				}
+				return errors.New("the disk failed")
+			}
+			p := newPair(t)
+			for i := 0; i < 3; i++ {
+				code, a := postReq(t, s, request(t, p, c.t.Unix()))
+				if code == http.StatusOK {
+					t.Fatalf("renamed %v: granted while saves fail: %+v", renamed, a)
+				}
+				s.settle(context.Background())
+			}
+			if n := m.sends(); n != 0 {
+				t.Fatalf("renamed %v: %d transfers mined while saves fail", renamed, n)
+			}
+			failing = false
+			if restart {
+				s = newService(t, m, dir, c)
+			}
+			if code, a := postReq(t, s, request(t, p, c.t.Unix())); code != 200 || a.Status != "granted" {
+				t.Fatalf("renamed %v restart %v: %d %+v", renamed, restart, code, a)
+			}
+			if m.sends() != 2 || m.bal(addr(p.node)).Cmp(grantWei) != 0 || m.bal(addr(p.operator)).Cmp(grantWei) != 0 {
+				t.Errorf("renamed %v restart %v: %d sends, node %s, operator %s", renamed, restart, m.sends(), m.bal(addr(p.node)), m.bal(addr(p.operator)))
+			}
+		}
+	}
+}
+
+func must(b []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
 func TestStateFileOfAnotherKeyIsRefused(t *testing.T) {
 	m, c, dir := newMemChain(t), &clock{t0}, t.TempDir()
 	s := newService(t, m, dir, c)

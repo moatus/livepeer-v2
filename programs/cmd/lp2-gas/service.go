@@ -88,6 +88,7 @@ type service struct {
 	lock, waiting      chan struct{}
 	st                 *state
 	paused             string
+	write              func(path string, st *state) error // writeState when nil
 }
 
 // acquire takes the lock, or fails when too many requests wait for it or
@@ -117,6 +118,9 @@ func (s *service) save() error {
 		if r.At.Before(cut) {
 			r.Client = ""
 		}
+	}
+	if s.write != nil {
+		return s.write(s.path, s.st)
 	}
 	return writeState(s.path, s.st)
 }
@@ -455,6 +459,9 @@ func (s *service) settleOne(ctx context.Context, r *record, t *transfer) error {
 				return err
 			}
 			if err := s.save(); err != nil {
+				// Not known to be written down, so never sent: it is planned
+				// again and signed afresh, at the same unused nonce, next time.
+				t.Outcome, t.Nonce, t.Tx, t.Raw = planned, 0, common.Hash{}, nil
 				return fmt.Errorf("the state file: %w", err)
 			}
 			s.resolveSent(ctx, t, true)
