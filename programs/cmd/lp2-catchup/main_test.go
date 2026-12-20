@@ -429,6 +429,28 @@ func TestWhileTheNodeIsSendingNothingIsSent(t *testing.T) {
 	}
 }
 
+// Another redeemer may have used a later ticket before an earlier one.
+func TestCatchupFindsAGapBetweenRedeemedTickets(t *testing.T) {
+	w := newWorld()
+	c := newChain()
+	var rows []row
+	for seq := int64(1); seq <= 5; seq++ {
+		r := good(w.payer, seq)
+		if seq == 1 {
+			r.phase = "mined"
+		}
+		if seq != 4 {
+			c.mined(r)
+		}
+		rows = append(rows, r)
+	}
+	p, out := w.pass(t, c, fixture(t, rows...), true)
+	want, _, _ := rows[3].fields()
+	if p.run(context.Background()) != exitOK || len(c.sent) != 1 || brokerHash(c.sent[0].Data()) != want {
+		t.Fatalf("row 4 was skipped between used tickets: %s", out)
+	}
+}
+
 // The tickets this program redeems stay unmarked in the node's store,
 // ahead of the rest. A pass still finds the first unused one behind any
 // number of them, within its bound of Broker reads, and each pass sends
