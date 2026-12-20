@@ -9,7 +9,7 @@
       <a class="activity-control" href="/activity?pause={{if .Doc.Paused}}0{{else}}1{{end}}{{if .Doc.Kind}}&amp;kind={{.Doc.Kind}}{{end}}{{if and .Doc.Pinned .Doc.Selected}}&amp;id={{.Doc.Selected.ID}}{{end}}">
         {{if .Doc.Paused}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>Resume{{else}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10M11 3v10"/></svg>Pause{{end}}<span>updates</span>
       </a>
-      {{if and $sepolia (not .Operator)}}<a class="activity-control activity-send" href="https://v2.dopenodes.com/testnet">Send request ↗</a>{{end}}
+      {{if and $sepolia .PublicGateway (not .Operator)}}<a class="activity-control activity-send" href="https://v2.dopenodes.com/testnet">Send request ↗</a>{{end}}
       {{with .SenderPort}}<a class="activity-control activity-send" href="http://127.0.0.1:{{.}}/">Send request <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 12.5 9-9m-8 0h8v8"/></svg></a>{{end}}
     </div>
   </div>
