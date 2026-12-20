@@ -16,39 +16,10 @@
 # of its grant, and after the node starts by the node alone; every claim
 # and withdrawal is the operator key H's.
 #
-# Environment: LP2_DEPLOYMENT (a path inside the container or an http(s)
-# URL), LP2_RPC_URL, LP2_PUBLIC_URL; optional LP2_POLL (seconds, 30),
-# LP2_EXPLORER_LISTEN (0.0.0.0:8080), LP2_LABELS (the explorer's labels
-# file: a path inside the container or an http(s) URL, read at each start),
-# LP2_PUBLISH_SERVICE_URI (1 publishes LP2_PUBLIC_URL on the Registry once
-# the node has joined, replace also over another address; 0 unless set),
-# and LP2_FEE_SHARE (what N keeps of its USDC half, in millionths, 0 to
-# 1000000: set once, from the round after it is sent).
-# Optional too: LP2_LISTEN_PORT (the port the node listens on inside the
-# container, when it is not the one LP2_PUBLIC_URL names, as behind a
-# reverse proxy), LP2_DEPLOYMENT_SHA256 (the deployment file's SHA-256: any
-# other file stops the container), LP2_ACTIVATE_URL (where to ask for
-# sponsored test ETH for both keys, tried while they are unfunded, never
-# again once granted, and never needed: funding the keys yourself always
-# works), LP2_OBSERVE (1 puts lp2-observe in front of the node, which keeps
-# a log of the jobs it serves, without their content, for the explorer, and
-# stops the container in an image without it) and
-# LP2_MEDIA (1 lists a media runner at 127.0.0.1:19090, which a sidecar
-# sharing the container's network serves), and together
-# LP2_CATCHUP_PAYERS (1 or 2 payer addresses, comma-separated) and
-# LP2_CATCHUP_BROKER (the Broker's address), which on chain 421614 only run
-# lp2-catchup with H once per check (README.md, "Ticket catch-up"), and
-# LP2_RUNNERS (the operator's runners file, read at each start: README.md,
-# "Your own runners").
-# Native runners (README.md, "Native runners"): LP2_NATIVE_PAYERS (1 to 8
-# payer addresses separated by commas) serves, through lp2-observe, the
-# apps that register with the node themselves at the deployment's price,
-# paid for by those payers only; LP2_NATIVE_SECRET_FILE (the node's runner
-# registration secret, a file) lets trusted runners in the node's network
-# register through the node's own heartbeat on its loopback, and
-# LP2_NATIVE_RUNNERS (a file of standard [[Runners]] tables) lists runners
-# on its loopback. LP2_RELAY (1 unless set) serves the light relay and
-# joins the testnet's sender; 0 serves neither.
+# Settings: README.md, "Settings"; native runners (LP2_NATIVE_PAYERS,
+# LP2_NATIVE_SECRET_FILE, LP2_NATIVE_RUNNERS, LP2_RELAY) and ticket
+# catch-up (LP2_CATCHUP_PAYERS, LP2_CATCHUP_BROKER): kit/README.md,
+# "Native runners" and "Ticket catch-up".
 #
 # `lp2-node check-runners` checks LP2_RUNNERS with these same settings,
 # says what a start would serve, and exits: 0 valid, 1 refused, 2 could not

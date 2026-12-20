@@ -800,20 +800,8 @@ RESPONDER = common.BASE + 20   # N's light responder, under serve
 SENDER = common.BASE + 24      # lp2-sender's joins, by default on loopback
 ACTIVITY = "activity.jsonl"    # the sender's paid requests, for the explorer's Activity page, under LP2_STANDING=1
 
-# LP2_STANDING=1: the services left running for days on the public testnet.
-# There is no lifetime cap and no time to stop: the sender pays each listed
-# node once a round for as long as it runs, keeps a gone node's place only
-# until a new node needs it (LP2_SENDER_EVICT_ROUNDS rounds unseen, 6 by
-# default, about an hour on Arbitrum Sepolia), checks at most four joins at
-# once, records each paid request with its ticket in activity.jsonl, and
-# funds each earmark for ten requests at a time, so its gas pays for a
-# funding about every ten rounds a node rather than every two. It reads the
-# round and the redemptions every 10 s rather than 2 (a join is still tried
-# at once), and gives a node's whole attempt 75 s, funding and signing
-# included, while each request to the node keeps its 30 s; the faucet
-# grants every registered node once, at most LP2_FAUCET_GRANTS_PER_HOUR (20
-# by default) in any hour, counted across restarts. Each round serve says
-# which account is running low.
+# LP2_STANDING=1: the services left running for days on the public testnet
+# (PUBLIC.md, "Left running: `LP2_STANDING=1`"). The sender's flags for it:
 STANDING_SENDER = ("--retry", "60s", "--poll", "10s", "--node-timeout", "30s", "--attempt-timeout", "75s",
                    "--join-concurrency", "4",
                    "--deposit-low", "10000000", "--deposit-add", "50000000", "--earmark-add", "10000000",
