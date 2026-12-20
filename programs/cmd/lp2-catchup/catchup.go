@@ -54,11 +54,12 @@ type config struct {
 
 // pass is one bounded run: read, check, and at most one send.
 type pass struct {
-	cfg    config
-	chain  chainAPI
-	key    *ecdsa.PrivateKey
-	out    io.Writer
-	readDB func(context.Context) ([]storedTicket, error)
+	scanStart uint64 // fixed for both the lookup and its recheck
+	cfg       config
+	chain     chainAPI
+	key       *ecdsa.PrivateKey
+	out       io.Writer
+	readDB    func(context.Context) ([]storedTicket, error)
 }
 
 // ticket is a stored row decoded and checked as far as it can be without
@@ -109,6 +110,7 @@ func (p *pass) run(ctx context.Context) int {
 	}
 	p.say("chain %s block %s (L1 %s, finalized %s), round %s; %d stored tickets for %d payers",
 		id, v.latest.Number, v.latest.L1, v.final.Number, v.round, len(rows), len(p.cfg.payers))
+	p.scanStart = v.latest.Number.Uint64()
 	found := 0
 	for _, payer := range p.cfg.payers {
 		tk, blocker, err := p.pick(ctx, v, payer, rows)
@@ -240,12 +242,9 @@ func (p *pass) pick(ctx context.Context, v view, payer common.Address, rows []st
 	return tk, blocker, nil
 }
 
-// firstUnused is the earliest of ready that the Broker has not used, read
-// at most maxScan times. A ticket this program redeemed stays unmarked in
-// the node's store, and it redeems the earliest first, so used tickets
-// lead the list: it reads at 0, 1, 3, 7, … until one is unused, then
-// halves the gap back to the last used one. What it returns is always
-// read unused, so a pass sends one whenever this finds one.
+// firstUnused spends at most maxScan Broker reads. In a long queue the
+// helper's own redemptions form a prefix. Probe 0, 1, 3, 7, … and narrow
+// the gap to the first unused row. A separate redeemer can leave holes.
 func (p *pass) firstUnused(ctx context.Context, v view, payer common.Address, ready []*ticket) (*ticket, error) {
 	reads := 0
 	known := map[int]bool{}
@@ -262,7 +261,7 @@ func (p *pass) firstUnused(ctx context.Context, v view, payer common.Address, re
 		return u, err
 	}
 	last := -1 // the last index read used
-	for i, step := 0, 1; i < len(ready) && reads < maxScan; i, step = min(i+step, len(ready)-1), step*2 {
+	for i, step := 0, 1; len(ready) > maxScan && reads < maxScan; i, step = min(i+step, len(ready)-1), step*2 {
 		u, err := isUsed(i)
 		if err != nil {
 			return nil, err
@@ -282,11 +281,22 @@ func (p *pass) firstUnused(ctx context.Context, v view, payer common.Address, re
 		}
 		last = i
 		if i == len(ready)-1 {
-			return nil, nil
+			break
 		}
 	}
-	if len(ready) > 0 && reads >= maxScan {
-		p.say("payer %s: stopped after %d reads of the Broker, among %d tickets", payer.Hex(), maxScan, len(ready))
+	// Read small queues in order. For a long queue with no hit, spend the
+	// remaining reads on skipped rows, varying the window across blocks.
+	start := 0
+	if len(ready) > maxScan {
+		start = int(p.scanStart % uint64(len(ready)))
+	}
+	for j := 0; j < len(ready) && reads < maxScan; j++ {
+		i := (start + j) % len(ready)
+		if u, err := isUsed(i); err != nil {
+			return nil, err
+		} else if !u {
+			return ready[i], nil
+		}
 	}
 	return nil, nil
 }
