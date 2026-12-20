@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"sync"
 	"time"
 
@@ -20,6 +21,16 @@ type book struct {
 	nextTry  map[common.Address]time.Time
 	joinedAt map[common.Address]time.Time
 	onAccept func(common.Address)
+
+	// Making room. With evictAfter 0 a listed node keeps its place for
+	// ever. Otherwise, when the list is full and a new node joins, it takes
+	// the place of a node that is gone: one not seen answering with a
+	// challenge for evictAfter rounds, whose last attempt in this round,
+	// made by this sender since it started, failed before any payment.
+	evictAfter uint64
+	round      uint64                    // the round the loop last read; 0 before it has read one
+	failedIn   map[common.Address]uint64 // the round of a node's last attempt that failed at its challenge
+	gone       map[common.Address]int64  // the issuedAt of each node removed to make room, so its old joins stay stale
 }
 
 func openBook(path string, max int) (*book, error) {
@@ -28,7 +39,36 @@ func openBook(path string, max int) (*book, error) {
 		return nil, err
 	}
 	return &book{path: path, max: max, entries: entries, inFlight: map[common.Address]bool{},
-		nextTry: map[common.Address]time.Time{}, joinedAt: map[common.Address]time.Time{}}, nil
+		nextTry: map[common.Address]time.Time{}, joinedAt: map[common.Address]time.Time{},
+		failedIn: map[common.Address]uint64{}, gone: map[common.Address]int64{}}, nil
+}
+
+// setRound records the round the loop has read.
+func (b *book) setRound(r uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.round = r
+}
+
+// evictable is whether e is gone and may be removed to make room: not
+// seen answering for evictAfter rounds, and its last attempt, in the
+// current round, failed at its challenge. A node this sender has not yet
+// tried since it started, or one that answered this round, is never
+// evictable, so a restart after a long stop removes no live node.
+func (b *book) evictable(e entry) bool {
+	return b.evictAfter > 0 && b.round > 0 && e.SeenRound+b.evictAfter <= b.round && b.failedIn[e.Node] == b.round &&
+		!b.inFlight[e.Node]
+}
+
+// stalest is the index of the evictable node seen longest ago, or -1.
+func (b *book) stalest() int {
+	at := -1
+	for i, e := range b.entries {
+		if b.evictable(e) && (at < 0 || e.SeenRound < b.entries[at].SeenRound) {
+			at = i
+		}
+	}
+	return at
 }
 
 // isDue is the once-per-round rule: a node is sent a paid request in a
@@ -61,7 +101,8 @@ func (b *book) lastJoin(node common.Address) (int64, bool) {
 	if i := b.find(node); i >= 0 {
 		return b.entries[i].IssuedAt, true
 	}
-	return 0, false
+	t, ok := b.gone[node]
+	return t, ok
 }
 
 // full says whether node would be refused for want of room: it is not
@@ -69,7 +110,7 @@ func (b *book) lastJoin(node common.Address) (int64, bool) {
 func (b *book) full(node common.Address) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.find(node) < 0 && len(b.entries) >= b.max
+	return b.find(node) < 0 && len(b.entries) >= b.max && b.stalest() < 0
 }
 
 // accept lists e, or updates the URL and issuedAt of the node already
@@ -80,17 +121,31 @@ func (b *book) accept(e entry) (bool, *refusal) {
 	b.mu.Lock()
 	i := b.find(e.Node)
 	next := append([]entry(nil), b.entries...)
+	if t, ok := b.gone[e.Node]; i < 0 && ok && e.IssuedAt <= t {
+		b.mu.Unlock()
+		return false, refuse(codeStale, "issuedAt %d is not newer than the last join accepted for the node, %d", e.IssuedAt, t)
+	}
+	var evicted *entry
+	// A node joining has just answered with a challenge paying it.
+	e.SeenRound = b.round
 	if i >= 0 {
 		if e.IssuedAt <= next[i].IssuedAt {
 			b.mu.Unlock()
 			return false, refuse(codeStale, "issuedAt %d is not newer than the last join accepted for the node, %d", e.IssuedAt, next[i].IssuedAt)
 		}
 		e.PaidRound = next[i].PaidRound
+		e.SeenRound = max(e.SeenRound, next[i].SeenRound)
 		next[i] = e
 	} else {
 		if len(next) >= b.max {
-			b.mu.Unlock()
-			return false, refuse(codeFull, "the list holds its most nodes")
+			at := b.stalest()
+			if at < 0 {
+				b.mu.Unlock()
+				return false, refuse(codeFull, "the list holds its most nodes")
+			}
+			evicted = &entry{}
+			*evicted = next[at]
+			next = append(next[:at], next[at+1:]...)
 		}
 		next = append(next, e)
 	}
@@ -101,6 +156,15 @@ func (b *book) accept(e entry) (bool, *refusal) {
 	b.entries = next
 	b.joinedAt[e.Node] = time.Now()
 	delete(b.nextTry, e.Node)
+	delete(b.gone, e.Node)
+	if evicted != nil {
+		b.gone[evicted.Node] = evicted.IssuedAt
+		delete(b.failedIn, evicted.Node)
+		delete(b.nextTry, evicted.Node)
+		delete(b.joinedAt, evicted.Node)
+		log.Printf("removed: node %s at %s, not seen answering since round %d (now round %d), to make room for node %s",
+			evicted.Node, evicted.URL, evicted.SeenRound, b.round, e.Node)
+	}
 	b.mu.Unlock()
 	if b.onAccept != nil {
 		b.onAccept(e.Node)
@@ -134,6 +198,34 @@ func (b *book) markPaid(node common.Address, round uint64) error {
 	}
 	next := append([]entry(nil), b.entries...)
 	next[i].PaidRound = round
+	next[i].SeenRound = max(next[i].SeenRound, round)
+	if err := writeList(b.path, next); err != nil {
+		return err
+	}
+	b.entries = next
+	return nil
+}
+
+// answered records that node answered in round with a challenge paying
+// it, writing the list when that is a later round than it has. ok false
+// records instead that its attempt in round failed at the challenge.
+func (b *book) answered(node common.Address, round uint64, ok bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i := b.find(node)
+	if i < 0 {
+		return nil
+	}
+	if !ok {
+		b.failedIn[node] = round
+		return nil
+	}
+	delete(b.failedIn, node)
+	if b.entries[i].SeenRound >= round {
+		return nil
+	}
+	next := append([]entry(nil), b.entries...)
+	next[i].SeenRound = round
 	if err := writeList(b.path, next); err != nil {
 		return err
 	}

@@ -839,3 +839,63 @@ func TestTransferDataIsTheTokensCall(t *testing.T) {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 }
+
+// --- the rolling limit -------------------------------------------------------------
+
+// With --grants-per-window, nodes registered in bulk are granted no faster
+// than the limit, in order, each once, and a restarted faucet counts the
+// grants it made before. --max-grants -1 is no cap on the nodes granted.
+func TestGrantsAreLimitedInARollingWindowAcrossRestarts(t *testing.T) {
+	c := newFake(t)
+	dir := t.TempDir()
+	clock := time.Unix(1795000000, 0)
+	limited := func() *run {
+		r := start(c, dir, -1, 5000, 0)
+		r.f.perWindow, r.f.window, r.f.grantsLog = 2, time.Hour, filepath.Join(dir, "grants.txt")
+		r.f.now = func() time.Time { return clock }
+		if err := r.f.loadGrants(); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for i := 1; i <= 5; i++ {
+		c.register(node(i))
+	}
+	r := limited()
+	r.tick(t)
+	r.tick(t)
+	wantGrants(t, c, map[common.Address]int{node(1): 1, node(2): 1})
+	if got := r.lines("rate limited: "); len(got) != 1 || !strings.Contains(got[0], node(3).Hex()) {
+		t.Fatalf("rate limited lines %v, want one naming node 3", got)
+	}
+	// Restarted 59 minutes on, it still counts the two.
+	clock = clock.Add(59 * time.Minute)
+	r = limited()
+	r.tick(t)
+	wantGrants(t, c, map[common.Address]int{node(1): 1, node(2): 1})
+	// An hour after them, two more, in order; then the last an hour later.
+	clock = clock.Add(2 * time.Minute)
+	r.tick(t)
+	wantGrants(t, c, map[common.Address]int{node(1): 1, node(2): 1, node(3): 1, node(4): 1})
+	clock = clock.Add(time.Hour)
+	r.tick(t)
+	wantGrants(t, c, map[common.Address]int{node(1): 1, node(2): 1, node(3): 1, node(4): 1, node(5): 1})
+	data, _ := os.ReadFile(filepath.Join(dir, "grants.txt"))
+	if n := strings.Count(string(data), "\n"); n != 5 {
+		t.Fatalf("grants.txt holds %d lines, want 5:\n%s", n, data)
+	}
+}
+
+// --max-grants -1 grants every registered node, past the default 100.
+func TestNoCapGrantsEveryNode(t *testing.T) {
+	c := newFake(t)
+	c.lpt[c.self] = new(big.Int).Mul(grant, big.NewInt(200))
+	for i := 1; i <= 120; i++ {
+		c.register(node(i))
+	}
+	r := start(c, t.TempDir(), -1, 5000, 0)
+	r.tick(t)
+	if n := len(c.grants()); n != 120 {
+		t.Fatalf("%d nodes granted, want 120", n)
+	}
+}

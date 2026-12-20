@@ -40,8 +40,8 @@
 //     URL_NOT_ALLOWED), unless the sender was started with
 //     --allow-private-urls, which only the local demo uses;
 //  4. the Registry has node registered (403 NOT_REGISTERED);
-//  5. node is listed already, or fewer than --max-nodes are (503 FULL,
-//     with Retry-After);
+//  5. node is listed already, or fewer than --max-nodes are, or one listed
+//     is gone and makes room (below) (503 FULL, with Retry-After);
 //  6. node's discovery at url lists a runner for --app, and the runner
 //     answers a request with no payment with a 402 payment challenge,
 //     following no redirect (422 UNREACHABLE);
@@ -51,13 +51,28 @@
 // 200 means node was added ({"status": "listed"}) or its URL updated
 // ({"status": "updated"}). 503 SENDER_UNAVAILABLE means the sender could
 // not read the chain or write its list; it says nothing about the join. A
-// join grants nothing but paid requests.
+// join grants nothing but paid requests. With --join-concurrency, a join
+// that arrives while that many are being checked is answered 503
+// SENDER_UNAVAILABLE, with Retry-After, before any check.
+//
+// # Making room
+//
+// With --evict-after-rounds n above 0, a full list makes room for a new
+// node by removing a listed node that is gone: one whose challenge has
+// not paid it for n rounds, and whose attempt in the current round, made
+// by this sender since it started, failed at its challenge (so no node is
+// removed on the word of an earlier run, or while it answers). The one
+// seen longest ago goes. Its earlier joins stay stale, and if it joins
+// again it is not paid again in a round it was paid in. With 0, the
+// default, a listed node keeps its place.
 //
 // # Paying
 //
 // The list file (--nodes) is the only record: one line a node, "node url
-// issuedAt paidRound", replaced atomically on every change, and read only
-// at start. A join that is accepted is written to it and that node is
+// issuedAt paidRound seenRound", replaced atomically on every change, and
+// read only at start. seenRound is the last round the node answered with
+// a challenge that pays it; a line of the first four fields alone is read
+// as seen in its paidRound. A join that is accepted is written to it and that node is
 // tried at once. After that, every node on it is sent one paid request
 // per round of the chain's round clock: the sender reads the round every
 // --poll, and a node whose paidRound is below the current round is due.
@@ -81,6 +96,13 @@
 // delays no other node. Until the round is written down, a failed attempt
 // is tried again after --retry; once the paid request is sent, the node is
 // not sent another in that round, whatever the outcome.
+//
+// With --activity, each paid request sent is also a line appended to
+// that file, which lp2-explorer's Activity page reads: the node, the
+// payer, the hash of the ticket it carried, the node's HTTP status and
+// the time it took, and nothing of the request or the answer
+// (activity.go). The signed payment must then carry exactly one ticket,
+// from the payer to the node, or the request is not sent.
 //
 // The log says "relay" when a node answered the paid request with 200,
 // and "redeemed" when, later, the node redeemed the ticket on chain (a
@@ -161,6 +183,9 @@ func main() {
 	earmarkLow := flag.String("earmark-low", "1000001", "top up a node's earmark when it is shown less than this")
 	earmarkAdd := flag.String("earmark-add", "2000000", "how much to add to a node's earmark")
 	mintAdd := flag.String("mint", "100000000", "how much mock USDC to mint to the payer's wallet when it is short")
+	activityFile := flag.String("activity", "", "append a line for each paid request to this file, for lp2-explorer's Activity page (optional)")
+	evictAfter := flag.Uint64("evict-after-rounds", 0, "when the list is full, a node not seen answering for this many rounds, whose attempt this round failed, makes room for a new one (0: never)")
+	joinConcurrency := flag.Int("join-concurrency", 0, "the most joins checked at once; more are answered 503 SENDER_UNAVAILABLE (0: no limit)")
 	flag.Parse()
 	if *rpcURL == "" || *keystoreFile == "" || *passwordFile == "" || *signerURL == "" || *nodesFile == "" ||
 		!common.IsHexAddress(*controller) || !common.IsHexAddress(*usdc) {
@@ -169,8 +194,8 @@ func main() {
 	if err := loopback(*signerURL); err != nil {
 		fail(err)
 	}
-	if *maxNodes < 1 || *nodeTimeout <= 0 || *poll <= 0 || *retry < 0 {
-		fail(errors.New("--max-nodes, --node-timeout and --poll must be above 0"))
+	if *maxNodes < 1 || *nodeTimeout <= 0 || *poll <= 0 || *retry < 0 || *joinConcurrency < 0 {
+		fail(errors.New("--max-nodes, --node-timeout and --poll must be above 0, and --retry and --join-concurrency not below it"))
 	}
 	var amounts []*big.Int
 	for _, v := range []string{*depositLow, *depositAdd, *earmarkLow, *earmarkAdd, *mintAdd} {
@@ -212,6 +237,13 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
+	b.evictAfter = *evictAfter
+	var rec *activity
+	if *activityFile != "" {
+		if rec, err = openActivity(*activityFile, s.From, *app); err != nil {
+			fail(err)
+		}
+	}
 	kick := make(chan struct{}, 1)
 	b.onAccept = func(common.Address) {
 		select {
@@ -227,6 +259,9 @@ func main() {
 			return s.Bool(ctx, snd.registry, "isRegistered", n)
 		},
 		probe: func(ctx context.Context, e entry) (*challenge, error) { return live{snd}.challenge(ctx, e) }}
+	if *joinConcurrency > 0 {
+		j.slots = make(chan struct{}, *joinConcurrency)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/join", j)
 	ln, err := net.Listen("tcp", *listen)
@@ -234,12 +269,14 @@ func main() {
 		fail(err)
 	}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
-		WriteTimeout: *nodeTimeout + 10*time.Second}
+		WriteTimeout: *nodeTimeout + 10*time.Second, MaxHeaderBytes: 16 << 10}
 	go srv.Serve(ln)
 	defer srv.Close()
-	log.Printf("payer %s, chain %s, Registry %s, Broker %s; list %s holds %d nodes; joins on %s; private URLs allowed: %t",
-		s.From, chainID, snd.registry, snd.broker, *nodesFile, len(b.list()), ln.Addr(), *allowPrivate)
-	snd.run(ctx, b, kick, *poll, *nodeTimeout, *retry)
+	log.Printf("payer %s, chain %s, Registry %s, Broker %s; list %s holds %d nodes of at most %d; joins on %s; "+
+		"private URLs allowed: %t; a gone node makes room after %d rounds (0: never); activity file %q",
+		s.From, chainID, snd.registry, snd.broker, *nodesFile, len(b.list()), *maxNodes, ln.Addr(), *allowPrivate,
+		*evictAfter, *activityFile)
+	snd.run(ctx, b, kick, *poll, *nodeTimeout, *retry, rec)
 }
 
 // loopback refuses a signer URL whose host is not a loopback address.
@@ -254,12 +291,12 @@ func loopback(raw string) error {
 }
 
 // run is the sender's loop against the chain, the signer and the nodes.
-func (snd *sender) run(ctx context.Context, b *book, kick <-chan struct{}, poll, nodeTimeout, retry time.Duration) {
+func (snd *sender) run(ctx context.Context, b *book, kick <-chan struct{}, poll, nodeTimeout, retry time.Duration, rec *activity) {
 	var from uint64
 	if head, err := snd.s.Client.BlockNumber(ctx); err == nil {
 		from = head + 1
 	}
-	payLoop{b: b, st: live{snd}, poll: poll, nodeTimeout: nodeTimeout, retry: retry,
+	payLoop{b: b, st: live{snd}, poll: poll, nodeTimeout: nodeTimeout, retry: retry, rec: rec,
 		readRound: func(ctx context.Context) (uint64, error) {
 			r, err := snd.s.Uint(ctx, snd.clock, "currentRound")
 			if err != nil {
@@ -282,6 +319,7 @@ type payLoop struct {
 	after                    func(context.Context)
 	spawn                    func(func()) // starts an attempt: go f(), or a test's queue
 	poll, nodeTimeout, retry time.Duration
+	rec                      *activity // nil: no activity file
 }
 
 func (l payLoop) run(ctx context.Context, kick <-chan struct{}) {
@@ -297,6 +335,7 @@ func (l payLoop) run(ctx context.Context, kick <-chan struct{}) {
 			log.Printf("the round: %v", err)
 		} else if r != round {
 			round, seen = r, time.Now()
+			l.b.setRound(round)
 			log.Printf("round %d seen: %d nodes listed", round, len(l.b.list()))
 		}
 		if round > 0 {
@@ -324,7 +363,7 @@ func (l payLoop) job(ctx context.Context, wg *sync.WaitGroup, e entry, round uin
 		defer wg.Done()
 		actx, cancel := context.WithTimeout(ctx, l.nodeTimeout)
 		defer cancel()
-		attempt(actx, l.st, l.b, e, round, seen, l.retry)
+		attempt(actx, l.st, l.b, e, round, seen, l.retry, l.rec)
 	}
 }
 

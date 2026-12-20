@@ -174,6 +174,7 @@ type joiner struct {
 	book         *book
 	now          func() time.Time
 	timeout      time.Duration
+	slots        chan struct{} // the joins checked at once; nil: no limit
 }
 
 // ServeHTTP answers POST /join.
@@ -182,6 +183,15 @@ func (j *joiner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "POST a signed join", http.StatusMethodNotAllowed)
 		return
+	}
+	if j.slots != nil {
+		select {
+		case j.slots <- struct{}{}:
+			defer func() { <-j.slots }()
+		default:
+			answer(w, refuse(codeUnavailable, "the sender is checking as many joins as it takes at once; try again later"), nil)
+			return
+		}
 	}
 	var req joinRequest
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4096))

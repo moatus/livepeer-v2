@@ -281,7 +281,8 @@ chain. It needs no Docker and no model. It starts these services:
 - `lp2-faucet`, holding the faucet account's key, from the deployment's
   first block, with its journal in `faucet/` in the state directory, kept
   across restarts. It grants each node the Registry shows registered 1,000
-  test LPT, once, up to 100 nodes. That includes N and V, at its first
+  test LPT, once, up to 100 nodes (with `LP2_STANDING=1`, every node at a
+  rolling hourly limit; see below). That includes N and V, at its first
   start. A node is never granted twice, by a faucet restarted or not
   (`programs/cmd/lp2-faucet/main.go`). It sends one transaction per grant
   from the faucet's gas money;
@@ -313,6 +314,60 @@ and the sender still pays every other node that joins.
 
 `serve` prints each round as it starts, and each relay the sender logs,
 and logs each program in `logs/`.
+
+### Left running: `LP2_STANDING=1`
+
+With `LP2_STANDING=1`, `serve` runs the services as the public testnet's,
+for days, with no lifetime cap and no time at which they stop. Without it,
+`serve` runs as above.
+
+- **The faucet** grants every registered node 1,000 test LPT once, with no
+  cap on the number of nodes, but at most `LP2_FAUCET_GRANTS_PER_HOUR`
+  grants (20 by default) in any hour. The times of its grants are kept in
+  `faucet/grants.txt`, so a restart does not reset the hour. Nodes
+  registered in bulk wait their turn, in registration order, and the
+  faucet logs `rate limited:` once when it starts waiting. A node is
+  still never granted twice.
+- **The sender** still lists at most 100 nodes, but a node that has gone
+  does not hold its place for ever. When the list is full and a new node
+  joins, the sender removes one that has not answered with a challenge
+  paying it for `LP2_SENDER_EVICT_ROUNDS` rounds (6 by default, about an
+  hour on Arbitrum Sepolia), and whose attempt this round, by this sender
+  since it started, failed too. A node that answers keeps its place, and
+  so does every node after a restart until the sender has tried it. A
+  removed node may join again with a new join. It is never paid twice in
+  a round. The sender checks at most four joins at once, and answers more
+  with 503 `SENDER_UNAVAILABLE` and `Retry-After`. It tries a node that
+  failed again after 60 s, not 10, and gives each attempt 30 s. It funds
+  each earmark with 10 test USDC, ten requests, so P pays gas for a
+  funding about every ten rounds a node.
+- **Each paid request** is a line in `activity.jsonl` in the state
+  directory, which the explorer beside `serve` reads for its Activity
+  page: the node, the payer P, the hash of the ticket the request carried
+  (read from the signed payment, which must carry exactly one ticket from
+  P to that node or the request is not sent), the node's HTTP status (0
+  when it gave none), the time it took, `"kind": "relay"` and `"source":
+  "script"`. No request, answer, header, URL or payment is written. The
+  explorer pairs a line with its settlement by the ticket's hash, payer
+  and node, so a request whose node never answered still shows the
+  ticket it paid if the node redeemed it.
+- **Running low.** At each round, `serve` says which of P and the faucet
+  can pay for fewer than 100 more transactions, and when the faucet holds
+  test LPT for fewer than 100 grants, as it does for the keeper. Each
+  waits, logs why, and resumes once its address is sent more. Pending
+  redemptions are the nodes' and are not affected.
+- **N's join.** A refused join of N is said and the services keep
+  running, so the other nodes are still paid. Without `LP2_NODE_URL`, N
+  does not join on a public chain, as above.
+
+The sender's joins sit behind a proxy that passes `POST /join` alone, for
+example `LP2_SENDER_LISTEN=0.0.0.0:18797` with `LP2_DEMO_PORT_BASE=18773`,
+so its default port and the public one are the same. Its listener serves
+`/join` and nothing else; it holds no key the proxy can reach, its signer
+listens on loopback, and it refuses node URLs that are not public on a
+public chain whatever the proxy passes. Run `serve` under a supervisor
+that starts it again when it exits: each service resumes from the state
+directory, and the sender pays no node twice in a round.
 It runs until it gets SIGTERM or Ctrl-C, then stops its programs and exits
 0, or 1 if a check of the explorer's figures failed. If a program exits, `serve` exits 1 and names that program and its log,
 so a supervisor such as systemd can start it again. It holds the state

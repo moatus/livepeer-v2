@@ -37,16 +37,19 @@ type steps interface {
 	fund(ctx context.Context, node common.Address) error
 	// sign has the payer's signer sign a ticket for the challenge.
 	sign(ctx context.Context, c *challenge) (payment, segment string, err error)
-	// relay sends the paid request and returns the node's answer.
-	relay(ctx context.Context, c *challenge, payment, segment string) (string, error)
+	// relay sends the paid request and returns the node's HTTP status (0
+	// when it gave none) and answer. Any status but 200 is an error.
+	relay(ctx context.Context, c *challenge, payment, segment string) (int, string, error)
 }
 
 // attempt is one node's work in one round, bounded by ctx. Until the
 // round is written down as the node's, any failure leaves the node due,
 // to be tried again after the retry wait. Once it is written, the paid
 // request is sent once, and whatever its outcome the node is not sent
-// another in that round.
-func attempt(ctx context.Context, st steps, b *book, e entry, round uint64, roundSeen time.Time, retry time.Duration) {
+// another in that round. With rec, the signed payment must carry one
+// ticket from the payer to the node, or nothing is sent, and the paid
+// request is recorded in the activity file whatever its outcome.
+func attempt(ctx context.Context, st steps, b *book, e entry, round uint64, roundSeen time.Time, retry time.Duration, rec *activity) {
 	start := time.Now()
 	sent := false
 	defer func() { b.done(e.Node, !sent, retry) }()
@@ -55,14 +58,19 @@ func attempt(ctx context.Context, st steps, b *book, e entry, round uint64, roun
 	}
 	c, err := st.challenge(ctx, e)
 	if err != nil {
+		b.answered(e.Node, round, false)
 		notPaid("%v", err)
 		return
 	}
 	// The recipient is checked before the earmark is funded and before
 	// the ticket is signed, on this challenge, not only at the join.
 	if c.recipient != e.Node {
+		b.answered(e.Node, round, false)
 		notPaid("%s: the challenge pays %s", codeRecipientMismatch, c.recipient)
 		return
+	}
+	if err := b.answered(e.Node, round, true); err != nil {
+		log.Printf("could not write the list: %v", err)
 	}
 	if c.round != round {
 		notPaid("the challenge's ticket is of round %d; tried again shortly", c.round)
@@ -77,13 +85,25 @@ func attempt(ctx context.Context, st steps, b *book, e entry, round uint64, roun
 		notPaid("%v", err)
 		return
 	}
+	var ticket common.Hash
+	if rec != nil {
+		if ticket, err = rec.ticket(payment, e.Node); err != nil {
+			notPaid("the signed payment: %v", err)
+			return
+		}
+	}
 	if err := b.markPaid(e.Node, round); err != nil {
 		notPaid("could not write the list: %v", err)
 		return
 	}
 	sent = true
 	sendAt := time.Now()
-	answer, err := st.relay(ctx, c, payment, segment)
+	status, answer, err := st.relay(ctx, c, payment, segment)
+	if rec != nil {
+		if werr := rec.record(e.Node, ticket, status, time.Since(sendAt)); werr != nil {
+			log.Printf("activity: could not record the paid request to node %s, ticket %s: %v", e.Node, ticket, werr)
+		}
+	}
 	if err != nil {
 		notPaid("the paid request was sent and failed after %d ms, so the node is not sent another this round: %v",
 			time.Since(sendAt).Milliseconds(), err)
@@ -156,18 +176,18 @@ func (n live) sign(ctx context.Context, c *challenge) (string, string, error) {
 	return p.Payment, p.SegCreds, nil
 }
 
-func (n live) relay(ctx context.Context, c *challenge, payment, segment string) (string, error) {
+func (n live) relay(ctx context.Context, c *challenge, payment, segment string) (int, string, error) {
 	snd := n.snd
 	headers := map[string]string{"Livepeer-Payer-Address": snd.s.From.Hex(),
 		"Livepeer-Payment": payment, "Livepeer-Segment": segment}
 	code, answer, err := post(ctx, snd.nodes, c.target, []byte(`{"hello":"lp2"}`), headers)
 	if err != nil {
-		return "", err
+		return code, "", err
 	}
 	if code != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d %s", code, clip(answer))
+		return code, "", fmt.Errorf("HTTP %d %s", code, clip(answer))
 	}
-	return clip(answer), nil
+	return code, clip(answer), nil
 }
 
 // runnerURL is the app URL of the node's runner for --app: the path its

@@ -13,25 +13,30 @@ import (
 )
 
 // entry is one line of the list: a node that joined, the URL it signed,
-// the issuedAt of its last accepted join, and the last round it was sent
-// a paid request in (0: none yet).
+// the issuedAt of its last accepted join, the last round it was sent a
+// paid request in (0: none yet), and the last round it answered with a
+// challenge paying it (0: none yet), which is how long it has been seen
+// alive.
 type entry struct {
 	Node      common.Address
 	URL       string
 	IssuedAt  int64
 	PaidRound uint64
+	SeenRound uint64
 }
 
-const listHeader = "# lp2-sender's list of nodes, written by lp2-sender alone: node url issuedAt paidRound\n"
+const listHeader = "# lp2-sender's list of nodes, written by lp2-sender alone: node url issuedAt paidRound seenRound\n"
 
-// parseList reads the list file's lines: "node url issuedAt paidRound",
-// with blank lines and # comments skipped. Any other line is an error,
+// parseList reads the list file's lines: "node url issuedAt paidRound
+// seenRound", with blank lines and # comments skipped. A line of the
+// earlier four fields, with no seenRound, is read as seen in its
+// paidRound. Any other line is an error,
 // naming its line number: the sender is the list's only writer, so a
 // line it cannot read is not dropped, which would lose it at the next
 // write.
 func parseList(data []byte) ([]entry, error) {
 	var out []entry
-	seen := map[common.Address]bool{}
+	listed := map[common.Address]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 4096), 1<<20)
 	for line := 1; sc.Scan(); line++ {
@@ -40,8 +45,8 @@ func parseList(data []byte) ([]entry, error) {
 			continue
 		}
 		f := strings.Fields(text)
-		if len(f) != 4 || !common.IsHexAddress(f[0]) {
-			return nil, fmt.Errorf("line %d: want \"node url issuedAt paidRound\"", line)
+		if (len(f) != 4 && len(f) != 5) || !common.IsHexAddress(f[0]) {
+			return nil, fmt.Errorf("line %d: want \"node url issuedAt paidRound seenRound\"", line)
 		}
 		issued, err := strconv.ParseInt(f[2], 10, 64)
 		if err != nil || issued <= 0 {
@@ -51,11 +56,17 @@ func parseList(data []byte) ([]entry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: paidRound %q is not a whole number", line, f[3])
 		}
-		e := entry{Node: common.HexToAddress(f[0]), URL: f[1], IssuedAt: issued, PaidRound: paid}
-		if seen[e.Node] {
+		seen := paid
+		if len(f) == 5 {
+			if seen, err = strconv.ParseUint(f[4], 10, 64); err != nil {
+				return nil, fmt.Errorf("line %d: seenRound %q is not a whole number", line, f[4])
+			}
+		}
+		e := entry{Node: common.HexToAddress(f[0]), URL: f[1], IssuedAt: issued, PaidRound: paid, SeenRound: seen}
+		if listed[e.Node] {
 			return nil, fmt.Errorf("line %d: node %s is listed twice", line, e.Node)
 		}
-		seen[e.Node] = true
+		listed[e.Node] = true
 		out = append(out, e)
 	}
 	return out, sc.Err()
@@ -66,7 +77,7 @@ func formatList(entries []entry) []byte {
 	var b bytes.Buffer
 	b.WriteString(listHeader)
 	for _, e := range entries {
-		fmt.Fprintf(&b, "%s %s %d %d\n", strings.ToLower(e.Node.Hex()), e.URL, e.IssuedAt, e.PaidRound)
+		fmt.Fprintf(&b, "%s %s %d %d %d\n", strings.ToLower(e.Node.Hex()), e.URL, e.IssuedAt, e.PaidRound, e.SeenRound)
 	}
 	return b.Bytes()
 }

@@ -1233,6 +1233,53 @@ class PublicFull(unittest.TestCase):
                           "0x" + "cc" * 20, "0x" + "dd" * 20))
         self.assertTrue((self.dir / "faucet").is_dir())
 
+    def started_services(self, **env):
+        """The sender's and the faucet's flags as serve starts them, with env."""
+        import public
+        import rewards
+        started = []
+        with self.env(**env), mock.patch.object(common, "start", lambda name, argv: started.append((name, argv))), \
+                mock.patch.object(common, "post", lambda url, body: (400, "")), \
+                mock.patch.object(public, "note_holders", lambda: None), \
+                mock.patch.object(public, "STATE_DIR", self.dir), \
+                mock.patch.object(self.full_run, "call", lambda *a: 10**24), \
+                mock.patch.dict(rewards.KEYS, {"Faucet": self.dir / "F", "P": self.dir / "P"}), \
+                mock.patch.dict(common.PORT, {"signer_p": 1}), \
+                mock.patch.dict(common.C, {"Controller": "0x" + "cc" * 20, "TestLPT": "0x" + "dd" * 20,
+                                           "MockUSDC": "0x" + "ee" * 20}), \
+                mock.patch.dict(common.ADDR, {"Faucet": "0x" + "05" * 20}):
+            self.full_run.start_sender("0.0.0.0:18797", False)
+            self.full_run.start_faucet(self.dir, 1234)
+        return {name: argv for name, argv in started}
+
+    def test_standing_runs_without_a_cap_and_records_paid_requests(self):
+        plain = self.started_services(LP2_STANDING="")
+        for flag in ("--activity", "--evict-after-rounds", "--join-concurrency", "--grants-per-window"):
+            self.assertNotIn(flag, plain["sender"] + plain["faucet"], "the default serve is as it was")
+        got = self.started_services(LP2_STANDING="1", LP2_SENDER_EVICT_ROUNDS="9", LP2_FAUCET_GRANTS_PER_HOUR="5")
+        sender, faucet = (dict(zip(got[n][1::2], got[n][2::2])) for n in ("sender", "faucet"))
+        self.assertEqual((sender["--activity"], sender["--evict-after-rounds"], sender["--join-concurrency"],
+                          sender["--listen"]), (str(self.dir / "activity.jsonl"), "9", "4", "0.0.0.0:18797"))
+        self.assertNotIn("--allow-private-urls", got["sender"])
+        self.assertEqual((faucet["--max-grants"], faucet["--grants-per-window"], faucet["--grant-window"]), ("-1", "5", "1h"))
+        for bad in ("0", "x", "-3"):
+            with self.subTest(bad=bad), self.assertRaises(common.NotRun):
+                self.started_services(LP2_STANDING="1", LP2_FAUCET_GRANTS_PER_HOUR=bad)
+
+    def test_a_refused_join_of_n_stops_serve_only_when_not_standing(self):
+        import public
+        import rewards
+        with mock.patch.object(common, "post", lambda url, body: (403, '{"code":"NOT_REGISTERED"}')), \
+                mock.patch.object(common, "sh", lambda argv: "0x" + "11" * 65), \
+                mock.patch.object(public, "STATE_DIR", self.dir), mock.patch.dict(rewards.KEYS, {"N": self.dir / "N"}), \
+                mock.patch.dict(common.C, {"Registry": "0x" + "cc" * 20}), mock.patch.dict(common.ADDR, {"N": "0x" + "01" * 20}):
+            with self.env(LP2_STANDING="1", LP2_NODE_URL="https://n.example"):
+                self.full_run.join_n("0.0.0.0:18797", 421614)
+            with self.env(LP2_STANDING="", LP2_NODE_URL="https://n.example"), self.assertRaises(common.Failed):
+                self.full_run.join_n("0.0.0.0:18797", 421614)
+            with self.env(LP2_STANDING="1", LP2_NODE_URL=""):
+                self.full_run.join_n("0.0.0.0:18797", 421614)   # no URL on a public chain: N does not join
+
     def waiting(self, gas, rounds_frozen=True):
         """wait_both on a chain whose round does not move and whose keeper
         has `gas` (a function of the poll) transactions left, with a clock

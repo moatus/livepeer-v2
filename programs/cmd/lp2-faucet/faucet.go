@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"math/big"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +58,15 @@ type faucet struct {
 	receiptWait, every    time.Duration // the longest wait for a receipt, and how often it is asked
 	logf                  func(format string, args ...any)
 
+	// The rolling limit: at most perWindow grants in any window, 0 for no
+	// limit. The times of the grants made are appended to grantsLog, so a
+	// restarted faucet counts them too.
+	perWindow int
+	window    time.Duration
+	grantsLog string
+	now       func() time.Time
+	recent    []time.Time // the grants made in the last window, oldest first
+
 	next    uint64                  // the next block to read
 	nodes   []common.Address        // registered, in registration order
 	known   map[common.Address]bool // in nodes
@@ -66,6 +78,73 @@ func (f *faucet) init() {
 	f.next = f.firstBlock
 	f.known = map[common.Address]bool{}
 	f.sentTo = map[common.Address]bool{}
+	if f.now == nil {
+		f.now = time.Now
+	}
+}
+
+// loadGrants reads the times of the grants made in the last window from
+// grantsLog, lines of "<unix seconds> <node>". A line it cannot read is
+// an error: the file is the faucet's own.
+func (f *faucet) loadGrants() error {
+	if f.grantsLog == "" {
+		return nil
+	}
+	file, err := os.Open(f.grantsLog)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	sc := bufio.NewScanner(file)
+	for line := 1; sc.Scan(); line++ {
+		fields := strings.Fields(sc.Text())
+		if len(fields) == 0 {
+			continue
+		}
+		at, err := strconv.ParseInt(fields[0], 10, 64)
+		if err != nil || len(fields) != 2 || !common.IsHexAddress(fields[1]) {
+			return fmt.Errorf("%s: line %d: want \"<unix seconds> <node>\"", f.grantsLog, line)
+		}
+		f.recent = append(f.recent, time.Unix(at, 0))
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	f.prune()
+	return nil
+}
+
+// prune keeps in recent only the grants made in the last window.
+func (f *faucet) prune() {
+	since := f.now().Add(-f.window)
+	for len(f.recent) > 0 && !f.recent[0].After(since) {
+		f.recent = f.recent[1:]
+	}
+}
+
+// granted records a grant to node, now, against the rolling limit.
+func (f *faucet) noteGrant(node common.Address) {
+	if f.perWindow <= 0 {
+		return
+	}
+	now := f.now()
+	f.recent = append(f.recent, now)
+	if f.grantsLog == "" {
+		return
+	}
+	file, err := os.OpenFile(f.grantsLog, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err == nil {
+		_, err = fmt.Fprintf(file, "%d %s\n", now.Unix(), strings.ToLower(node.Hex()))
+		if cerr := file.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		f.logf("error: could not record the grant to %s in %s: %v; this run still counts it", node, f.grantsLog, err)
+	}
 }
 
 // eachPage calls do on each range of at most size blocks that covers
@@ -208,9 +287,17 @@ func (f *faucet) wait(kind, format string, args ...any) {
 // the faucet must wait before granting anything more: the cap, an empty
 // faucet, no gas, or a grant whose receipt has not come.
 func (f *faucet) grant(ctx context.Context, node common.Address) (done bool, err error) {
-	if c := f.grantedCount(); c >= f.maxGrants {
+	if c := f.grantedCount(); f.maxGrants >= 0 && c >= f.maxGrants {
 		f.wait("cap reached", "%d nodes granted, the most --max-grants allows; node %s and any later node are not granted", c, node)
 		return false, nil
+	}
+	if f.perWindow > 0 {
+		f.prune()
+		if len(f.recent) >= f.perWindow {
+			f.wait("rate limited", "%d grants in the last %s, the most --grants-per-window allows; node %s waits until %s",
+				len(f.recent), f.window, node, f.recent[0].Add(f.window).UTC().Format(time.RFC3339))
+			return false, nil
+		}
 	}
 	held, err := f.l.LPT(ctx)
 	if err != nil {
@@ -302,6 +389,7 @@ func (f *faucet) resolve(ctx context.Context, e *entry, first bool) (done bool, 
 		if sent {
 			e.Outcome = granted
 			f.sentTo[e.Node] = true
+			f.noteGrant(e.Node)
 			f.logf("granted already: nonce %d went to another transaction, and the chain shows a Transfer from the faucet to %s", e.Nonce, e.Node)
 		} else {
 			e.Outcome = notGranted
@@ -321,6 +409,7 @@ func (f *faucet) resolve(ctx context.Context, e *entry, first bool) (done bool, 
 	}
 	e.Outcome = granted
 	f.sentTo[e.Node] = true
+	f.noteGrant(e.Node)
 	f.logf("granted: node %s %s wei of test LPT, nonce %d, tx %s, block %d", e.Node, e.Amount, e.Nonce, e.Tx, r.BlockNumber)
 	return true, writeJournal(f.journal, e)
 }
