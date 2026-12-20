@@ -65,7 +65,8 @@ type faucet struct {
 	window    time.Duration
 	grantsLog string
 	now       func() time.Time
-	recent    []time.Time // the grants made in the last window, oldest first
+	recent    []time.Time             // the grants made in the last window, oldest first
+	counted   map[common.Address]bool // the nodes whose grant is in grantsLog
 
 	next    uint64                  // the next block to read
 	nodes   []common.Address        // registered, in registration order
@@ -78,14 +79,17 @@ func (f *faucet) init() {
 	f.next = f.firstBlock
 	f.known = map[common.Address]bool{}
 	f.sentTo = map[common.Address]bool{}
+	f.counted = map[common.Address]bool{}
 	if f.now == nil {
 		f.now = time.Now
 	}
 }
 
 // loadGrants reads the times of the grants made in the last window from
-// grantsLog, lines of "<unix seconds> <node>". A line it cannot read is
-// an error: the file is the faucet's own.
+// grantsLog, lines of "<unix seconds>.<nanoseconds> <node>". A line of
+// whole seconds alone, as earlier faucets wrote, is read as the end of
+// that second, so the window it holds is never shortened. A line it
+// cannot read is an error: the file is the faucet's own.
 func (f *faucet) loadGrants() error {
 	if f.grantsLog == "" {
 		return nil
@@ -104,17 +108,35 @@ func (f *faucet) loadGrants() error {
 		if len(fields) == 0 {
 			continue
 		}
-		at, err := strconv.ParseInt(fields[0], 10, 64)
-		if err != nil || len(fields) != 2 || !common.IsHexAddress(fields[1]) {
-			return fmt.Errorf("%s: line %d: want \"<unix seconds> <node>\"", f.grantsLog, line)
+		at, ok := grantTime(fields[0])
+		if !ok || len(fields) != 2 || !common.IsHexAddress(fields[1]) {
+			return fmt.Errorf("%s: line %d: want \"<unix seconds>.<nanoseconds> <node>\"", f.grantsLog, line)
 		}
-		f.recent = append(f.recent, time.Unix(at, 0))
+		f.recent = append(f.recent, at)
+		f.counted[common.HexToAddress(fields[1])] = true
 	}
 	if err := sc.Err(); err != nil {
 		return err
 	}
 	f.prune()
 	return nil
+}
+
+// grantTime reads a grant's time as grantsLog holds it.
+func grantTime(s string) (time.Time, bool) {
+	sec, frac, hasFrac := strings.Cut(s, ".")
+	at, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if !hasFrac {
+		return time.Unix(at+1, 0), true
+	}
+	ns, err := strconv.ParseInt(frac, 10, 64)
+	if err != nil || len(frac) != 9 || ns < 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(at, ns), true
 }
 
 // prune keeps in recent only the grants made in the last window.
@@ -125,26 +147,34 @@ func (f *faucet) prune() {
 	}
 }
 
-// granted records a grant to node, now, against the rolling limit.
-func (f *faucet) noteGrant(node common.Address) {
-	if f.perWindow <= 0 {
-		return
+// countGrant counts a grant to node, now, against the rolling limit, once
+// for each node: it is appended to grantsLog first. It is called before
+// the journal records the grant as made, so a grant that could not be
+// written stays in flight in the journal and is counted when it is
+// resolved again; one written before a crash is not counted twice.
+func (f *faucet) countGrant(node common.Address) error {
+	if f.perWindow <= 0 || f.counted[node] {
+		return nil
 	}
 	now := f.now()
-	f.recent = append(f.recent, now)
-	if f.grantsLog == "" {
-		return
-	}
-	file, err := os.OpenFile(f.grantsLog, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err == nil {
-		_, err = fmt.Fprintf(file, "%d %s\n", now.Unix(), strings.ToLower(node.Hex()))
-		if cerr := file.Close(); err == nil {
-			err = cerr
+	if f.grantsLog != "" {
+		file, err := os.OpenFile(f.grantsLog, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		if err == nil {
+			_, err = fmt.Fprintf(file, "%d.%09d %s\n", now.Unix(), now.Nanosecond(), strings.ToLower(node.Hex()))
+			if serr := file.Sync(); err == nil {
+				err = serr
+			}
+			if cerr := file.Close(); err == nil {
+				err = cerr
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("could not record the grant to %s in %s: %w; the journal keeps it in flight until it is recorded", node, f.grantsLog, err)
 		}
 	}
-	if err != nil {
-		f.logf("error: could not record the grant to %s in %s: %v; this run still counts it", node, f.grantsLog, err)
-	}
+	f.counted[node] = true
+	f.recent = append(f.recent, now)
+	return nil
 }
 
 // eachPage calls do on each range of at most size blocks that covers
@@ -387,9 +417,11 @@ func (f *faucet) resolve(ctx context.Context, e *entry, first bool) (done bool, 
 			return false, err
 		}
 		if sent {
+			if err := f.countGrant(e.Node); err != nil {
+				return false, err
+			}
 			e.Outcome = granted
 			f.sentTo[e.Node] = true
-			f.noteGrant(e.Node)
 			f.logf("granted already: nonce %d went to another transaction, and the chain shows a Transfer from the faucet to %s", e.Nonce, e.Node)
 		} else {
 			e.Outcome = notGranted
@@ -407,9 +439,11 @@ func (f *faucet) resolve(ctx context.Context, e *entry, first bool) (done bool, 
 		return false, fmt.Errorf("tx %s succeeded without a Transfer of %s wei from %s to %s: is %s the test LPT token?",
 			e.Tx, e.Amount, f.self, e.Node, f.token)
 	}
+	if err := f.countGrant(e.Node); err != nil {
+		return false, err
+	}
 	e.Outcome = granted
 	f.sentTo[e.Node] = true
-	f.noteGrant(e.Node)
 	f.logf("granted: node %s %s wei of test LPT, nonce %d, tx %s, block %d", e.Node, e.Amount, e.Nonce, e.Tx, r.BlockNumber)
 	return true, writeJournal(f.journal, e)
 }
