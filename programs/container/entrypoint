@@ -475,6 +475,16 @@ mv "$DATA/deployment.new" "$DATA/deployment.json"
 [ -z "$NATIVE_PAYERS" ] || paid_terms ||
     die "native runners need a deployment whose jobs are paid: unit fixed, and a price, face value and winning probability that charge each job at least 1 wei"
 
+# One fixed job costs one ticket on this testnet. Other deployments
+# retain their configured ticket size, rate and price filter.
+export LP2_PER_APP_TICKETS=0
+NATIVE_PRICE=$PRICE
+if [ -n "$NATIVE_PAYERS" ] && [ "$PRICE:$WEI_PER_USD:$FACE" = 0.999999:1000000:1000000 ] &&
+    [ "$WIN_PROB" = 115792089237316195423570985008687907853269984665640564039457584007913129639934 ]; then
+    LP2_PER_APP_TICKETS=1
+    NATIVE_PRICE=per-app
+fi
+
 # The runners file, checked as a copy kept in the data folder, so that the
 # node, lp2-observe and the explorer read the same one, whatever happens to
 # the operator's file meanwhile. An empty or refused file leaves no copy,
@@ -786,7 +796,7 @@ if [ -n "$NATIVE_SECRET" ]; then
     log "native runners: trusted runners in the node's network register at http://${NODE_LISTEN#unsafe@}/runners/heartbeat with the registration secret in LP2_NATIVE_SECRET_FILE"
 fi
 [ -z "$NATIVE_RUNNERS" ] || log "native runners: the node lists the [[Runners]] tables of LP2_NATIVE_RUNNERS"
-[ -z "$NATIVE_PAYERS" ] || log "native runners: apps the node lists at $PRICE USD $UNIT are served to $NATIVE_COUNT payer(s), paid for by their tickets only"
+[ -z "$NATIVE_PAYERS" ] || log "native runners: apps the node lists at $NATIVE_PRICE fixed USD prices are served to $NATIVE_COUNT payer(s), paid for by their tickets only"
 [ -z "$RELAY" ] || started lp2-responder --listen "$RESPONDER" >>"$DATA/logs/responder.log" 2>&1
 log "starting the node: orchestrator on ${NODE_LISTEN#unsafe@} for $LP2_PUBLIC_URL"
 started livepeer-orchestrator --config= --network lp2-testnet --data-dir "$DATA/node" \
@@ -803,7 +813,7 @@ if [ -n "$OBSERVE" ]; then
     [ -z "$MEDIA" ] || builtin=${builtin:+$builtin,}media
     set -- --builtin "$builtin"
     [ -z "$RUNNERS" ] || set -- "$@" --runners "$DATA/runners.json"
-    [ -z "$NATIVE_PAYERS" ] || set -- "$@" --native-payers "$NATIVE_PAYERS" --native-price "$PRICE"
+    [ -z "$NATIVE_PAYERS" ] || set -- "$@" --native-payers "$NATIVE_PAYERS" --native-price "$NATIVE_PRICE"
     started lp2-observe --listen "0.0.0.0:$PORT" --upstream "http://$NODE_LISTEN" --node "$N" \
         --activity "$DATA/activity.jsonl" "$@" >>"$DATA/logs/observe.log" 2>&1
     log "lp2-observe on 0.0.0.0:$PORT keeps the job log in $DATA/activity.jsonl"

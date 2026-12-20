@@ -11,7 +11,7 @@
 // It reads the node's ticket store read-only through the sqlite3 program,
 // on the pinned schema only, and only the tickets of the payers it is
 // given. A ticket is redeemed only when every check passes: the payer is
-// listed; the recipient is this node; the face value is the network's;
+// listed; the recipient is this node; the face is in the sponsored range;
 // the payer signed it; it wins; its recipient random matches; its
 // parameters have expired, so no new ticket can use that random; its
 // creation round is the chain's and still redeemable; it is unused; and an

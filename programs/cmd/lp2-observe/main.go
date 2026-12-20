@@ -101,7 +101,7 @@ func main() {
 	runners := flag.String("runners", "", "optional: the operator's runners file, read once at start")
 	check := flag.String("check-runners", "", "check this runners file, print the result and exit")
 	nativePayers := flag.String("native-payers", "", "optional: serve the node's native apps to these payers, 1 to 8 addresses separated by commas")
-	nativePrice := flag.String("native-price", "", "with --native-payers: the fixed USD price a native app must be listed at")
+	nativePrice := flag.String("native-price", "", "with --native-payers: the fixed USD price to serve, or per-app for runner prices in whole micro-USDC")
 	builtins := flag.String("builtin", "light,media", "the built-in apps the node is given, separated by a comma: light, media, both, or none (empty)")
 	flag.Parse()
 	if flag.NArg() > 0 {
@@ -134,7 +134,7 @@ func main() {
 	}()
 	log.Printf("lp2-observe: serving on %s for node %s at %s; recording to %s; apps %s", *listen, o.node.Hex(), o.upstream, *activity, appList(o.apps))
 	if o.native != nil {
-		log.Printf("lp2-observe: native apps the node lists at %s USD fixed are served to %d payers", o.native.price.FloatString(6), len(o.native.payers))
+		log.Printf("lp2-observe: native apps at fixed USD prices (%s) are served to %d payers", *nativePrice, len(o.native.payers))
 	}
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("lp2-observe: %v", err)

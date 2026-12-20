@@ -18,9 +18,6 @@ import (
 	"github.com/livepeer/node/pm"
 )
 
-// The face value every ticket on this network carries; any other is refused.
-var faceValue = big.NewInt(1_000_000)
-
 // ticketValidity is the Broker's: a ticket is redeemable through its
 // creation round + 2.
 const ticketValidity = 2
@@ -380,8 +377,9 @@ func (p *pass) decode(r storedTicket, payer common.Address) (*ticket, string) {
 	if t.Recipient != p.cfg.node {
 		return nil, "the recipient is not this node"
 	}
-	if t.FaceValue.Cmp(faceValue) != 0 {
-		return nil, "the face value is not " + faceValue.String()
+	// Only catch up tickets in the testnet sponsor's price range.
+	if !t.FaceValue.IsUint64() || t.FaceValue.Uint64() < 2 || t.FaceValue.Uint64() > 10_000_000 {
+		return nil, "face value outside 2 to 10000000 micro-USDC"
 	}
 	if t.WinProb.Sign() <= 0 || t.WinProb.BitLen() > 256 {
 		return nil, "the win probability is out of range"

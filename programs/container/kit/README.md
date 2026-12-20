@@ -233,8 +233,26 @@ node's, as its discovery lists them.
      their private IPs, `IP:port` or CIDRs (at least /8), and list them in
      `native-runners.toml`. The heartbeat stays on the node's loopback:
      a runner elsewhere is listed by its table, not by its heartbeat.
-4. Price each app at the deployment's price, `0.999999` USD, unit `fixed`.
-   An app the node lists at any other price, or free, is not served.
+4. [Compare prices for your app](https://v2.dopenodes.com/testnet?prices=1).
+   Set your own fixed price per call or session in your runner. For the
+   tool adapter, set `price_usd` per tool. In a runners file, set the
+   following lines inside each runner's table.
+
+   ```toml
+   [Runners.PriceInfo]
+   Price = 2.75
+   Currency = "USD"
+   Unit = "fixed"
+   ```
+
+   The gateway sponsors 0.000002 through 10 test USDC, with up to six
+   decimal places. One paid session covers all requests in that session.
+   Existing `0.999999` settings still pay one test USDC. Test funds have
+   no cash value. The amount shown is the total before the network split.
+5. After a price change, restart the adapter or, for a runners file,
+   run `docker compose restart node`. Check the new offer in the gateway
+   once discovery refreshes. Keep the same app name across nodes so
+   visitors can compare them.
 
 Paid requests reach the node only when their one ticket is signed by a
 payer in `LP2_NATIVE_PAYERS` and made out to your node; the price request
@@ -312,7 +330,7 @@ value means the build commit was not supplied.
 
 ## Licenses
 
-The image runs the Livepeer 2.0 testnet programs and the unmodified
-upstream node, both under the MIT License. `NOTICE` names the source of
+The image runs the Livepeer 2.0 testnet programs and the upstream node
+with a patch for per-app fixed tickets, both under the MIT License. `NOTICE` names the source of
 each and the node's commit; `LICENSE` and `LICENSE.livepeer-node` are
 their license texts.

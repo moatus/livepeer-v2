@@ -305,7 +305,7 @@ operator.
 | `chain_id` | The chain's id; the container stops if `LP2_RPC_URL` is another chain |
 | `first_block` | The deployment's first block, where the explorer starts reading events |
 | `contracts` | The Controller the node is given, which names the Registry, the round clock and the Broker; and Parameters, StakeLedger, Claims, test LPT and mock USDC, which it does not |
-| `node` | The node's price and tickets: the price of one request in USD, its unit, the fixed rate of the chain's token units to the dollar, each ticket's face value and its win probability |
+| `node` | Default price, unit, conversion rate, ticket size and win probability. [Native apps](kit/README.md#native-runners) on this testnet set their own [fixed prices](../../nodefork/README.md) |
 | `sender_url` | The sender's public URL, where the node joins (`POST /join`) |
 
 ## Settings
@@ -332,7 +332,7 @@ operator.
 | `LP2_NATIVE_PAYERS` | Comma-separated payer addresses for [native runners](kit/README.md#native-runners). Unset disables native routes |
 | `LP2_NATIVE_SECRET_FILE` | File inside the container holding the node's registration secret for heartbeat runners |
 | `LP2_NATIVE_RUNNERS` | File inside the container with the node's `[[Runners]]` tables. The native Compose overlay mounts `native-runners.toml` here |
-| `LP2_NATIVE_GRANTS` | Private addresses the node may use for registered runners on another network. See the [native setup](kit/README.md#native-runners) |
+| `LP2_NATIVE_GRANTS` | Private IPs, IP:port pairs or CIDRs the node may reach for runners listed in the TOML file. See the [native setup](kit/README.md#native-runners) |
 
 ## Your own runners
 

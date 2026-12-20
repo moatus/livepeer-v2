@@ -39,9 +39,9 @@ Livepeer runners, or do both. [Check the source of a download](#run-a-node).
 - **An explorer** of a deployment, read from the chain alone, for the whole
   network or for one node's operator.
 
-The node is the unmodified upstream node
-([livepeer/node](https://github.com/livepeer/node) at a pinned commit),
-configured by flags. Nothing here forks it.
+We pin [livepeer/node](https://github.com/livepeer/node). The operator
+image carries [one change for fixed prices](nodefork/README.md) so each
+app can charge its own price on the same node.
 
 ## Quick start
 
@@ -266,17 +266,25 @@ No source checkout is needed.
    chain history. A listing alone does not guarantee work.
 3. To serve [native runners](programs/container/kit/README.md#native-runners),
    use their normal heartbeat or `[[Runners]]` configuration. Choose the
-   test payers you accept. Set `LP2_RELAY=0` to serve only your runners.
+   test payers you accept. [Compare prices](https://v2.dopenodes.com/testnet?prices=1)
+   for the same app on other nodes and set your own fixed price per call
+   or session. Set `LP2_RELAY=0` to serve only your runners.
 4. On the operator machine open <http://127.0.0.1:8080/> to check readiness,
    both balances, jobs and ticket payments.
 
 ### Match the download to its source
 
-The [2026.12.19-3 archive](https://v2-join.dopenodes.com/lp2-node-kit-2026.12.19-3.tar.gz)
+For per-app prices use the [current kit](https://v2-join.dopenodes.com/).
+Check its archive against the SHA-256 shown there, then run
+`sha256sum -c SHA256SUMS` inside the unpacked kit before editing it.
+`kit.json` names the exact sources and image digest. `NOTICE` links to
+the code.
+
+The earlier [2026.12.19-3 archive](https://v2-join.dopenodes.com/lp2-node-kit-2026.12.19-3.tar.gz)
 uses [core `5382c35`](https://github.com/moatus/livepeer-v2/tree/5382c35ee44998ffc70e08ad3842cadaa8050ec5/programs/container)
 and [unmodified Livepeer node `4662540`](https://github.com/livepeer/node/tree/46625403286b54c032c49c27ef1cc31aaf100fba).
-This download predates the fixes here to native payer checks, proxy routes
-and ticket catch-up. With this kit, leave the node's `Proxy` option off
+It predates per-app prices and the fixes to native payer checks, proxy routes
+and ticket catch-up. With that earlier kit, leave the node's `Proxy` option off
 and keep the IDs `light` and `media` reserved for the built-in apps, even
 when you turn those apps off.
 
@@ -284,8 +292,7 @@ when you turn those apps off.
 echo 'dc75b6658435f6824c5607a3a5e9648fcd16b2ea4595b8687eb244193b48adb0  lp2-node-kit-2026.12.19-3.tar.gz' | sha256sum -c -
 ```
 
-After unpacking, run `sha256sum -c SHA256SUMS` inside the kit before
-editing it. The image in `kit.json` has digest
+The earlier image has digest
 `sha256:0894c6f302010650ca9645dcfdd0ec9f728bfd8018f6874b1698899d97cf2110`.
 See [how to build the image and kit](programs/container/README.md#the-compose-kit)
 or [run a local network](demo/README.md#a-network-that-keeps-running).

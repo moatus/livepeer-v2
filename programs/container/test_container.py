@@ -284,7 +284,7 @@ class Entrypoint(unittest.TestCase):
         self.assertIn('ID = "r-a_2"', self.toml())
         observe = self.args("lp2-observe")
         self.assertEqual(observe[observe.index("--native-payers") + 1], f"{PAYER},{SECRET_LOOKING}")
-        self.assertEqual(observe[observe.index("--native-price") + 1], "0.999999")
+        self.assertEqual(observe[observe.index("--native-price") + 1], "per-app")
         self.assertEqual(observe[observe.index("--builtin") + 1], "light")
         self.assertIn("served to 2 payer(s)", said)
         self.assertNotIn("s" * 32, said)

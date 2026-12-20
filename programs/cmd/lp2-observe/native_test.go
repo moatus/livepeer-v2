@@ -391,3 +391,27 @@ func TestTheNodesProxyOptionIsServed(t *testing.T) {
 		}
 	}
 }
+
+func TestPerAppFixedPrices(t *testing.T) {
+	up, _ := fakeNode(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(nativeDiscovery))
+	})
+	u, err := loopback(up.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := newObserver(u, node, &lines{}, nil)
+	if err := o.enableNative(node.Hex(), "per-app"); err != nil {
+		t.Fatal(err)
+	}
+	apps, _, err := o.native.fetch()
+	if err != nil || apps["r_p1"].mode != "persistent" || apps["dear"].mode != "single-shot" || apps["free"].name != "" {
+		t.Fatalf("fixed apps: %v, %v", apps, err)
+	}
+	for usd, want := range map[string]bool{"": false, "0": false, "0.000001": false, "1.0000001": false,
+		"0.000002": true, "2.75": true, "10": true, "11": true, "1e8": false, "-2": false} {
+		if o.native.servesPrice(usd) != want {
+			t.Errorf("servesPrice(%q) should be %v", usd, want)
+		}
+	}
+}

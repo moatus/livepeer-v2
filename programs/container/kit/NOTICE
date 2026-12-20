@@ -7,6 +7,8 @@ by its digest in kit.json.
   See LICENSE.
   @CORE_SOURCE@
 
-- The node, livepeer/node, unmodified, built from commit
-  @NODE_COMMIT@. See LICENSE.livepeer-node.
+- The node, livepeer/node, built from upstream commit
+  @NODE_COMMIT@ with the per-app ticket patch in
+  programs/container/fixed-tickets.patch in the core source above.
+  See LICENSE.livepeer-node.
   https://github.com/livepeer/node/tree/@NODE_COMMIT@

@@ -21,7 +21,7 @@ services:
 
   # An example runner: the agent-apps tool-app, built from its own
   # repository as the image tool-app (its README). Uncomment it, and give it
-  # tools whose price_usd is the deployment's, 0.999999.
+  # each tool its own fixed price_usd, for example 2.75.
   #tool-app:
   #  image: tool-app
   #  network_mode: "service:node"

@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
 # The operator container: one image that runs a Livepeer 2.0 testnet node
-# from one command. It holds the unmodified node's orchestrator, built from
-# the pinned commit, the light responder it serves, lp2-stake, lp2-explorer
+# from one command. It holds the pinned orchestrator with per-app
+# fixed tickets (see nodefork/), the light responder it serves, lp2-stake, lp2-explorer
 # and the entrypoint that runs them (README.md beside this file).
 #
 # Build it from the repository's root:
@@ -32,7 +32,11 @@ FROM ${GO_IMAGE} AS build
 ENV GOTOOLCHAIN=local GOFLAGS= GOWORK=off
 COPY --from=node / /node
 WORKDIR /node
+COPY container/fixed-tickets.patch /tmp/fixed-tickets.patch
+RUN git apply /tmp/fixed-tickets.patch
+COPY container/testdata/fixed_tickets_test.go orchestrator/
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod \
+    LP2_PER_APP_TICKETS=1 go test ./orchestrator -run ^TestKitFixedTickets$ && \
     go build -o /out/livepeer-orchestrator ./cmd/livepeer-orchestrator
 COPY . /programs
 WORKDIR /programs

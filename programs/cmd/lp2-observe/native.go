@@ -5,8 +5,8 @@ package main
 // the runners file. They are served only when --native-payers is given.
 // Which apps there are is read from the node's own discovery, so an app's
 // route ID ("r-a_2") and its name ("media/ffmpeg-info") are both the node's.
-// An app is served only while the node lists it at the deployment's fixed
-// price (--native-price, in USD); any other price, or none, is not served.
+// --native-price accepts one fixed USD price or per-app. In per-app mode,
+// runners set fixed prices in whole micro-USDC. The payer sets its budget.
 //
 //	POST|GET /apps/<id>/app[/<path>]                   a single-shot app's job
 //	POST|GET /run/<id>[/<path>]                        the same, for an app the node
@@ -73,7 +73,7 @@ type nativeApp struct {
 // natives is the native apps the node lists, read from its discovery.
 type natives struct {
 	payers map[common.Address]bool
-	price  *big.Rat
+	price  *big.Rat        // nil accepts each app’s own fixed price
 	taken  map[string]bool // IDs that are the built-in and listed apps
 	disc   string          // the node's discovery URL
 	client *http.Client
@@ -114,9 +114,13 @@ func (o *observer) enableNative(payers, price string) error {
 	if err != nil {
 		return err
 	}
-	p, ok := new(big.Rat).SetString(price)
-	if !ok || p.Sign() <= 0 || strings.ContainsAny(price, "/eE") {
-		return fmt.Errorf("--native-price %q is not a positive decimal number of USD", price)
+	var p *big.Rat
+	if price != "per-app" {
+		var ok bool
+		p, ok = new(big.Rat).SetString(price)
+		if !ok || p.Sign() <= 0 || strings.ContainsAny(price, "/eE") {
+			return fmt.Errorf("--native-price %q must be a positive decimal in USD or per-app", price)
+		}
 	}
 	taken := map[string]bool{}
 	for id := range o.apps {
@@ -173,6 +177,21 @@ type discoveryEntry struct {
 	} `json:"runners"`
 }
 
+func (n *natives) servesPrice(usd string) bool {
+	if len(usd) > 48 || strings.ContainsAny(usd, "/eE") {
+		return false
+	}
+	price, ok := new(big.Rat).SetString(usd)
+	if !ok {
+		return false
+	}
+	if n.price != nil {
+		return price.Cmp(n.price) == 0
+	}
+	micros := price.Mul(price, big.NewRat(1_000_000, 1))
+	return micros.IsInt() && micros.Num().IsInt64() && micros.Num().Int64() >= 2
+}
+
 // fetch reads the native apps from the node's discovery: each runner whose
 // URL is /apps/<id>/app or /run/<id> (single-shot) or /apps/<id>/session
 // (persistent), whose ID is not a built-in or listed app's, at the fixed
@@ -216,8 +235,7 @@ func (n *natives) fetch() (map[string]nativeApp, map[string]bool, error) {
 			if want == "" || r.Mode != want || !routeID.MatchString(id) || n.taken[id] || r.App == "" {
 				continue
 			}
-			price, ok := new(big.Rat).SetString(r.PriceInfo.PriceUSD.String())
-			if !ok || r.PriceInfo.Unit != "fixed" || price.Cmp(n.price) != 0 {
+			if r.PriceInfo.Unit != "fixed" || !n.servesPrice(r.PriceInfo.PriceUSD.String()) {
 				continue
 			}
 			if len(apps) < nativeMaxApps {

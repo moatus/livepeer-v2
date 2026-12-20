@@ -1,0 +1,44 @@
+--- a/orchestrator/registry.go
++++ b/orchestrator/registry.go
+@@ -16,2 +16,3 @@
+ 	"net/url"
++	"os"
+ 	"slices"
+@@ -283,2 +284,6 @@
+ 
++// Only the operator kit sets this, on a deployment with one micro-USDC
++// per price unit and a ticket whose win probability is just below one.
++var perAppTickets = os.Getenv("LP2_PER_APP_TICKETS") == "1"
++
+ func normalizePriceAt(price *priceInfo, rate *big.Rat) error {
+@@ -308,2 +313,12 @@
+ 		return err
++	}
++	if perAppTickets && unit == "fixed" {
++		if wei.Int64() < 2 || !new(big.Rat).Mul(numeric, rate).IsInt() {
++			return errors.New("fixed price must be at least two whole micro-USDC with no fractional micro-USDC")
++		}
++		// One ticket covers face minus one micro. The original 0.999999
++		// runners already quote that amount for a one-USDC ticket.
++		if wei.Int64() != 999_999 {
++			wei.Sub(wei, big.NewInt(1))
++		}
+ 	}
+--- a/orchestrator/payment_engine.go
++++ b/orchestrator/payment_engine.go
+@@ -114,2 +114,6 @@
+ 	rand.Read(seed)
++	face := e.faceValue
++	if perAppTickets && unit == "fixed" {
++		face = new(big.Int).Add(big.NewInt(price), big.NewInt(1))
++	}
+ 	priceInfo := wire.PriceInfo{PricePerUnit: price, UnitsPerPrice: 1}
+@@ -117,6 +121,6 @@
+ 	expiresAtBlock := new(big.Int).Add(snapshot.Block, big.NewInt(40))
+-	recipientRand := e.recipientRand(new(big.Int).SetBytes(seed), payer, e.faceValue, e.winProb, expiresAtBlock, big.NewRat(price, 1), expiration)
++	recipientRand := e.recipientRand(new(big.Int).SetBytes(seed), payer, face, e.winProb, expiresAtBlock, big.NewRat(price, 1), expiration)
+ 	randHash := crypto.Keccak256Hash(ethcommon.LeftPadBytes(recipientRand.Bytes(), 32))
+ 	info := wire.OrchestratorInfo{Transcoder: service, Address: e.recipient.Bytes(), Price: priceInfo,
+-		TicketParams: wire.TicketParams{Recipient: e.recipient.Bytes(), FaceValue: e.faceValue.Bytes(), WinProb: e.winProb.Bytes(), RecipientRandHash: randHash.Bytes(), Seed: seed, ExpirationBlock: expiresAtBlock.Bytes(), Expiration: wire.ExpirationParams{CreationRound: expiration.CreationRound, CreationRoundBlockHash: expiration.CreationRoundBlockHash.Bytes()}},
++		TicketParams: wire.TicketParams{Recipient: e.recipient.Bytes(), FaceValue: face.Bytes(), WinProb: e.winProb.Bytes(), RecipientRandHash: randHash.Bytes(), Seed: seed, ExpirationBlock: expiresAtBlock.Bytes(), Expiration: wire.ExpirationParams{CreationRound: expiration.CreationRound, CreationRoundBlockHash: expiration.CreationRoundBlockHash.Bytes()}},
+ 		Auth:         e.authToken(manifest, time.Now().Add(time.Hour).Unix())}

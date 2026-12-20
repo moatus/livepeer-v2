@@ -341,6 +341,8 @@ func TestAnAwaitingFinalityTicketBlocksToo(t *testing.T) {
 	w := newWorld()
 	first, second := good(w.payer, 1), good(w.payer, 2)
 	first.phase = "awaiting_finality" // the node found it used, with no transaction of its own
+	first.face = big.NewInt(1_250_000)
+	second.face = big.NewInt(6_500_000)
 	db := fixture(t, first, second)
 	c := newChain()
 	c.mined(first)
@@ -358,7 +360,8 @@ func TestEachFailedCheckRefusesTheTicket(t *testing.T) {
 		want   string
 	}{
 		"another recipient":         {func(r *row) { r.recipient = common.HexToAddress("0xbad") }, "recipient is not this node"},
-		"another face value":        {func(r *row) { r.face = big.NewInt(2_000_000) }, "face value is not 1000000"},
+		"above sponsor limit":       {func(r *row) { r.face = big.NewInt(10_000_001) }, "face value outside"},
+		"below sponsor minimum":     {func(r *row) { r.face = big.NewInt(1) }, "face value outside"},
 		"signed by someone else":    {func(r *row) { r.signer = w.other }, "signature is not the payer's"},
 		"a random that is not hers": {func(r *row) { r.randHash = common.HexToHash("0x99") }, "random does not match"},
 		"a losing ticket":           {func(r *row) { r.prob = big.NewInt(1) }, "does not win"},

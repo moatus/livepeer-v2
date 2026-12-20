@@ -1,0 +1,2 @@
+# Unified diff context preserves indentation and empty lines from upstream.
+fixed-tickets.patch whitespace=-space-before-tab,-blank-at-eol

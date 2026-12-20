@@ -98,7 +98,7 @@ def image_check() -> str:
         lp2-observe -help 2>&1 | grep -q -- '-builtin ' || echo lp2-observe:native
     fi
     lp2-explorer -help 2>&1 | grep -q -- '-runner-port ' || echo lp2-explorer:runner-port
-    e=$(command -v lp2-node) && grep -q -- '--builtin' "$e" && grep -q LP2_NATIVE_PAYERS "$e" || echo lp2-node:native
+    e=$(command -v lp2-node) && grep -q -- '--builtin' "$e" && grep -q LP2_NATIVE_PAYERS "$e" && grep -q LP2_PER_APP_TICKETS "$e" || echo lp2-node:native
     """
     return script
 
@@ -166,6 +166,9 @@ def kit(a: argparse.Namespace) -> None:
     files["kit.json"] = (json.dumps({
         "version": a.version, "image": a.image, "caddy_image": CADDY_IMAGE, "node_commit": node_commit(),
         "core_commit": a.core_commit,
+        "per_app_pricing": d.get("node") == {
+            "job_price_usd": "0.999999", "price_unit": "fixed", "wei_per_usd": "1000000",
+            "ticket_face_value": "1000000", "ticket_win_prob": str(2**256 - 2)},
         "testnet": d["testnet"], "chain_id": d["chain_id"], "controller": d["contracts"]["Controller"],
         "first_block": d["first_block"], "deployment_sha256": sha256(raw), "sender_url": d["sender_url"],
         "activate_url": a.activate_url, "labels_url": a.labels_url, "rpc_url": a.rpc_url,
