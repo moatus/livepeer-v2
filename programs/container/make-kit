@@ -17,7 +17,8 @@
         DIR/lp2-node-kit-VERSION.tar.gz and its .sha256. It checks first
         that the image runs and holds every program the entrypoint uses,
         lp2-activate, lp2-observe, lp2-catchup and sqlite3 included unless
-        --allow-partial.
+        --allow-partial, and that its observer, explorer and entrypoint
+        take the runners file and the native overlay the kit ships.
 """
 from __future__ import annotations
 
@@ -81,18 +82,30 @@ def image(a: argparse.Namespace) -> None:
     print(digests[0])
 
 
-def check_image(ref: str, allow_partial: bool) -> list[str]:
-    """The helpers the image lacks; fails when it does not run or lacks more."""
+def image_check() -> str:
+    """The script run in the image: it prints each program or interface the
+    image lacks, one a line."""
     script = "for p in " + " ".join(PROGRAMS + HELPERS) + "; do command -v $p >/dev/null || echo $p; done"
     # An older image can have all the same binaries and still ignore the
-    # operator's file. Check the interface before advertising this feature.
+    # operator's file, or the native overlay's settings. Check the interface
+    # before advertising a feature: the kit ships compose.native.yml, which
+    # needs an observer that is told which built-in apps the node has (and
+    # serves the node's Proxy option, from the same change) and an
+    # entrypoint that passes it them.
     script += """
     if command -v lp2-observe >/dev/null; then
         lp2-observe -help 2>&1 | grep -q -- '-check-runners ' || echo lp2-observe:check-runners
+        lp2-observe -help 2>&1 | grep -q -- '-builtin ' || echo lp2-observe:native
     fi
     lp2-explorer -help 2>&1 | grep -q -- '-runner-port ' || echo lp2-explorer:runner-port
+    e=$(command -v lp2-node) && grep -q -- '--builtin' "$e" && grep -q LP2_NATIVE_PAYERS "$e" || echo lp2-node:native
     """
-    out = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", ref, "-c", script],
+    return script
+
+
+def check_image(ref: str, allow_partial: bool) -> list[str]:
+    """The helpers the image lacks; fails when it does not run or lacks more."""
+    out = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", ref, "-c", image_check()],
               capture_output=True)
     if out.returncode:
         fail(f"the image {ref} did not run: {out.stderr.strip()[-400:]}")

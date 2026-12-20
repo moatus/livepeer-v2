@@ -101,6 +101,7 @@ func main() {
 	check := flag.String("check-runners", "", "check this runners file, print the result and exit")
 	nativePayers := flag.String("native-payers", "", "optional: serve the node's native apps to these payers, 1 to 8 addresses separated by commas")
 	nativePrice := flag.String("native-price", "", "with --native-payers: the fixed USD price a native app must be listed at")
+	builtins := flag.String("builtin", "light,media", "the built-in apps the node is given, separated by a comma: light, media, both, or none (empty)")
 	flag.Parse()
 	if flag.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "lp2-observe: unexpected argument", flag.Arg(0))
@@ -110,6 +111,9 @@ func main() {
 		os.Exit(checkRunners(*check, *listen, *upstream))
 	}
 	o, err := setup(*listen, *upstream, *node, *activity, *runners)
+	if err == nil {
+		err = o.keepBuiltin(*builtins)
+	}
 	if err == nil && (*nativePayers != "" || *nativePrice != "") {
 		err = o.enableNative(*nativePayers, *nativePrice)
 	}

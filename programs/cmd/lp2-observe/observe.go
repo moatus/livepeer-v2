@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -65,6 +66,7 @@ type call struct {
 	refused   bool   // the node refused the payment before taking it
 	negotiate string // a listed app's unpaid request for its 402, by app
 	mark      bool   // a native app's 402 to a listed payer is marked
+	reserve   string // a native app whose paid reservation this is
 }
 
 // errUnpaidAnswer ends an unpaid request whose answer is not a payment
@@ -117,6 +119,9 @@ func newObserver(upstream *url.URL, node common.Address, lines sink, extra []run
 			}
 			c.status = resp.StatusCode
 			c.refused = refusedPayment(resp)
+			if c.reserve != "" && resp.StatusCode == http.StatusOK {
+				o.native.learnProxy(c.reserve, resp)
+			}
 			if c.mark && resp.StatusCode == http.StatusPaymentRequired {
 				resp.Header.Set("X-Livepeer-Native", "1")
 			}
@@ -137,6 +142,28 @@ func newObserver(upstream *url.URL, node common.Address, lines sink, extra []run
 		},
 	}
 	return o
+}
+
+// keepBuiltin keeps the built-in apps the node is given, named and
+// separated by commas; "" keeps none. A built-in app the node is not given
+// has no route of its own here: a native app the node lists with its ID is
+// served as any native app, to the native payers only.
+func (o *observer) keepBuiltin(list string) error {
+	keep := map[string]bool{}
+	if list != "" {
+		for _, id := range strings.Split(list, ",") {
+			if _, ok := builtin[id]; !ok || keep[id] {
+				return fmt.Errorf("--builtin %q is not light, media or both, separated by a comma", list)
+			}
+			keep[id] = true
+		}
+	}
+	for id := range builtin {
+		if !keep[id] {
+			delete(o.apps, id)
+		}
+	}
+	return nil
 }
 
 func fail(w http.ResponseWriter, status int, message string) {
@@ -236,6 +263,9 @@ func (o *observer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusForbidden, "payment not accepted for this app")
 			return
 		} else {
+			if part == "reserve" {
+				c.reserve = nid
+			}
 			defer func() { o.record("runner", title(nid, na), nid, paid, c, start) }()
 		}
 		o.proxy.ServeHTTP(w, r.WithContext(context.WithValue(ctx, callKey{}, c)))
