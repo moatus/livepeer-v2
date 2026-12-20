@@ -1,17 +1,14 @@
 # Run a node: the operator container
 
-One container runs a node on the Livepeer 2.0 testnet. Start it with one
-command, fund the two addresses it prints with test ETH, and from then on
-nobody needs to act: it registers the node, receives the testnet faucet's
-grant of test LPT, bonds it, starts the unmodified node serving a light
-responder, joins the testnet's sender, is sent one paid request a round,
-and claims and withdraws each round's LPT reward when it becomes
-claimable. A page on your own machine shows all of it, read from the
-chain.
+To join the running Arbitrum Sepolia testnet, [download the Compose kit](https://v2-join.dopenodes.com/).
+It includes the deployment file. [Verify the download](../../README.md#match-the-download-to-its-source)
+and follow [the kit guide](kit/README.md) for HTTPS, sponsored gas,
+address publication and native runners.
 
-No public deployment of the full system runs yet, so no deployment file
-is published for it. Until one is, "Try it on a local chain" below runs the
-container against the testnet's services on your own machine.
+The steps below run the image directly. The container makes two keys,
+registers the node, bonds the faucet's grant of test LPT and claims rewards.
+By default it also serves the light relay and joins the testnet's sender.
+Its explorer shows the operator's progress and balances.
 
 Everything here is a test network. The ETH is test ETH, the USDC is a mock
 anyone can mint, and the LPT is test LPT with no value. Never send real
@@ -331,8 +328,11 @@ operator.
 | `LP2_RUNNERS` | Optional: the operator's runners file, a path; the kit sets it to its `runners.json`. Read at each start and checked whole with `lp2-observe --check-runners`, plus the node's own ports; a valid file with runners is kept as `/data/runners.json`, and the node lists each runner at the light runner's price, `lp2-observe --runners` and the explorer read that copy. Unset, empty (`{"runners":[]}`) or refused, the node serves its built-in runners only, and the log says why a file was refused. Needs `LP2_OBSERVE=1`. See "Your own runners" |
 | `LP2_CATCHUP_PAYERS` | Optional, with `LP2_CATCHUP_BROKER`: 1 or 2 payer addresses, separated by one comma with no spaces. Both set, on chain 421614 only, each check runs `lp2-catchup` with H once, after claims and withdrawals, cut off after 180 s: it redeems at most one winning ticket of those payers that the node holds back behind an earlier mined one, with at most one transaction. Set alone, not an address, more than 2, or on another chain, the container stops before it makes a key. Empty, the same as unset, never runs it. See "Ticket catch-up" in `kit/README.md` |
 | `LP2_CATCHUP_BROKER` | Optional, with `LP2_CATCHUP_PAYERS`: the Broker's address the tickets are redeemed at |
-| `LP2_TEST_HOLD` | For tests only: `approved`, `started` or `claimed` stops the run after that step, so a test can kill it there |
-| `LP2_TEST_ACTIVATE_WAIT` | For tests only: seconds before sponsored test ETH is asked for again the first time, 60 unless set |
+| `LP2_RELAY` | Set to `0` to disable the light relay and sender join. Defaults to `1` |
+| `LP2_NATIVE_PAYERS` | Comma-separated payer addresses for [native runners](kit/README.md#native-runners). Unset disables native routes |
+| `LP2_NATIVE_SECRET_FILE` | File inside the container holding the node's registration secret for heartbeat runners |
+| `LP2_NATIVE_RUNNERS` | File inside the container with the node's `[[Runners]]` tables. The native Compose overlay mounts `native-runners.toml` here |
+| `LP2_NATIVE_GRANTS` | Private addresses the node may use for registered runners on another network. See the [native setup](kit/README.md#native-runners) |
 
 ## Your own runners
 
@@ -399,9 +399,13 @@ is the operator's guide. `make-kit` releases both:
 ```sh
 programs/container/make-kit image --repo <registry>/lp2-node --tag <version> --push
 programs/container/make-kit kit --version <version> --image <registry>/lp2-node@sha256:<digest> \
-  --deployment <deployment file> --activate-url https://<join host>/activate \
+  --core-commit "$(git rev-parse HEAD)" --deployment <deployment file> --activate-url https://<join host>/activate \
   --labels-url https://<join host>/labels.json --out <folder>
 ```
+
+Run both commands from the same clean checkout. `--core-commit` records
+the full commit used for the image and kit in `kit.json` and `NOTICE`.
+The publisher supplies this value. The digest identifies the image.
 
 The second command checks that the image runs and holds every program the
 entrypoint uses, and writes the kit folder, a reproducible

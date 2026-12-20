@@ -1,6 +1,6 @@
 // lp2-observe stands in front of a node's orchestrator, on the node's public
 // port, and passes on, unchanged, the few requests a payer and the network
-// send a node: its discovery and a paid single-shot job. For each paid job
+// send a node for discovery, jobs and optional sessions. For each paid job
 // the node accepted, it appends one line of metadata to the activity file a
 // local explorer reads (lp2-explorer --activity):
 //
@@ -12,8 +12,8 @@
 //	lp2-observe --listen 0.0.0.0:8935 --upstream http://127.0.0.1:18935 \
 //	    --node 0x… --activity /data/activity.jsonl
 //
-// What it passes on, and nothing else (any other request is answered 404
-// without reaching the node):
+// The --builtin flag selects which of the light and media routes are on.
+// Without native runners the available routes are:
 //
 //	GET or HEAD /discovery
 //	POST /apps/light/app[/<path>]   kind relay, worker light
@@ -30,9 +30,10 @@
 // is read once, at start: a change takes a restart, and any fault in it
 // stops the program. --check-runners FILE checks a file and exits.
 //
-// The node's runner and session routes stay closed: behind this program
-// every caller reaches the node from loopback, which the node trusts for
-// its runners.
+// With --native-payers, native.go also serves the node's advertised
+// fixed-price apps and sessions. A /run/ route must be advertised for a
+// single-shot app or returned by a paid reservation. Runner registration
+// and callbacks stay private. The node trusts this proxy's loopback address.
 //
 // A line is the observer's word and is no payment. It is written only
 // when the request carries one ticket, signed by the payer it names, whose

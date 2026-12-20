@@ -3,7 +3,7 @@
 Each demo runs the real programs on a fresh local chain, with keys it makes
 itself, and checks what it reads from the chain against the calculator.
 `./dev demo` runs the rewards demo; `./dev demo <name>` runs another:
-`payments`, `full`, `buyback`, `light`, `container` or `upgrade`.
+`payments`, `full`, `buyback`, `light`, `container`, `upgrade`, `fee-shares` or `buyback-split`.
 
 ## What a run needs
 
@@ -165,6 +165,18 @@ Prices are 0.02, 0.005 and 0.05 mock USDC a job, and rounds are 50
 one-second blocks. Claims open seven rounds after a round, about six minutes in. The
 buyback waits for an hour of the pool's average price, so its first buy is
 about an hour in. No validators are seated, so nobody scores the work.
+
+### Check the request page and media worker
+
+From the repository root, these checks start local HTTP services. The
+request page uses a stand-in for the paid node. The media test renders
+clips and needs `ffmpeg` and `ffprobe`. Both use dependencies beyond the
+standard fast checks. With `uv` installed, run them separately.
+
+```sh
+uv run --no-project --with aiohttp==3.14.5 python3 -B demo/test_request_ui.py
+uv run --no-project --with numpy python3 -B demo/test_media_runner.py
+```
 
 ### On a deployment that is already served
 

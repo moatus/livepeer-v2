@@ -9,6 +9,18 @@ they run. It is not an official Livepeer release, and nothing here approves
 a rule, a parameter or a mechanism for the Livepeer protocol. Every token
 is a test token.
 
+## Try the Arbitrum Sepolia testnet
+
+[Send a request](https://v2.dopenodes.com/testnet), [see what nodes offer](https://v2.dopenodes.com/discovery)
+or [follow a job to its ticket settlement](https://v2-explorer.dopenodes.com/activity).
+The gateway is a separate service. This repository contains the node kit,
+the contracts and the explorer.
+
+**Running an orchestrator?** [Get the operator kit](https://v2-join.dopenodes.com/)
+and follow [the setup guide](programs/container/kit/README.md). The kit
+uses Docker Compose. You can run a small CPU relay, connect existing
+Livepeer runners, or do both. [Check the source of a download](#run-a-node).
+
 ## What it does
 
 - **Payments.** A registered node, with no stake, is paid in mock USDC for
@@ -84,10 +96,15 @@ calculator.
 | `lp2-params` | Announces, withdraws and shows a parameter change, as the authority |
 | `lp2-sender` | Sends a paid request each round to every node that joins |
 | `lp2-faucet` | Grants each registered node test LPT, once |
+| `lp2-gas`, `lp2-activate` | Serve and request a one-time grant of test ETH for the node and operator keys |
+| `lp2-observe` | Forward public requests to the node and record paid jobs for the local explorer |
+| `lp2-catchup` | Redeem eligible tickets queued behind a ticket waiting for finality |
+| `lp2-receipt` | Read the ticket in a signer's payment response |
+| `media-gate/` | Check the gateway's authorization before passing a media job to a worker |
 | `lp2-responder` | A light job a node can serve in place of a model |
 | `lp2-explorer` | The explorer. It holds no key and sends nothing |
 | `validators` | Scripted validators: stand-ins that vote what a script says |
-| `container/` | One image that runs a node on the testnet |
+| `container/` | The operator image, Compose kit and release command |
 
 Each program's header comment says how to run it.
 
@@ -235,12 +252,43 @@ starting with a quick start.
 
 ## Run a node
 
-[`programs/container/`](programs/container/README.md) builds one image that
-runs a node on the testnet from one command. It makes its keys, prints the
-two addresses to fund with test ETH, then registers, bonds, joins and
-claims without anyone acting. Its README is the operator's guide: what to
-fund, which port must be reachable, how to get an RPC URL and how to read
-the node's explorer.
+Use a separate testnet node and fresh test keys. The [operator kit](https://v2-join.dopenodes.com/)
+needs Linux x86-64, Docker Compose v2 and a public hostname with HTTPS.
+The kit includes the deployment file and pulls the image by digest.
+No source checkout is needed.
+
+1. Check the download, unpack it and follow the included
+   [README](programs/container/kit/README.md#start). Set the hostname in
+   `.env`. Choose sponsored test ETH if available or fund both addresses
+   with Arbitrum Sepolia test ETH.
+2. The default relay joins the test sender. To let other apps find the
+   node, set `LP2_PUBLISH_SERVICE_URI=1`. The hostname stays in public
+   chain history. A listing alone does not guarantee work.
+3. To serve [native runners](programs/container/kit/README.md#native-runners),
+   use their normal heartbeat or `[[Runners]]` configuration. Choose the
+   test payers you accept. Set `LP2_RELAY=0` to serve only your runners.
+4. On the operator machine open <http://127.0.0.1:8080/> to check readiness,
+   both balances, jobs and ticket payments.
+
+### Match the download to its source
+
+The [2026.12.19-3 archive](https://v2-join.dopenodes.com/lp2-node-kit-2026.12.19-3.tar.gz)
+uses [core `5382c35`](https://github.com/moatus/livepeer-v2/tree/5382c35ee44998ffc70e08ad3842cadaa8050ec5/programs/container)
+and [unmodified Livepeer node `4662540`](https://github.com/livepeer/node/tree/46625403286b54c032c49c27ef1cc31aaf100fba).
+This download predates the fixes here to native payer checks, proxy routes
+and ticket catch-up. With this kit, leave the node's `Proxy` option off
+and keep the IDs `light` and `media` reserved for the built-in apps, even
+when you turn those apps off.
+
+```sh
+echo 'dc75b6658435f6824c5607a3a5e9648fcd16b2ea4595b8687eb244193b48adb0  lp2-node-kit-2026.12.19-3.tar.gz' | sha256sum -c -
+```
+
+After unpacking, run `sha256sum -c SHA256SUMS` inside the kit before
+editing it. The image in `kit.json` has digest
+`sha256:0894c6f302010650ca9645dcfdd0ec9f728bfd8018f6874b1698899d97cf2110`.
+See [how to build the image and kit](programs/container/README.md#the-compose-kit)
+or [run a local network](demo/README.md#a-network-that-keeps-running).
 
 ## Explore a deployment
 
@@ -273,10 +321,11 @@ long it takes.
 
 ## Status
 
-Everything above is built and shown on local chains. The rewards system has
-also run on Arbitrum Sepolia
-(`deployments/public-arbitrum-sepolia-2026-11-21.json`). The full system,
-with the buyback and upgrades, has not yet been deployed to a public chain.
+The full testnet runs on Arbitrum Sepolia (chain ID `421614`). The
+deployment in the operator kit starts at block `338823228` with Controller
+`0x74671f36CA307674F7f02Da53a127Eb6408FfD62`. It has processed paid jobs,
+claims and a buyback. The [November rewards deployment](deployments/public-arbitrum-sepolia-2026-11-21.json)
+is an earlier test. For a new deployment, see [public-run](demo/PUBLIC.md).
 
 This is a testnet. Validators are scripted, the pool and both tokens are
 stand-ins, and one key holds each authority. Each manifest in
