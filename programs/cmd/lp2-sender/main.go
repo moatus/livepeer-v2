@@ -69,8 +69,9 @@
 // # Paying
 //
 // The list file (--nodes) is the only record: one line a node, "node url
-// issuedAt paidRound seenRound", replaced atomically on every change, and
-// read only at start. seenRound is the last round the node answered with
+// issuedAt paidRound seenRound", and a comment line "# removed node
+// issuedAt" for each node recently removed to make room, replaced
+// atomically on every change, and read only at start. seenRound is the last round the node answered with
 // a challenge that pays it; a line of the first four fields alone is read
 // as seen in its paidRound. A join that is accepted is written to it and that node is
 // tried at once. After that, every node on it is sent one paid request

@@ -30,17 +30,17 @@ type book struct {
 	evictAfter uint64
 	round      uint64                    // the round the loop last read; 0 before it has read one
 	failedIn   map[common.Address]uint64 // the round of a node's last attempt that failed at its challenge
-	gone       map[common.Address]int64  // the issuedAt of each node removed to make room, so its old joins stay stale
+	gone       map[common.Address]int64  // the issuedAt of each node removed to make room, so its old joins stay stale; kept in the list file
 }
 
 func openBook(path string, max int) (*book, error) {
-	entries, err := readList(path)
+	entries, gone, err := readBook(path)
 	if err != nil {
 		return nil, err
 	}
 	return &book{path: path, max: max, entries: entries, inFlight: map[common.Address]bool{},
 		nextTry: map[common.Address]time.Time{}, joinedAt: map[common.Address]time.Time{},
-		failedIn: map[common.Address]uint64{}, gone: map[common.Address]int64{}}, nil
+		failedIn: map[common.Address]uint64{}, gone: gone}, nil
 }
 
 // setRound records the round the loop has read.
@@ -149,16 +149,28 @@ func (b *book) accept(e entry) (bool, *refusal) {
 		}
 		next = append(next, e)
 	}
-	if err := writeList(b.path, next); err != nil {
+	// The removed nodes' last joins, as they are once e is accepted. One
+	// is kept only while a join it makes stale could still be fresh:
+	// e.IssuedAt is within joinWindow of the clock, so a join no newer
+	// than one more than 2*joinWindow older is refused as too old.
+	gone := map[common.Address]int64{}
+	for n, t := range b.gone {
+		if n != e.Node && t >= e.IssuedAt-2*joinWindow {
+			gone[n] = t
+		}
+	}
+	if evicted != nil {
+		gone[evicted.Node] = evicted.IssuedAt
+	}
+	if err := writeBook(b.path, next, gone); err != nil {
 		b.mu.Unlock()
 		return false, refuse(codeUnavailable, "could not write the list: %v", err)
 	}
 	b.entries = next
+	b.gone = gone
 	b.joinedAt[e.Node] = time.Now()
 	delete(b.nextTry, e.Node)
-	delete(b.gone, e.Node)
 	if evicted != nil {
-		b.gone[evicted.Node] = evicted.IssuedAt
 		delete(b.failedIn, evicted.Node)
 		delete(b.nextTry, evicted.Node)
 		delete(b.joinedAt, evicted.Node)
@@ -199,7 +211,7 @@ func (b *book) markPaid(node common.Address, round uint64) error {
 	next := append([]entry(nil), b.entries...)
 	next[i].PaidRound = round
 	next[i].SeenRound = max(next[i].SeenRound, round)
-	if err := writeList(b.path, next); err != nil {
+	if err := writeBook(b.path, next, b.gone); err != nil {
 		return err
 	}
 	b.entries = next
@@ -226,7 +238,7 @@ func (b *book) answered(node common.Address, round uint64, ok bool) error {
 	}
 	next := append([]entry(nil), b.entries...)
 	next[i].SeenRound = round
-	if err := writeList(b.path, next); err != nil {
+	if err := writeBook(b.path, next, b.gone); err != nil {
 		return err
 	}
 	b.entries = next
