@@ -454,21 +454,18 @@ func (s *service) settle(ctx context.Context) error {
 
 func (s *service) settleOne(ctx context.Context, r *record, t *transfer) error {
 	for attempt := 0; attempt < 3; attempt++ {
-		if t.Outcome == planned {
+		first := t.Outcome == planned
+		if first {
 			if err := s.sign(ctx, t); err != nil {
 				return err
 			}
-			if err := s.save(); err != nil {
-				// Not known to be written down, so never sent: it is planned
-				// again and signed afresh, at the same unused nonce, next time.
-				t.Outcome, t.Nonce, t.Tx, t.Raw = planned, 0, common.Hash{}, nil
-				return fmt.Errorf("the state file: %w", err)
-			}
-			s.resolveSent(ctx, t, true)
-		} else if attempt == 0 {
-			// Signed before a restart: it may never have been broadcast.
-			s.resolveSent(ctx, t, false)
 		}
+		// Even a signed transaction read after a restart may come from a
+		// rename whose directory sync failed. Persist it before any send.
+		if err := s.save(); err != nil {
+			return fmt.Errorf("the state file: %w", err)
+		}
+		s.resolveSent(ctx, t, first)
 		done, err := s.resolve(ctx, r, t)
 		if err != nil || done {
 			return err
